@@ -22,7 +22,8 @@ Partial Public Class Form1
         scroll.Controls.Add(body)
         page.Controls.Add(scroll)
         body.Controls.Add(New Label With {.Text = "EXTRAS", .AutoSize = True, .Font = New Font("Segoe UI", 18, FontStyle.Bold), .ForeColor = ThemeAccent})
-        body.Controls.Add(New Label With {.Text = "Zoom presets and Remote Desktop Mosaic travel with this standalone app.", .AutoSize = True, .Margin = New Padding(0, 8, 0, 20)})
+        body.Controls.Add(New Label With {.Text = "Keyword phone alerts, zoom presets and Remote Desktop Mosaic.", .AutoSize = True, .Margin = New Padding(0, 8, 0, 20)})
+        body.Controls.Add(BuildKeywordAlertControls())
 
         Dim actions As New TableLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .ColumnCount = 1}
         actions.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))

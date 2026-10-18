@@ -1,3 +1,6 @@
+## 1.0.266
+- General reliability and usability improvements.
+
 ## 1.0.264
 - General reliability and usability improvements.
 

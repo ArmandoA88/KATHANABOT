@@ -200,6 +200,29 @@ Public NotInheritable Class OcrReader
         Return result
     End Function
 
+    ' Alerts distinguish a successful empty read from an OCR failure: only the
+    ' former may rearm a visible announcement. Run from the alert's background task.
+    Friend Shared Function ReadScreenTextForKeywordAlert(source As Bitmap) As String
+        If source Is Nothing Then Return Nothing
+        Try
+            Dim engine = CreateEngine()
+            If engine Is Nothing Then Return Nothing
+            Return ReadKeywordAlertTextAsync(engine, source).GetAwaiter().GetResult()
+        Catch ex As Exception
+            SetLastError(ex.Message)
+            Return Nothing
+        End Try
+    End Function
+
+    Private Shared Async Function ReadKeywordAlertTextAsync(engine As OcrEngine, source As Bitmap) As Task(Of String)
+        Using softwareBitmap = Await ConvertBitmapAsync(source)
+            If softwareBitmap Is Nothing Then Return Nothing
+            Dim result = Await engine.RecognizeAsync(softwareBitmap)
+            If result Is Nothing Then Return Nothing
+            Return If(result.Text, "").Trim()
+        End Using
+    End Function
+
     Private Shared Function ReadScreenTextIsolatedCore(source As Bitmap) As String
         If source Is Nothing Then
             Return ""

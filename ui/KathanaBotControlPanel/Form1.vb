@@ -2368,6 +2368,7 @@ Partial Public Class Form1
         Public Property Quiz As PersistedQuizState = New PersistedQuizState()
         Public Property Resu As ResuSettings = New ResuSettings()
         Public Property Trade As TradeSettings = New TradeSettings()
+        Public Property KeywordAlerts As TextKeywordAlertSettings = New TextKeywordAlertSettings()
         Public Property Full As PersistedListState = New PersistedListState()
         Public Property Lite As PersistedLiteState = New PersistedLiteState()
     End Class
@@ -10093,6 +10094,7 @@ Partial Public Class Form1
         MyBase.OnShown(e)
         StartLocalApi()
         StartQuizNoticeMonitoring()
+        StartKeywordAlertMonitoring()
         ' The very first SelectedIndexChanged fires while BuildFullUi() is still adding tabs, before
         ' layout has resolved _mainTabs.Top/Left - the indicator's "first call, snap immediately"
         ' branch can latch onto that pre-layout position. Now that the form is actually shown and
@@ -17701,6 +17703,7 @@ Partial Public Class Form1
             ApplyPersistedQuizState(If(appState IsNot Nothing, appState.Quiz, Nothing))
             ApplyPersistedResuState(If(appState IsNot Nothing, appState.Resu, Nothing))
             ApplyPersistedTradeState(If(appState IsNot Nothing, appState.Trade, Nothing))
+            LoadKeywordAlertSettings(If(appState IsNot Nothing, appState.KeywordAlerts, Nothing))
 
             Dim savedToggleX As Integer = If(appState IsNot Nothing, appState.InGameBotToggleX, -1)
             If chkInGameBotOverlay IsNot Nothing Then chkInGameBotOverlay.Checked = appState Is Nothing OrElse appState.InGameBotOverlayEnabled
@@ -18097,6 +18100,7 @@ Partial Public Class Form1
                 .Quiz = BuildPersistedQuizState(),
                 .Resu = BuildPersistedResuState(),
                 .Trade = BuildPersistedTradeState(),
+                .KeywordAlerts = BuildKeywordAlertSettings(),
                 .Full = fullState,
                 .Lite = liteState
             }
@@ -20679,6 +20683,7 @@ Partial Public Class Form1
         ShutdownTradeBrowserCapture()
         ShutdownTradeDiscordImport()
         ShutdownExtras()
+        ShutdownKeywordAlertMonitoring()
         _tradePriceGeneration += 1
         _tradePriceTimer?.Stop()
         _tradeStopTimer.Stop()

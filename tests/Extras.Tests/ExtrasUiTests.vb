@@ -56,7 +56,7 @@ Friend Module ExtrasUiTests
         worker.Start()
         worker.Join()
         If failure IsNot Nothing Then Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw()
-        Console.WriteLine($"PASS: {checks} Extras UI assertions: hidden/unlocked tab retention, x2/x3 embedded presets, guarded actions, operation lifecycle/cancellation and 1100x850 layout (owned offline UI only).")
+        Console.WriteLine($"PASS: {checks} Extras UI assertions: hidden/unlocked tab retention, x2/x3 embedded presets, guarded actions, operation lifecycle/cancellation and scrollable 1100x850 layout (owned offline UI only).")
     End Sub
 
     Private Sub Check(condition As Boolean, reason As String)
@@ -247,6 +247,7 @@ Friend Module ExtrasUiTests
             Check(Field(Of Boolean)(owner, "_extrasBusy"), "work must own the busy guard before its first await")
             Check(Field(Of Boolean)(owner, "_extrasApplyingZoom") = zoom, "only zoom work must block automation startup")
             Check(Not Field(Of Control)(owner, "_extrasActions").Enabled, "action controls must be disabled during work")
+            Check(page.Controls.Find("ExtrasKeywordAlertsEnabled", True).Single().Enabled, "independent keyword alerts must remain configurable during zoom or Mosaic work")
             Check(Field(Of Button)(owner, "_extrasCancel").Enabled = Not zoom, "only downloads may offer cancel in the UI")
             Check(tokenSeen.CanBeCanceled, "permitted operations must receive their own cancellation token")
             Dim original = Field(Of CancellationTokenSource)(owner, "_extrasCancellation")
@@ -359,12 +360,30 @@ Friend Module ExtrasUiTests
     End Sub
 
     Private Sub CheckLayoutAndRender(page As TabPage, host As Form)
-        For Each name In {"ExtrasInstallationPath", "ExtrasZoomPreset", "ExtrasBrowse", "ExtrasSelectedGame", "ExtrasApplyZoom", "ExtrasRestoreZoom", "ExtrasDownloadMosaic", "ExtrasBundledMosaic", "ExtrasOpenMosaic", "ExtrasMosaicPath", "ExtrasStatus", "ExtrasCancel"}
+        Dim scroll = page.Controls.OfType(Of Panel)().Single(Function(panel) panel.AutoScroll)
+        SaveViewport(host, "extras-tab.png")
+        For Each name In {"ExtrasKeywordAlertsEnabled", "ExtrasKeywordTriggers", "ExtrasKeywordTopic", "ExtrasKeywordMessage", "ExtrasKeywordTest", "ExtrasKeywordStatus", "ExtrasInstallationPath", "ExtrasZoomPreset", "ExtrasBrowse", "ExtrasSelectedGame", "ExtrasApplyZoom", "ExtrasRestoreZoom", "ExtrasDownloadMosaic", "ExtrasBundledMosaic", "ExtrasOpenMosaic", "ExtrasMosaicPath", "ExtrasStatus", "ExtrasCancel"}
             Dim control = page.Controls.Find(name, True).Single()
             Check(control.Visible AndAlso control.Width > 0 AndAlso control.Height > 0, name & " must be laid out and visible")
-            Dim topLeft = host.PointToClient(control.PointToScreen(Point.Empty))
+            scroll.ScrollControlIntoView(control)
+            host.PerformLayout()
+            Application.DoEvents()
+            Dim topLeft = scroll.PointToClient(control.PointToScreen(Point.Empty))
             Dim bounds As New Rectangle(topLeft, control.Size)
-            Check(host.ClientRectangle.Contains(bounds), name & " must fit in the 1100x850 window")
+            ' Nested WinForms containers can leave a two-pixel border just below
+            ' ScrollControlIntoView's target. Use the remaining scroll range as a
+            ' user would, and still require every entire control to fit afterward.
+            Dim verticalCorrection = If(bounds.Top < scroll.ClientRectangle.Top,
+                                        bounds.Top - scroll.ClientRectangle.Top,
+                                        Math.Max(0, bounds.Bottom - scroll.ClientRectangle.Bottom))
+            If verticalCorrection <> 0 Then
+                scroll.AutoScrollPosition = New Point(-scroll.AutoScrollPosition.X, -scroll.AutoScrollPosition.Y + verticalCorrection)
+                Application.DoEvents()
+                topLeft = scroll.PointToClient(control.PointToScreen(Point.Empty))
+                bounds = New Rectangle(topLeft, control.Size)
+            End If
+            If Not scroll.ClientRectangle.Contains(bounds) Then SaveViewport(host, "extras-layout-failure.png")
+            Check(scroll.ClientRectangle.Contains(bounds), name & " must be fully reachable by scrolling in the 1100x850 window; bounds=" & bounds.ToString() & ", viewport=" & scroll.ClientRectangle.ToString() & ", position=" & scroll.AutoScrollPosition.ToString())
             If TypeOf control Is Button Then
                 Check(control.Width >= TextRenderer.MeasureText(control.Text, control.Font).Width + 6, name & " must not clip its label")
             End If
@@ -373,9 +392,15 @@ Friend Module ExtrasUiTests
         selector.SelectedIndex = 1
         Check(selector.Width >= TextRenderer.MeasureText(selector.SelectedItem.ToString(), selector.Font).Width + 28, "the x3 label must fit in its selector")
         selector.SelectedIndex = 0
+        scroll.AutoScrollPosition = Point.Empty
+        Application.DoEvents()
+        SaveViewport(host, "extras-tab.png")
+    End Sub
+
+    Private Sub SaveViewport(host As Form, fileName As String)
         Using bitmap As New Bitmap(host.ClientSize.Width, host.ClientSize.Height)
             host.DrawToBitmap(bitmap, New Rectangle(Point.Empty, host.ClientSize))
-            bitmap.Save(Path.Combine(AppContext.BaseDirectory, "extras-tab.png"))
+            bitmap.Save(Path.Combine(AppContext.BaseDirectory, fileName))
         End Using
     End Sub
 End Module

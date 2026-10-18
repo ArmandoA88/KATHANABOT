@@ -4,6 +4,52 @@ Open **Home** and type **126974** to reveal EXTRAS with the other hidden tabs.
 It follows the same per-version remembered unlock. The presets and bundled
 Mosaic executable are embedded in the standalone EXE.
 
+## Vision keyword phone alerts
+
+Version 1.0.266 embeds these enabled defaults for a fresh installation or when
+saved keyword settings are missing:
+
+- **Enable keyword phone alerts:** on
+- **Trigger:** `rival gods in Kruma`
+- **ntfy channel:** `Shivablessing24`
+- **Notification message:** `shiva's blessing activated`
+
+These defaults travel inside the standalone EXE and installer build, so a fresh
+installation after removing saved settings restores them automatically. Existing
+saved choices remain editable and are preserved, including a saved off switch.
+
+1. Select your game window in **Full**, then set **Vision > Unreachable Text Rect**
+   over the announcement area. The same exact client-pixel rectangle is used.
+2. Open **EXTRAS** and enter trigger words or phrases, one per line. Any matching
+   entry triggers the alert. Matching ignores case, punctuation and repeated
+   whitespace; phrases can wrap across OCR lines. Whole words are required:
+   `Shiva` does not match `Shivaji`.
+3. Enter your **ntfy channel**, either its name or `https://ntfy.sh/your-channel`.
+   Subscribe to that same channel in your phone's ntfy app.
+4. Enter your **Notification message**, then use **Test notification** to verify
+   delivery and enable **keyword phone alerts**.
+
+For the Shiva announcement, a trigger such as `blessed the Shrine of Shiva`
+can send your message `Shiva blessing is available!`. The test sends the message
+you entered; it does not need a running game or enabled monitoring.
+
+The local Windows OCR scan runs approximately every 750 ms without overlapping
+scans, including with combat stopped or while another tab is open. It watches
+the selected **Full** window. Missing, minimized, unreadable windows and invalid
+rectangles wait until usable again. Only your configured message is sent to your
+chosen ntfy.sh channel, using the same delivery code as Auto-Pot. This alert has
+its own channel and always uses ntfy even if other alerts use Discord. Settings
+are saved automatically and included in profiles; fresh installs enable the
+defaults listed above.
+
+A matching announcement sends once while any trigger remains visible. At least
+two successful scans showing no triggers across five seconds, and a minimum
+30-second interval since the previous alert, allow a new announcement to alert.
+Failed delivery retries at most once per minute while matching text is visible.
+Capture/OCR failures do not count as clear samples. Disabling or editing settings
+cancels pending scanning and delivery. OCR readability and the configured
+rectangle determine detection; the app does not control the ntfy phone app.
+
 ## Change zoom
 
 1. Stop bot automation and close all Kathana windows.
@@ -58,3 +104,8 @@ game-closed and path checks, mock GitHub downloads, checksum/size failures,
 cancellation, saved-file preservation, password-gated visibility and owned UI
 layout. Tests use temporary installations and mock network responses; they do
 not replace the live game's config or launch Mosaic.
+
+Keyword checks cover wrapped/case-insensitive whole-word matching, independent
+channels/messages, suppression/rearming, retry limits, cancellation, settings
+roundtrips, hidden controls and real local OCR of synthetic announcement crops.
+No live ntfy requests are sent by tests.

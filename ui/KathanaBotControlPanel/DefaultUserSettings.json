@@ -10,6 +10,12 @@
   "UpdateRepositoryUrl": "https://github.com/ArmandoA88/KATHANABOT",
   "UpdateCheckAtStartup": true,
   "UpdateIncludePrereleases": false,
+  "KeywordAlerts": {
+    "Enabled": true,
+    "Keywords": "rival gods in Kruma",
+    "Topic": "Shivablessing24",
+    "Message": "shiva's blessing activated"
+  },
   "Full": {
     "MonsterFilterEnabled": false,
     "MonsterFilterMode": "blacklist",
