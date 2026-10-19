@@ -6,17 +6,20 @@ Mosaic executable are embedded in the standalone EXE.
 
 ## Vision keyword phone alerts
 
-Version 1.0.266 embeds these enabled defaults for a fresh installation or when
+Version 1.0.267 embeds these enabled defaults for a fresh installation or when
 saved keyword settings are missing:
 
 - **Enable keyword phone alerts:** on
-- **Trigger:** `rival gods in Kruma`
+- **Trigger:** `Shrine of Shiva`
 - **ntfy channel:** `Shivablessing24`
 - **Notification message:** `shiva's blessing activated`
 
 These defaults travel inside the standalone EXE and installer build, so a fresh
 installation after removing saved settings restores them automatically. Existing
 saved choices remain editable and are preserved, including a saved off switch.
+The previous enabled factory preset (`rival gods in Kruma` with this same channel
+and message) upgrades to `Shrine of Shiva`. Custom destinations/messages and
+explicitly disabled settings are preserved.
 
 1. Select your game window in **Full**, then set **Vision > Unreachable Text Rect**
    over the announcement area. The same exact client-pixel rectangle is used.

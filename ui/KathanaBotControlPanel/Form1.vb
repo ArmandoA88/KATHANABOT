@@ -16551,6 +16551,10 @@ Partial Public Class Form1
         cfg.DiscordStatsWebhookUrl = GetDiscordStatsWebhookUrl()
         cfg.NtfyTopic = If(txtNtfyTopic IsNot Nothing, txtNtfyTopic.Text.Trim(), "")
         cfg.Actions = New List(Of ActionRule)()
+        cfg.BuffAreaRect = BuildRectOrFallback("buff_area_rect", New RectRegion(0, 0, 300, 40))
+        cfg.BuffWatchEnabled = (chkBuffWatchEnabled IsNot Nothing AndAlso chkBuffWatchEnabled.Checked)
+        cfg.BuffWatchSlots = GetBuffWatchSlotsFromGrid()
+        cfg.BuffWatchSelfClickEnabled = (chkBuffWatchSelfClickEnabled IsNot Nothing AndAlso chkBuffWatchSelfClickEnabled.Checked)
 
         For Each action As PersistedCombatAction In GetPersistedLiteActions()
             If action Is Nothing OrElse Not action.Enabled Then

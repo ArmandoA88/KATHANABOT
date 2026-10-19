@@ -28,11 +28,10 @@ Friend NotInheritable Class QuizAnswerPolicy
         End If
         Select Case answer.Category
             Case "gm_personal"
-                If Not HasWebEvidence(answer) Then
-                    answer.IsGuess = True
-                    answer.AnswerBasis = "guess"
+                If answer.IsGuess OrElse Not HasWebEvidence(answer) OrElse answer.Confidence < 0.85 Then
+                    reason = "Personal GM trivia has no reliable supporting source; no guess will be clicked."
+                    Return False
                 End If
-                Return True
             Case "game"
                 If answer.IsGuess OrElse (Not HasWebEvidence(answer) AndAlso Not HasLocalEvidence(answer)) OrElse answer.Confidence < 0.75 Then
                     reason = "Kathana/Tantra answer could not be supported by the bundled index or a web source."

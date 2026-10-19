@@ -1,3 +1,8 @@
+## 1.0.267
+- Buff Watch now gets a turn before LITE Direct KP attacks, supports the separate Lite engine, and keeps self-target and recast keys together without E/R keys interleaving. HP/MP recovery, capture/focus checks and cancellation retain priority.
+- Added offline checks for Buff Watch sequencing with Direct KP.
+- General reliability and usability improvements.
+
 ## 1.0.266
 - General reliability and usability improvements.
 

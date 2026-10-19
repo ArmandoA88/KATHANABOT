@@ -6,7 +6,7 @@ Imports System.Threading.Tasks
 ' Independent of the global notification provider and its fallback topic.
 Public NotInheritable Class TextKeywordAlertSettings
     Public Property Enabled As Boolean = True
-    Public Property Keywords As String = "rival gods in Kruma"
+    Public Property Keywords As String = "Shrine of Shiva"
     Public Property Topic As String = "Shivablessing24"
     Public Property Message As String = "shiva's blessing activated"
 

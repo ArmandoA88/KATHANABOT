@@ -31,11 +31,11 @@ Friend Module TextKeywordAlertTests
     Private Sub TestSettingsAndTopics()
         Dim defaults As New TextKeywordAlertSettings()
         Check(defaults.Enabled, "factory settings must enable keyword alerts")
-        Check(defaults.Keywords = "rival gods in Kruma", "factory trigger phrase must match the requested announcement")
+        Check(defaults.Keywords = "Shrine of Shiva", "factory trigger phrase must match the requested announcement")
         Check(defaults.Topic = "Shivablessing24", "factory ntfy channel must preserve its exact spelling and case")
         Check(defaults.Message = "shiva's blessing activated", "factory notification message must match the requested text")
         Check(defaults.GetValidationError() = "", "enabled factory settings must be ready to use")
-        Check(TextKeywordAlertMonitor.IsMatch("followers of rival gods in Kruma while the shrine's blessing is active.", defaults.Keywords), "factory trigger must match the game announcement")
+        Check(TextKeywordAlertMonitor.IsMatch("shnayderxd has blessed the Shrine of Shiva with 30438 Master Points.", defaults.Keywords), "factory trigger must match the game announcement")
 
         Dim empty As New TextKeywordAlertSettings With {.Enabled = False, .Keywords = "", .Topic = "", .Message = ""}
         Check(empty.GetValidationError() = "", "explicitly disabled empty settings should remain valid")

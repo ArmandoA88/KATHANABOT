@@ -75,6 +75,17 @@ Friend Module KeywordAlertUiTests
             Check(enabled.Checked, "fresh settings must enable the monitoring checkbox")
             AssertFactoryDefaults(defaults, "fresh UI settings")
 
+            Dim previousFactory As New TextKeywordAlertSettings With {.Keywords = "rival gods in Kruma"}
+            Invoke(owner, "LoadKeywordAlertSettings", previousFactory)
+            AssertFactoryDefaults(ReadSettings(owner), "upgraded previous enabled factory trigger")
+            previousFactory.Enabled = False
+            Invoke(owner, "LoadKeywordAlertSettings", previousFactory)
+            AssertEquivalent(ReadSettings(owner), previousFactory, "explicitly disabled previous factory trigger")
+            previousFactory.Enabled = True
+            previousFactory.Topic = "my-custom-channel"
+            Invoke(owner, "LoadKeywordAlertSettings", previousFactory)
+            AssertEquivalent(ReadSettings(owner), previousFactory, "custom channel using the previous trigger")
+
             Dim configured As New TextKeywordAlertSettings With {
                 .Enabled = True,
                 .Keywords = "Shiva" & Environment.NewLine & "shrine's blessing",
@@ -139,7 +150,7 @@ Friend Module KeywordAlertUiTests
     Private Sub AssertFactoryDefaults(actual As TextKeywordAlertSettings, label As String)
         AssertEquivalent(actual, New TextKeywordAlertSettings With {
             .Enabled = True,
-            .Keywords = "rival gods in Kruma",
+            .Keywords = "Shrine of Shiva",
             .Topic = "Shivablessing24",
             .Message = "shiva's blessing activated"
         }, label)

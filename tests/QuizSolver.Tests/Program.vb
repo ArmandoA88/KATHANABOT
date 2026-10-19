@@ -13,6 +13,8 @@ Module Program
     Sub Main()
         QuizNoticeTests.Run()
         QuizModelTests.Run()
+        QuizLocalKnowledgeTests.Run()
+        QuizReliabilityTests.RunAsync().GetAwaiter().GetResult()
         Test("game answer needs real web evidence", AddressOf GameEvidence)
         Test("game answer can use bundled local evidence", AddressOf LocalGameEvidence)
         Test("bundled index matches NPC coordinates", AddressOf LocalNpcMatch)
@@ -26,7 +28,7 @@ Module Program
         Test("bundled index understands alternative question wording", AddressOf LocalAliasMatch)
         Test("bundled index stays fast after preload", AddressOf LocalIndexPerformance)
         Test("general knowledge can avoid search when confident", AddressOf GeneralKnowledge)
-        Test("only personal GM trivia may be guessed", AddressOf GmGuesses)
+        Test("guesses are rejected for every question category", AddressOf GmGuesses)
         Test("invalid mappings cannot cause random clicks", AddressOf InvalidMapping)
         Test("unresolved and low-confidence answers are skipped", AddressOf Unresolved)
         Test("search source is matched against actual tool output", AddressOf SearchSources)
@@ -36,17 +38,21 @@ Module Program
         Test("unsafe source URL schemes are rejected", AddressOf UnsafeUrls)
         Test("incomplete responses and refusals are rejected", AddressOf IncompleteResponses)
         Test("structured output is parsed after reasoning and narration", AddressOf MixedOutput)
+        Test("split structured answer text is assembled within its message", AddressOf SplitOutput)
         Test("old result schema cannot silently bypass new policy", AddressOf LegacyResult)
         Test("request enables bounded low-context web search", AddressOf Payload)
+        Test("AI fallback receives numbered OCR choices and bounded database context", AddressOf SupplementalContext)
         Test("game lookup normally finishes in one request", Sub() SingleRequest().GetAwaiter().GetResult())
         Test("omitted game search gets one mandatory-search retry", Sub() ForcedSearch().GetAwaiter().GetResult())
         Test("mandatory-search retry cannot loop forever", Sub() BoundedRetry().GetAwaiter().GetResult())
-        Test("general knowledge and GM guesses need no search retry", Sub() NoUnneededRetry().GetAwaiter().GetResult())
+        Test("general knowledge and rejected GM guesses need no search retry", Sub() NoUnneededRetry().GetAwaiter().GetResult())
+        Test("search retry preserves OCR choices and database context", Sub() RetryPreservesContext().GetAwaiter().GetResult())
         Test("speed tier errors never silently downgrade the selected model", Sub() TierUnavailable().GetAwaiter().GetResult())
         Test("explicit speed tier downgrade stops before using the answer", Sub() TierDowngrade().GetAwaiter().GetResult())
         Test("Astra search retry keeps Ultrafast and low reasoning", Sub() AstraForcedSearch().GetAwaiter().GetResult())
         Test("model migration stays scoped to Quiz choices", AddressOf ModelMigration)
         Test("unsupported search does not silently fall back to guessing", Sub() UnsupportedSearch().GetAwaiter().GetResult())
+        Test("missing API key reports setup without sending HTTP", Sub() MissingApiKey().GetAwaiter().GetResult())
         Test("rate-limit response does not cause a retry storm", Sub() RateLimit().GetAwaiter().GetResult())
         Test("caller cancellation stops before sending a request", Sub() CancelBeforeSend().GetAwaiter().GetResult())
         Test("in-flight cancellation propagates without guessing", Sub() CancelInFlight().GetAwaiter().GetResult())
@@ -183,20 +189,27 @@ Module Program
     End Sub
 
     Private Sub GmGuesses()
-        Dim result = Answer("gm_personal", "guess")
-        result.Confidence = 0.2
-        Check(Allowed(result) AndAlso result.IsGuess, "Personal GM guesses are explicitly allowed")
-        Check(Not Allowed(Answer("game", "guess")), "Game guesses must be rejected")
-        Check(Not Allowed(Answer("general", "guess")), "General guesses must be rejected")
-        result = QuizOpenAiClient.ParseResponse(Wire(Answer("gm_personal", "knowledge"), False))
-        Check(result.IsGuess AndAlso result.AnswerBasis = "guess", "Unsourced GM claims must be labeled guesses")
+        For Each category In {"game", "general", "gm_personal"}
+            Dim guess = Answer(category, "guess")
+            guess.Confidence = 0.99R
+            Check(Not Allowed(guess), "No category may choose an unsupported guess: " & category)
+            guess = Answer(category, "web")
+            guess.IsGuess = True
+            Check(Not Allowed(guess), "An explicit guess must remain ineligible even with a source URL: " & category)
+        Next
+        Dim result = QuizOpenAiClient.ParseResponse(Wire(Answer("gm_personal", "knowledge"), False))
+        Check(Not Allowed(result), "Unsourced GM claims must not become clickable answers")
+        Check(Allowed(Answer("gm_personal", "web")), "Public GM facts may use verified web evidence")
+        result = Answer("gm_personal", "web")
+        result.Confidence = 0.2R
+        Check(Not Allowed(result), "Even sourced GM claims need sufficient confidence")
     End Sub
 
     Private Sub InvalidMapping()
         For Each index In {-1, 0, 5}
-            Dim result = Answer("gm_personal", "guess")
+            Dim result = Answer()
             result.ButtonNumber = index
-            Check(Not Allowed(result), "Even GM guesses need a valid detected button")
+            Check(Not Allowed(result), "A supported answer still needs a valid detected button")
         Next
     End Sub
 
@@ -253,6 +266,19 @@ Module Program
         Check(Allowed(QuizOpenAiClient.ParseResponse(payload.ToJsonString())), "Intermediate narration must not be deserialized as the answer")
     End Sub
 
+    Private Sub SplitOutput()
+        Dim payload = JsonNode.Parse(Wire(Answer()))
+        Dim message = payload("output").AsArray().Last()
+        Dim content = message("content").AsArray()
+        Dim json = content(0)("text").GetValue(Of String)()
+        Dim split = json.Length \ 2
+        content.Clear()
+        content.Add(New JsonObject From {{"type", "output_text"}, {"text", json.Substring(0, split)}})
+        content.Add(New JsonObject From {{"type", "output_text"}, {"text", json.Substring(split)}})
+        Dim result = QuizOpenAiClient.ParseResponse(payload.ToJsonString())
+        Check(Allowed(result) AndAlso result.AnswerText = "Choice B" AndAlso result.ButtonNumber = 2, "A message split across text parts must retain the exact structured answer")
+    End Sub
+
     Private Sub LegacyResult()
         Check(Not Allowed(New QuizSolveResult With {.QuestionText = "Q", .AnswerText = "A", .ButtonNumber = 1, .Confidence = 1}), "Old schema lacks the required evidence policy")
     End Sub
@@ -276,6 +302,35 @@ Module Program
         Next
     End Sub
 
+    Private Sub SupplementalContext()
+        Dim question = "Which NPC is located at coordinates 482 274?"
+        Dim choices As String() = {"Yena", "Security Soldier Abhei", "Blacksmith Vartan", "Tradesman Buvan"}
+        Dim database = "Fixture indexed record: Security Soldier Abhei is at 482 274."
+        For Each model In {"gpt-6-luna", "gpt-6-astra"}
+            Dim payload = QuizOpenAiClient.BuildPayload(model, "clean", "annotated", False, question, choices, database)
+            Dim content = payload("input")(0)("content").AsArray()
+            Dim text = content(0)("text").GetValue(Of String)()
+            Dim context = SupplementalData(text)
+            Check(context("ocr_question").GetValue(Of String)() = question AndAlso context("database_candidates").GetValue(Of String)() = database, "The fallback must receive both OCR question text and relevant indexed facts")
+            For index = 0 To choices.Length - 1
+                Dim choice = context("ocr_choices")(index)
+                Check(choice("button_number").GetValue(Of Integer)() = index + 1 AndAlso choice("text").GetValue(Of String)() = choices(index), "OCR choices must retain numbered button mappings: " & choices(index))
+            Next
+            Check(content.Count = 3 AndAlso content(1)("image_url").GetValue(Of String)() = "clean" AndAlso content(2)("image_url").GetValue(Of String)() = "annotated", "Supplemental context must preserve both screenshot inputs in order")
+
+            Dim longContext = New String(ChrW(&H3A9), 7000)
+            Dim bounded = QuizOpenAiClient.BuildPayload(model, "clean", "annotated", False, question, choices, longContext)("input")(0)("content")(0)("text").GetValue(Of String)()
+            Dim included = SupplementalData(bounded)("database_candidates").GetValue(Of String)().Length
+            Check(included > 0 AndAlso included <= 6000, "Relevant database excerpts must be present and limited to 6000 characters")
+        Next
+    End Sub
+
+    Private Function SupplementalData(prompt As String) As JsonNode
+        Dim contextStart = prompt.IndexOf("{"c)
+        Check(contextStart >= 0, "Supplemental OCR/database evidence must be framed as JSON data")
+        Return JsonNode.Parse(prompt.Substring(contextStart))
+    End Function
+
     Private Sub ModelMigration()
         For Each legacy In {Nothing, "", "gpt-5.4-mini", "gpt-5-mini", "gpt-5-nano", "unavailable-model"}
             Check(QuizOpenAiClient.NormalizeModel(legacy) = "gpt-6-luna", "Legacy Quiz models must migrate to the cheap default")
@@ -290,9 +345,11 @@ Module Program
         Return New HttpResponseMessage(status) With {.Content = New StringContent(body)}
     End Function
 
-    Private Async Function Solve(handler As FakeHandler, Optional token As CancellationToken = Nothing, Optional model As String = "gpt-6-luna") As Task(Of QuizSolveResult)
+    Private Async Function Solve(handler As FakeHandler, Optional token As CancellationToken = Nothing, Optional model As String = "gpt-6-luna",
+                                 Optional questionText As String = "", Optional choices As IReadOnlyList(Of String) = Nothing,
+                                 Optional databaseContext As String = "") As Task(Of QuizSolveResult)
         Using client As New HttpClient(handler)
-            Return Await QuizOpenAiClient.SolveRequestAsync("fixture-not-a-real-key", model, "clean", "annotated", token, client)
+            Return Await QuizOpenAiClient.SolveRequestAsync("fixture-not-a-real-key", model, "clean", "annotated", token, client, questionText, choices, databaseContext)
         End Using
     End Function
 
@@ -317,7 +374,22 @@ Module Program
     Private Async Function NoUnneededRetry() As Task
         For Each result In {Answer("general", "knowledge"), Answer("gm_personal", "guess")}
             Dim handler As New FakeHandler(Reply(Wire(result, False)))
-            Check(Allowed(Await Solve(handler)) AndAlso handler.Requests.Count = 1, "No unnecessary search for straightforward knowledge or GM trivia")
+            Dim answer = Await Solve(handler)
+            Check(Allowed(answer) = (result.Category = "general"), "Confident general knowledge is eligible; unsupported GM guesses are skipped")
+            Check(handler.Requests.Count = 1, "Do not repeat requests for supported general knowledge or an already-rejected personal GM guess")
+        Next
+    End Function
+
+    Private Async Function RetryPreservesContext() As Task
+        Dim handler As New FakeHandler(Reply(Wire(Answer("game", "knowledge"), False)), Reply(Wire(Answer())))
+        Dim question = "Fixture OCR question with distinctive terms?"
+        Dim choices As String() = {"Choice A", "Choice B", "Choice C", "Choice D"}
+        Dim database = "Fixture source record supports Choice B."
+        Check(Allowed(Await Solve(handler, questionText:=question, choices:=choices, databaseContext:=database)), "The grounded retry must still produce an eligible answer")
+        Check(handler.Requests.Count = 2, "The context test must exercise the mandatory-search retry")
+        For Each request In handler.Requests
+            Dim text = request("input")(0)("content")(0)("text").GetValue(Of String)()
+            Check(text.Contains(question) AndAlso text.Contains(database) AndAlso choices.All(Function(choice) text.Contains(choice)), "Both initial lookup and mandatory-search retry must receive all supplemental evidence")
         Next
     End Function
 
@@ -356,6 +428,14 @@ Module Program
         Dim handler As New FakeHandler(Reply("web_search is unsupported for this model", HttpStatusCode.BadRequest))
         Await ExpectInvalidAsync(Function() Solve(handler))
         Check(handler.Requests.Count = 1, "Never retry unsupported search as a blind guess")
+    End Function
+
+    Private Async Function MissingApiKey() As Task
+        Dim handler As New FakeHandler()
+        Using client As New HttpClient(handler)
+            Await ExpectInvalidAsync(Function() QuizOpenAiClient.SolveRequestAsync("", "gpt-6-luna", "clean", "annotated", CancellationToken.None, client))
+        End Using
+        Check(handler.Requests.Count = 0, "An absent API key must stop before transport and must never become an answer")
     End Function
 
     Private Async Function RateLimit() As Task

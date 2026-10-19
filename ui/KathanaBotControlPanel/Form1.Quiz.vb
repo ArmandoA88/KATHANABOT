@@ -94,7 +94,7 @@ Partial Public Class Form1
             .ForeColor = ThemeTextPrimary
         }
         Dim description As New Label With {
-            .Text = "Checks Kathana / Tantra Online answers with a fast web lookup. Confident general knowledge is answered directly. Only personal GM trivia may be guessed; unsupported game answers are skipped. Web lookups use your OpenAI API key and incur search charges.",
+            .Text = "Checks the bundled Kathana database first, then the selected AI model and web sources. Unsupported answers are skipped. Configure your Quiz API key for questions outside the database. AI and web lookups incur API charges.",
             .Dock = DockStyle.Top,
             .Height = 54,
             .Font = New Font("Segoe UI", 9.5F),
@@ -384,10 +384,16 @@ Partial Public Class Form1
                 Return
             End If
             SetQuizStatus("Loading and indexing the encrypted quiz database...", ThemeAccent)
-            Await QuizLocalKnowledge.WarmUpAsync()
+            Dim indexReady = True
+            Try
+                Await QuizLocalKnowledge.WarmUpAsync()
+            Catch ex As Exception
+                indexReady = False
+                AppendLog("Quiz database preload failed; AI fallback remains available: " & ex.Message)
+            End Try
             If Not chkQuizSolverEnabled.Checked Then Return
             UpdateQuizScanTimer()
-            SetQuizStatus("Solver is watching for a quiz; local database is ready.", ThemeGood)
+            SetQuizStatus(If(indexReady, "Solver is watching for a quiz; local database is ready.", "Watching for a quiz; database unavailable, using configured AI fallback."), If(indexReady, ThemeGood, ThemeWarn))
             Await RunQuizSolverOnceAsync(False)
         Else
             UpdateQuizScanTimer()
@@ -490,52 +496,37 @@ Partial Public Class Form1
                     lblQuizEvidence.Links.Clear()
                     lblQuizEvidence.Text = "Reading locally; the API is used only if the bundled index cannot answer confidently."
                     Dim model = GetSelectedQuizModel()
-                    Dim answer As QuizSolveResult = Nothing
-                    Dim localAttempt = Await QuizLocalKnowledge.SolveAsync(quizImage, relativeAnswers, buttons, cancellationToken)
-                    localTiming = localAttempt.Timing
-                    answer = localAttempt.Answer
-                    If answer Is Nothing Then
-                        If manual AndAlso String.IsNullOrWhiteSpace(_quizApiKey) Then ConfigureQuizApiKey()
-                        If String.IsNullOrWhiteSpace(_quizApiKey) Then
-                            lookupStarted = True
-                            Dim guessPoint As System.Drawing.Point
-                            If ClickQuizButtonFast(hwnd, answersArea, buttons, 0, guessPoint) Then
-                                _quizLastClickedHash = quizIdentity
-                                _quizLastClickedUtc = DateTime.UtcNow
-                                answerClicked = True
-                                _quizLastClickNormalizedX = guessPoint.X / CDbl(Math.Max(1, clientWidth))
-                                _quizLastClickNormalizedY = guessPoint.Y / CDbl(Math.Max(1, clientHeight))
-                                _quizLastClickedButtonNumber = 1
-                                SetQuizStatus($"No confident answer available; guessed answer 1 x10 (50 ms). Total {totalWatch.ElapsedMilliseconds} ms", ThemeWarn)
-                                AppendLog($"Quiz solver: no confident answer available; guessed button 1. Total {totalWatch.ElapsedMilliseconds} ms.")
-                            Else
-                                SetQuizStatus("No confident answer available and the guess click could not be sent.", ThemeWarn)
-                                AppendLog("Quiz solver: no confident answer available and the guess click failed to send.")
-                            End If
-                            Return
-                        End If
-                        SetQuizStatus("Local index was inconclusive; querying the API and web fallback...", ThemeAccent)
-                        lookupStarted = True
-                        answer = Await QuizOpenAiClient.SolveAsync(_quizApiKey, model, quizImage, annotated, cancellationToken)
-                    End If
+                    Dim localAttempt As QuizLocalKnowledge.SolveAttempt = Nothing
+                    lookupStarted = True
+                    Dim outcome = Await QuizSolveCoordinator.SolveAsync(buttons.Count,
+                        Async Function(token)
+                            localAttempt = Await QuizLocalKnowledge.SolveAsync(quizImage, relativeAnswers, buttons, token)
+                            localTiming = localAttempt.Timing
+                            Return localAttempt.Answer
+                        End Function,
+                        Async Function(token)
+                            SetQuizStatus($"Database did not establish an answer; querying {model} and web sources...", ThemeAccent)
+                            AppendLog($"Quiz: local database inconclusive; sending lookup to selected model {model}.")
+                            Return Await QuizOpenAiClient.SolveAsync(_quizApiKey, model, quizImage, annotated, token,
+                                If(localAttempt?.QuestionText, ""), localAttempt?.Choices, If(localAttempt?.Context, ""))
+                        End Function,
+                        Function()
+                            If manual AndAlso String.IsNullOrWhiteSpace(_quizApiKey) Then ConfigureQuizApiKey()
+                            Return Not String.IsNullOrWhiteSpace(_quizApiKey)
+                        End Function, cancellationToken)
                     cancellationToken.ThrowIfCancellationRequested()
+                    If outcome.LocalFailure.Length > 0 Then AppendLog("Quiz local lookup failed; AI fallback used when configured: " & outcome.LocalFailure)
+                    Dim answer = outcome.Answer
+                    If answer Is Nothing Then
+                        SetQuizStatus("Skipped: " & outcome.SkipReason, ThemeWarn)
+                        AppendLog("Quiz skipped: " & outcome.SkipReason)
+                        Return
+                    End If
                     ShowQuizEvidence(answer)
                     Dim skipReason As String = ""
                     If Not QuizAnswerPolicy.CanClick(answer, buttons.Count, skipReason) Then
-                        Dim guessPoint As System.Drawing.Point
-                        If ClickQuizButtonFast(hwnd, answersArea, buttons, 0, guessPoint) Then
-                            _quizLastClickedHash = quizIdentity
-                            _quizLastClickedUtc = DateTime.UtcNow
-                            answerClicked = True
-                            _quizLastClickNormalizedX = guessPoint.X / CDbl(Math.Max(1, clientWidth))
-                            _quizLastClickNormalizedY = guessPoint.Y / CDbl(Math.Max(1, clientHeight))
-                            _quizLastClickedButtonNumber = 1
-                            SetQuizStatus($"No confident answer ({skipReason}); guessed answer 1 x10 (50 ms). Total {totalWatch.ElapsedMilliseconds} ms", ThemeWarn)
-                            AppendLog($"Quiz solver: {answer.QuestionText}; {skipReason} {answer.Evidence}; guessed button 1. Total {totalWatch.ElapsedMilliseconds} ms.")
-                        Else
-                            SetQuizStatus("Skipped: " & skipReason & " (guess click could not be sent)", ThemeWarn)
-                            AppendLog($"Quiz solver skipped: {answer.QuestionText}; {skipReason} {answer.Evidence}")
-                        End If
+                        SetQuizStatus("Skipped: " & skipReason, ThemeWarn)
+                        AppendLog($"Quiz solver skipped: {answer.QuestionText}; {skipReason} {answer.Evidence}")
                         Return
                     End If
                     Dim targetIndex = answer.ButtonNumber - 1
@@ -561,12 +552,12 @@ Partial Public Class Form1
                     _quizLastClickNormalizedX = clickedClientPoint.X / CDbl(Math.Max(1, clientWidth))
                     _quizLastClickNormalizedY = clickedClientPoint.Y / CDbl(Math.Max(1, clientHeight))
                     _quizLastClickedButtonNumber = targetIndex + 1
-                    Dim guessText = $" ({QuizAnswerPolicy.MethodLabel(answer)})"
+                    Dim methodText = $" ({If(outcome.UsedAi, model & " / ", "")}{QuizAnswerPolicy.MethodLabel(answer)})"
                     Dim timingText = $"Detection {detectionMs} ms | OCR {localTiming.OcrMs} ms | Search {localTiming.SearchMs} ms | Verification {verificationMs} ms | Clicking {clickMs} ms | Total {totalWatch.ElapsedMilliseconds} ms"
-                    SetQuizStatus($"Clicked answer {targetIndex + 1} x10 (50 ms): {answer.AnswerText}{guessText} — {answer.Confidence:P0} confidence", ThemeGood)
-                    AppendLog($"Quiz solver: {answer.QuestionText} -> {answer.AnswerText}; button {targetIndex + 1}; sent 10 left-clicks 50 ms apart; confidence {answer.Confidence:P0}{guessText}. {answer.Evidence} {answer.SourceUrl}")
+                    SetQuizStatus($"Clicked answer {targetIndex + 1} x10 (50 ms): {answer.AnswerText}{methodText} — {answer.Confidence:P0} confidence", ThemeGood)
+                    AppendLog($"Quiz solver: {answer.QuestionText} -> {answer.AnswerText}; button {targetIndex + 1}; sent 10 left-clicks 50 ms apart; confidence {answer.Confidence:P0}{methodText}. {answer.Evidence} {answer.SourceUrl}")
                     AddQuizDatabaseEntry(answer, targetIndex + 1)
-                    SetQuizStatus($"Clicked answer {targetIndex + 1}: {answer.AnswerText}{guessText} - {answer.Confidence:P0}. {timingText}", ThemeGood)
+                    SetQuizStatus($"Clicked answer {targetIndex + 1}: {answer.AnswerText}{methodText} - {answer.Confidence:P0}. {timingText}", ThemeGood)
                     AppendLog("Quiz timing: " & timingText)
                     RefreshQuizLivePreview(False)
                 End Using
@@ -616,24 +607,6 @@ Partial Public Class Form1
             clickMs = phaseWatch.ElapsedMilliseconds
             Return clicked
         End Using
-    End Function
-
-    ' Used only when no confident answer exists at all (a guess), so there is nothing to verify
-    ' against - it clicks straight off the buttons already detected earlier this same pass, skipping
-    ' RevalidateAndClickQuizAnswer's live re-capture/re-detection/hash-compare entirely for speed.
-    Private Function ClickQuizButtonFast(hwnd As IntPtr, answersArea As Rectangle, buttons As List(Of Rectangle), index As Integer, ByRef clickedClientPoint As System.Drawing.Point) As Boolean
-        clickedClientPoint = System.Drawing.Point.Empty
-        If index < 0 OrElse index >= buttons.Count Then Return False
-        Dim currentWindow = GetSelectedProcessWindowForEdition(BotEdition.Full)
-        If currentWindow Is Nothing OrElse currentWindow.MainWindowHandle <> hwnd OrElse Not IsUsableQuizWindow(hwnd) Then Return False
-        Dim target = buttons(index)
-        Dim clientPoint As New NativeMethods.POINT With {
-            .X = answersArea.Left + target.Left + target.Width \ 2,
-            .Y = answersArea.Top + target.Top + target.Height \ 2
-        }
-        clickedClientPoint = New System.Drawing.Point(clientPoint.X, clientPoint.Y)
-        If Not NativeMethods.ClientToScreen(hwnd, clientPoint) Then Return False
-        Return PerformQuizClickBurst(hwnd, clientPoint)
     End Function
 
     Private Shared Function PerceptualHashDistance(first As String, second As String) As Integer

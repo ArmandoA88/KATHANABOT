@@ -10,6 +10,11 @@ KathanaBot is a self-contained VB WinForms application. Both the Velopack-instal
 
 ## Build / Rebuild
 
+Version 1.0.267 lets **Buff Watch** keep running alongside **LITE Direct KP**: buff checks now get a turn
+before Direct KP attacks, the Lite engine is supported, and self-target and recast keys stay together without
+E/R keys interleaving. HP/MP recovery, capture and focus checks, and cancellation keep priority. It also
+includes general reliability and usability improvements.
+
 Version 1.0.266 contains general reliability and usability improvements.
 
 Version 1.0.264 contains general reliability and usability improvements.

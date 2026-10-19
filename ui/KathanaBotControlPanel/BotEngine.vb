@@ -1047,7 +1047,6 @@ Partial Public Class BotEngine
     Private Const MaxPartyMembers As Integer = 7
     Private Const PartyListMinimumNamePixels As Integer = 18
     Private Const FastKeyPressMs As Integer = 12
-    Private Const BuffWatchSelfTargetKey As String = "`"
     Private Const AttackBurstKeysPerLoop As Integer = 3
     Private Const AttackBurstGapMs As Integer = 4
     ' Most action-combat MMOs cancel an attack/skill animation if a movement key is pressed
@@ -2319,6 +2318,11 @@ Partial Public Class BotEngine
                     liteActionSent = TrySendSupportActions(cfg, hwnd, liteAttackHpPct, liteAttackMpPct, liteHpRegion, liteMpRegion)
                 End If
 
+                If Not liteGameDisconnected AndAlso Not liteActionSent AndAlso Not liteDeathPaused AndAlso Not liteCaptureGlitch AndAlso
+                   Not ActionPriorityPolicy.UrgentHealth(liteAttackHpPct, cfg.Actions) Then
+                    liteActionSent = TryHandleBuffWatch(cfg, hwnd, now, token)
+                End If
+
                 If Not liteGameDisconnected AndAlso Not liteActionSent AndAlso Not liteDeathPaused Then
                     Dim liteBurst As List(Of ActionRule) = ChooseAttackBurstActions(cfg, liteAttackHpPct, liteAttackMpPct, True, True, False, False, liteReason)
                     If liteBurst.Count > 0 Then
@@ -3096,6 +3100,14 @@ Partial Public Class BotEngine
                 reason = ""
             End If
 
+            ' A ready attack must not starve icon-based buff recovery in Direct KP mode.
+            ' Support goes first; a recast reserves this turn before the E/R worker and attacks.
+            Dim buffWatchActionSent As Boolean = False
+            If cfg.DirectKpEnabled AndAlso Not actionSent AndAlso Not deathPaused AndAlso Not captureGlitch AndAlso Not urgentHealth Then
+                buffWatchActionSent = TryHandleBuffWatch(cfg, hwnd, now, token)
+                If buffWatchActionSent Then actionSent = True
+            End If
+
             ' Tracks whether Max Range / Navigation Travel actually sent a movement key (W/A/S/D)
             ' this tick, as opposed to just a status flag like holdBlocksRetarget or the travel mob
             ' scan's E press. Most action-combat MMOs cancel an attack/skill if movement fires in the
@@ -3150,7 +3162,7 @@ Partial Public Class BotEngine
                 Dim suppressOffensiveBuffsForBlacklist As Boolean =
                     Not cfg.DirectKpEnabled AndAlso monsterFilterActive AndAlso
                     (monsterFilterBlockedTarget OrElse blacklistLockActive OrElse Not nameConfirmedForAttack)
-                Dim attackBurst As List(Of ActionRule) = If(Not ActionPriorityPolicy.CanRunOffense(deathPaused, supportSent OrElse fullSupportActionSent, movementActionSent), New List(Of ActionRule)(), ChooseAttackBurstActions(cfg, hpPct, mpPct, effectiveTargetValid, allowBlindAttack, highMaxHpAttackActive, suppressOffensiveBuffsForBlacklist, reason))
+                Dim attackBurst As List(Of ActionRule) = If(Not ActionPriorityPolicy.CanRunOffense(deathPaused, supportSent OrElse fullSupportActionSent OrElse buffWatchActionSent, movementActionSent), New List(Of ActionRule)(), ChooseAttackBurstActions(cfg, hpPct, mpPct, effectiveTargetValid, allowBlindAttack, highMaxHpAttackActive, suppressOffensiveBuffsForBlacklist, reason))
                 If attackBurst.Count > 0 Then
                     Dim sentKeys As New List(Of String)()
                     Dim targetSignature As String = If(normMobName <> "", normMobName, If(mobName <> "", mobName, $"{mobHpPct:0.0}"))
@@ -3286,11 +3298,11 @@ Partial Public Class BotEngine
                 End If
             End If
 
-            If ActionPriorityPolicy.CanRunOptional(deathPaused, urgentHealth, supportSent OrElse fullSupportActionSent OrElse movementActionSent) Then
+            If ActionPriorityPolicy.CanRunOptional(deathPaused, urgentHealth, supportSent OrElse fullSupportActionSent OrElse movementActionSent OrElse buffWatchActionSent) Then
                 TryHandleAutoLootArrowHold(cfg, hwnd, token)
                 TryHandleLootPickup(cfg, hwnd, now, actionSent OrElse _firstHitPending)
                 TryHandleArrowUnbundle(cfg, hwnd, fullClientWidth, fullClientHeight, now, actionSent OrElse _firstHitPending)
-                If Not actionSent Then TryHandleBuffWatch(cfg, hwnd, now)
+                If Not actionSent AndAlso Not cfg.DirectKpEnabled AndAlso Not captureGlitch Then TryHandleBuffWatch(cfg, hwnd, now, token)
             Else
                 ReleaseAutoLootArrowKey()
                 RuntimeJournal.Record("Priority", "Loot, movement and buff recasts deferred for death/recovery or an active movement action")
@@ -8672,91 +8684,6 @@ Partial Public Class BotEngine
         Dim average As Double = totalDiff / (w * h * 3.0)
         Return average <= tolerance
     End Function
-
-    ' Modeled directly on TryHandleArrowUnbundle: cheap per-slot cooldown gate first, then only decode/
-    ' capture/compare when the cooldown has actually elapsed. Unlike arrow-unbundle (which clicks when a
-    ' fixed point still LOOKS like a bundle), this recasts when a configured icon is NOT found anywhere
-    ' in the shared buff area - i.e. the buff has expired.
-    Private Sub TryHandleBuffWatch(cfg As BotConfig, hwnd As IntPtr, now As DateTime)
-        If cfg Is Nothing OrElse hwnd = IntPtr.Zero OrElse Not cfg.BuffWatchEnabled Then
-            Return
-        End If
-        If cfg.BuffAreaRect Is Nothing OrElse cfg.BuffAreaRect.W <= 0 OrElse cfg.BuffAreaRect.H <= 0 Then
-            Return
-        End If
-        If cfg.BuffWatchSlots Is Nothing OrElse cfg.BuffWatchSlots.Count = 0 Then
-            Return
-        End If
-
-        Dim anyDue As Boolean = False
-        For i As Integer = 0 To cfg.BuffWatchSlots.Count - 1
-            Dim slot As BuffWatchSlot = cfg.BuffWatchSlots(i)
-            If slot Is Nothing OrElse Not slot.Enabled Then
-                Continue For
-            End If
-            Dim cooldownMs As Integer = Math.Max(500, CInt(Math.Round(Math.Max(0.5D, slot.CooldownSec) * 1000D)))
-            Dim lastAttempt As DateTime = DateTime.MinValue
-            If _lastBuffWatchAttemptBySlot.TryGetValue(i, lastAttempt) AndAlso (now - lastAttempt).TotalMilliseconds < cooldownMs Then
-                Continue For
-            End If
-            anyDue = True
-            Exit For
-        Next
-        If Not anyDue Then
-            Return
-        End If
-
-        Using areaCrop As Bitmap = CaptureClientRegion(hwnd, cfg.BuffAreaRect)
-            If areaCrop Is Nothing Then
-                Return
-            End If
-
-            For i As Integer = 0 To cfg.BuffWatchSlots.Count - 1
-                Dim slot As BuffWatchSlot = cfg.BuffWatchSlots(i)
-                If slot Is Nothing OrElse Not slot.Enabled Then
-                    Continue For
-                End If
-                Dim keyName As String = If(slot.KeyName, "").Trim()
-                Dim iconRelativePath As String = If(slot.IconRelativePath, "").Trim()
-                If keyName = "" OrElse iconRelativePath = "" Then
-                    Continue For
-                End If
-
-                Dim cooldownMs As Integer = Math.Max(500, CInt(Math.Round(Math.Max(0.5D, slot.CooldownSec) * 1000D)))
-                Dim lastAttempt As DateTime = DateTime.MinValue
-                If _lastBuffWatchAttemptBySlot.TryGetValue(i, lastAttempt) AndAlso (now - lastAttempt).TotalMilliseconds < cooldownMs Then
-                    Continue For
-                End If
-
-                Dim referenceIcon As Bitmap = GetBuffWatchReferenceIcon(iconRelativePath)
-                If referenceIcon Is Nothing Then
-                    Continue For
-                End If
-
-                Dim found As Boolean = FindIconWithinArea(areaCrop, referenceIcon, Math.Max(1, slot.Tolerance))
-                _lastBuffWatchAttemptBySlot(i) = now
-                If found Then
-                    Continue For
-                End If
-
-                Dim slotLabel As String = If(String.IsNullOrWhiteSpace(slot.Name), $"slot {i + 1}", slot.Name)
-                If slot.SelfClickBeforeCast AndAlso cfg.BuffWatchSelfClickEnabled Then
-                    If Not SendKey(hwnd, BuffWatchSelfTargetKey, FastKeyPressMs) Then
-                        RaiseEvent LogLine($"Buff watch: ""{slotLabel}"" icon missing but failed to send the ` self-target key; recast skipped.")
-                        Continue For
-                    End If
-                    Thread.Sleep(35)
-                End If
-
-                If SendKey(hwnd, keyName, FastKeyPressMs) Then
-                    SetLastAction($"Buff watch recast ""{slotLabel}"" ({keyName})")
-                    RaiseEvent LogLine($"Buff watch: ""{slotLabel}"" icon not found in buff area - sent {keyName} to recast.")
-                Else
-                    RaiseEvent LogLine($"Buff watch: ""{slotLabel}"" icon missing but failed to send {keyName}.")
-                End If
-            Next
-        End Using
-    End Sub
 
     Private Function GetCachedPranaExpPercent() As Double
         If _expOcrTask IsNot Nothing AndAlso _expOcrTask.IsCompleted Then

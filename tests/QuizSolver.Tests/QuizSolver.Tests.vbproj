@@ -10,6 +10,7 @@
     <ProjectReference Include="../../ui/KathanaBotControlPanel/KathanaBotControlPanel.vbproj" />
     <Compile Include="../../ui/KathanaBotControlPanel/QuizSolver.vb" Link="QuizSolver.vb" />
     <Compile Include="../../ui/KathanaBotControlPanel/QuizAnswerPolicy.vb" Link="QuizAnswerPolicy.vb" />
+    <Compile Include="../../ui/KathanaBotControlPanel/QuizSolveCoordinator.vb" Link="QuizSolveCoordinator.vb" />
     <Import Include="KathanaBotControlPanel" />
     <Import Include="System.Drawing" />
   </ItemGroup>

@@ -90,10 +90,11 @@ Module Program
             Check(notice.ShowDialog() = DialogResult.Cancel, "Warning cannot be cancelled")
         End Using
         TestSettingsSafety()
+        DirectKpBuffWatchTests.Run()
         TestSidebarStartupLayout()
         TestSkillCards()
         RenderControls()
-        Console.WriteLine("PASS: E/R timing/order, repeated cycles, stop between keys, input failure, pause, targeting bypass, interval persistence and Direct KP layout.")
+        Console.WriteLine("PASS: E/R timing/order, repeated cycles, stop between keys, input failure, pause, targeting bypass, interval persistence, Buff Watch matching/recasts/serialization and Direct KP layout.")
     End Sub
     Private Sub TestSettingsSafety()
         Dim form = Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(GetType(Form1))

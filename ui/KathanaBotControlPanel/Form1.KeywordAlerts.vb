@@ -68,6 +68,11 @@ Partial Public Class Form1
         _keywordAlertSettingsLoading = True
         Try
             Dim value = If(settings, New TextKeywordAlertSettings())
+            ' Upgrade only the previous enabled factory preset; retain custom channels/messages and off choices.
+            If value.Enabled AndAlso String.Equals(value.Keywords?.Trim(), "rival gods in Kruma", StringComparison.OrdinalIgnoreCase) AndAlso
+                value.Topic = "Shivablessing24" AndAlso value.Message = "shiva's blessing activated" Then
+                value = New TextKeywordAlertSettings With {.Topic = value.Topic, .Message = value.Message}
+            End If
             _keywordAlertsEnabled.Checked = value.Enabled
             _keywordAlertTriggers.Text = If(value.Keywords, "")
             _keywordAlertTopic.Text = If(value.Topic, "")
