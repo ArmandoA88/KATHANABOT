@@ -29,7 +29,12 @@ Friend Module RaffleCalibrationUiTests
 
     Private Sub QuizStyleParityTests()
         Using snapshot = MakeSnapshot(), quiz As New QuizCalibrationForm(snapshot, New Rectangle(10, 10, 780, 570), New Rectangle(30, 100, 700, 320)), editor As New RaffleBettingCalibrationForm(snapshot, SavedProfile())
-            Check(editor.Size = quiz.Size AndAlso editor.MinimumSize = quiz.MinimumSize AndAlso editor.Size = New Size(1180, 790), "Raffle editor matches the actual independent Quiz window size/minimum")
+            ' Windows clamps a window to the desktop once its handle exists, so the literal 1180x790 is only
+            ' checked where the primary screen can hold it (CI runners use a small desktop).
+            Dim bounds = Screen.PrimaryScreen.Bounds
+            Dim holdsEditor = bounds.Width >= 1260 AndAlso bounds.Height >= 860
+            Check(editor.MinimumSize = quiz.MinimumSize AndAlso editor.MinimumSize = New Size(900, 650) AndAlso
+                  (Not holdsEditor OrElse (editor.Size = quiz.Size AndAlso editor.Size = New Size(1180, 790))), "Raffle editor matches the actual independent Quiz window size/minimum")
             Check(editor.BackColor = quiz.BackColor AndAlso editor.ForeColor = quiz.ForeColor, "Raffle window uses the actual Quiz dark background and foreground")
             Dim quizTop = quiz.Controls.OfType(Of Panel)().Single(Function(panel) panel.Dock = DockStyle.Top)
             Dim quizBottom = quiz.Controls.OfType(Of Panel)().Single(Function(panel) panel.Dock = DockStyle.Bottom)
