@@ -45,6 +45,8 @@ Friend Module ExtrasUiTests
                                          ' A worker fixture must own its message pump rather than inherit
                                          ' a context whose UI thread is waiting in Main's Join call.
                                          SynchronizationContext.SetSynchronizationContext(Nothing)
+                                         fixtureStage = "public sidebar layout and navigation"
+                                         TestSidebarNavigation()
                                          RunOwnedUi()
                                      Catch ex As Exception
                                          failure = New InvalidOperationException("Extras UI fixture failed during " & fixtureStage, ex)
@@ -56,7 +58,7 @@ Friend Module ExtrasUiTests
         worker.Start()
         worker.Join()
         If failure IsNot Nothing Then Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw()
-        Console.WriteLine($"PASS: {checks} Extras UI assertions: hidden/unlocked tab retention, x2/x3 embedded presets, guarded actions, operation lifecycle/cancellation and scrollable 1100x850 layout (owned offline UI only).")
+        Console.WriteLine($"PASS: {checks} Extras UI assertions: all feature tabs public, compact/scrollable keyboard-accessible sidebar, x2/x3 embedded presets, guarded actions, operation lifecycle/cancellation and scrollable 1100x850 layout (owned offline UI only).")
     End Sub
 
     Private Sub Check(condition As Boolean, reason As String)
@@ -104,7 +106,7 @@ Friend Module ExtrasUiTests
     Private Sub RunOwnedUi()
         ' This fixture never constructs the app, loads profiles or accesses game settings.
         ' Only the Extras page and an off-screen host are created. Every real action click
-        ' runs with its lock/busy guard already asserted, and all permitted operations
+        ' runs with its busy guard already asserted, and all permitted operations
         ' use local delegates instead of file, download or process-launch services.
         Dim owner = RuntimeHelpers.GetUninitializedObject(GetType(Form1))
         Dim full As New BotEngine()
@@ -126,7 +128,7 @@ Friend Module ExtrasUiTests
             ' Windows Forms' hidden marshalling control or an Application.Run loop.
             SynchronizationContext.SetSynchronizationContext(New OwnedUiSynchronizationContext())
 
-            Check(page.Text = "EXTRAS", "the unlocked sidebar page must be named EXTRAS")
+            Check(page.Text = "EXTRAS", "the public sidebar page must be named EXTRAS")
             Dim selector = Field(Of ComboBox)(owner, "_extrasZoomPreset")
             Check(selector.DropDownStyle = ComboBoxStyle.DropDownList, "zoom selection must be limited to supplied presets")
             Check(selector.Items.Count = 2, "exactly two supplied zoom presets must be offered")
@@ -140,12 +142,13 @@ Friend Module ExtrasUiTests
             Check(mosaicPath.ReadOnly AndAlso mosaicPath.Text.Length > 0, "the installed Mosaic location must be visible and read-only")
             Check(Not Field(Of Button)(owner, "_extrasCancel").Enabled, "cancel must begin disabled")
 
-            fixtureStage = "locked actions"
-            TestBlockedActions(owner, page, False)
-            SetField(owner, "_quizUnlocked", True)
+            fixtureStage = "public actions"
+            Check(CStr(Invoke(owner, "GetExtrasBlockReason", False)) = "" AndAlso
+                  CStr(Invoke(owner, "GetExtrasBlockReason", True)) = "",
+                  "Extras actions must be available without a legacy Home code or unlock marker")
             SetField(owner, "_extrasBusy", True)
             fixtureStage = "busy actions"
-            TestBlockedActions(owner, page, True)
+            TestBlockedActions(owner, page)
             SetField(owner, "_extrasBusy", False)
             fixtureStage = "automation guards"
             TestAutomationGuards(owner, full, lite, quizEnabled)
@@ -163,10 +166,73 @@ Friend Module ExtrasUiTests
         End Using
     End Sub
 
-    Private Sub TestBlockedActions(owner As Object, page As TabPage, busy As Boolean)
-        Dim expected = If(busy, "already running", "locked")
+    Private Sub TestSidebarNavigation()
+        Dim tabsType = GetType(Form1).GetNestedType("SidebarTabControl", BindingFlags.NonPublic)
+        Dim railType = GetType(Form1).GetNestedType("SidebarRailControl", BindingFlags.NonPublic)
+        Using host As New Form With {.ClientSize = New Size(700, 900), .ShowInTaskbar = False,
+                                     .StartPosition = FormStartPosition.Manual, .Location = New Point(-30000, -30000)},
+              tabs = DirectCast(Activator.CreateInstance(tabsType, True), TabControl),
+              rail = DirectCast(Activator.CreateInstance(railType, True), Control)
+            tabs.Alignment = TabAlignment.Left
+            tabs.SizeMode = TabSizeMode.Fixed
+            tabs.ItemSize = New Size(40, 122)
+            tabs.Dock = DockStyle.Fill
+            For Each title In {"Home", "Combat Full", "Vision", "Auto-Pot", "Full Support (Vidya only)",
+                               "Auto-Loot", "Leveling", "Max Range", "Buff Watch", "Diagnostics", "Quiz", "Raffles & Betting",
+                               "RESU", "Trade", "EXTRAS", "User Guide", "Update"}
+                tabs.TabPages.Add(New TabPage(title))
+            Next
+            rail.Size = New Size(126, 900)
+            railType.GetProperty("TargetTabs").SetValue(rail, tabs)
+            Dim rowBounds As Func(Of Integer, Rectangle) = Function(index) DirectCast(railType.GetMethod("RowBounds", InstanceFlags).Invoke(rail, {CObj(index)}), Rectangle)
+            host.Controls.Add(tabs)
+            host.Controls.Add(rail)
+            rail.BringToFront()
+            host.Show()
+            Application.DoEvents()
+            For Each height In {900, 768, 600, 500, 360}
+                host.ClientSize = New Size(700, height)
+                rail.Height = height
+                tabsType.GetMethod("FitTabsToHeight").Invoke(tabs, Nothing)
+                Application.DoEvents()
+                Dim first = tabs.GetTabRect(0)
+                Check(Enumerable.Range(0, tabs.TabCount).All(Function(index) tabs.GetTabRect(index).Left = first.Left),
+                      "the native tab strip must stay in one column at " & height.ToString() & "px")
+                Check(tabs.GetTabRect(tabs.TabCount - 1).Bottom <= tabs.Height,
+                      "the native last tab must fit at " & height.ToString() & "px")
+                Check(rowBounds(0).Height >= 34 AndAlso rail.Font.SizeInPoints >= 10.0F,
+                      "the custom rail must retain readable labels at " & height.ToString() & "px")
+                tabs.SelectedIndex = tabs.TabCount - 1
+                Check(rowBounds(tabs.SelectedIndex).Top >= 0 AndAlso rowBounds(tabs.SelectedIndex).Bottom <= rail.Height,
+                      "selecting the last tab must bring it fully into view at " & height.ToString() & "px")
+                railType.GetMethod("OnKeyDown", InstanceFlags).Invoke(rail, {New KeyEventArgs(Keys.Home)})
+                Check(tabs.SelectedIndex = 0 AndAlso rowBounds(0).Top = 0, "Home must select and reveal the first tab")
+                railType.GetMethod("OnKeyDown", InstanceFlags).Invoke(rail, {New KeyEventArgs(Keys.End)})
+                Check(tabs.SelectedIndex = tabs.TabCount - 1 AndAlso rowBounds(tabs.SelectedIndex).Bottom <= rail.Height,
+                      "End must select and reveal the final tab")
+            Next
+            railType.GetMethod("OnKeyDown", InstanceFlags).Invoke(rail, {New KeyEventArgs(Keys.Home)})
+            railType.GetMethod("OnMouseWheel", InstanceFlags).Invoke(rail, {New MouseEventArgs(MouseButtons.None, 0, 40, 17, -120)})
+            Check(rowBounds(0).Top < 0, "scrolling down must reveal lower tabs in a short window")
+            Dim visibleIndex = CInt(railType.GetMethod("IndexAt", InstanceFlags).Invoke(rail, {CObj(17)}))
+            railType.GetMethod("OnMouseDown", InstanceFlags).Invoke(rail, {New MouseEventArgs(MouseButtons.Left, 1, 40, 17, 0)})
+            Check(visibleIndex > 0 AndAlso tabs.SelectedIndex = visibleIndex, "a click after scrolling must select the row under the pointer")
+            Check(CInt(railType.GetMethod("IndexAt", InstanceFlags).Invoke(rail, {CObj(-1)})) = -1 AndAlso
+                  CInt(railType.GetMethod("IndexAt", InstanceFlags).Invoke(rail, {CObj(rail.Height)})) = -1,
+                  "points outside the rail must not select a tab")
+            host.ClientSize = New Size(700, 768)
+            rail.Height = 768
+            Application.DoEvents()
+            Check(rowBounds(0).Top = 0 AndAlso rowBounds(tabs.TabCount - 1).Bottom <= rail.Height,
+                  "enlarging the window must remove scrolling when all tabs fit")
+            SaveViewport(host, "all-feature-tabs.png")
+        End Using
+    End Sub
+
+    Private Sub TestBlockedActions(owner As Object, page As TabPage)
+        Dim expected = "already running"
         For Each stoppedGame In {False, True}
-            Check(CStr(Invoke(owner, "GetExtrasBlockReason", stoppedGame)).Contains(expected), "lock/busy must guard both operation kinds")
+            Check(CStr(Invoke(owner, "GetExtrasBlockReason", stoppedGame)).Contains(expected), "busy state must guard both operation kinds")
             Dim executions = 0
             Dim fixture As Func(Of CancellationToken, Task(Of String)) = Function(token)
                                                                               executions += 1
@@ -178,20 +244,20 @@ Friend Module ExtrasUiTests
         Next
 
         Dim path = Field(Of TextBox)(owner, "_extrasInstallationPath").Text
-        For Each name In {"ExtrasBrowse", "ExtrasSelectedGame", "ExtrasApplyZoom", "ExtrasRestoreZoom", "ExtrasDownloadMosaic", "ExtrasBundledMosaic", "ExtrasOpenMosaic"}
+        For Each name In {"ExtrasBrowse", "ExtrasSelectedGame", "ExtrasApplyZoom", "ExtrasRestoreZoom", "ExtrasDownloadMosaic", "ExtrasBundledMosaic", "ExtrasOpenMosaic", "ExtrasDownloadModBrowser", "ExtrasOpenModBrowser", "ExtrasModBrowserSource", "ExtrasModBrowserWalkthrough"}
             Dim status = Field(Of Label)(owner, "_extrasStatus")
             status.Text = "Owned fixture sentinel"
             Dim action = ButtonNamed(page, name)
             Check(action.Visible AndAlso action.Enabled, name & " must be reachable in the owned action fixture")
             action.PerformClick()
             Application.DoEvents()
-            Check(status.Text.Contains(expected), name & " must enforce the shared lock/busy guard before I/O or opening a dialog")
+            Check(status.Text.Contains(expected), name & " must enforce the shared busy guard before I/O or opening a dialog")
             Check(Field(Of TextBox)(owner, "_extrasInstallationPath").Text = path, "blocked actions must not replace the installation path")
         Next
     End Sub
 
     Private Sub TestAutomationGuards(owner As Object, full As BotEngine, lite As BotEngine, quizEnabled As CheckBox)
-        Check(CStr(Invoke(owner, "GetExtrasBlockReason", True)) = "", "idle unlocked zoom work must be available")
+        Check(CStr(Invoke(owner, "GetExtrasBlockReason", True)) = "", "idle zoom work must be available without a secret code")
         For Each flag In {"_tradeRunning", "_tradeAnalyzing", "_quizSolveInProgress", "_resuRunning", "_resuBusy"}
             SetField(owner, flag, True)
             AssertAutomationBlocked(owner, flag)
@@ -206,7 +272,7 @@ Friend Module ExtrasUiTests
             SetEngineRunning(engine, False)
         Next
         Dim mode = Field(Of OperatingModeController)(owner, "_workflowModeStore")
-        For Each runningMode In {OperatingMode.Full, OperatingMode.Lite, OperatingMode.Trade, OperatingMode.Resu, OperatingMode.Quiz}
+        For Each runningMode In {OperatingMode.Full, OperatingMode.Lite, OperatingMode.Trade, OperatingMode.Resu, OperatingMode.Quiz, OperatingMode.RaffleBetting}
             ' Assign only the owned controller state; do not trigger a real workflow or journal.
             GetType(OperatingModeController).GetField("_mode", InstanceFlags).SetValue(mode, runningMode)
             AssertAutomationBlocked(owner, "workflow " & runningMode.ToString())
@@ -309,9 +375,17 @@ Friend Module ExtrasUiTests
         Dim tabsType = GetType(Form1).GetField("_mainTabs", InstanceFlags).FieldType
         Using inheritedControlState As New Form(),
               main = DirectCast(Activator.CreateInstance(tabsType, True), TabControl),
-              home As New TabPage("Home"), quiz As New TabPage("Quiz"),
+              home As New TabPage("Home"), litePage As New TabPage("Lite"),
+              combat As New TabPage("Combat"), vision As New TabPage("Vision"),
+              pot As New TabPage("Auto Pot"), support As New TabPage("Support"),
+              loot As New TabPage("Loot"), leveling As New TabPage("Leveling"),
+              hold As New TabPage("Hold"), buff As New TabPage("Buff Watch"),
+              quiz As New TabPage("Quiz"),
+              raffles As New TabPage("Raffles & Betting"),
               resu As New TabPage("Resu"), trade As New TabPage("Trade"),
-              diagnostics As New TabPage("Diagnostics"), updates As New TabPage("Updates")
+              diagnostics As New TabPage("Diagnostics"), guide As New TabPage("Guide"),
+              activity As New TabPage("Activity & Setup"),
+              updates As New TabPage("Updates")
             ' RefreshMainTabsVisibility queries the base IsHandleCreated property.
             ' Supply only its inherited native-window backing from an owned vanilla
             ' Form, without running Form1's constructor or creating a real owner handle.
@@ -321,35 +395,53 @@ Friend Module ExtrasUiTests
             Check(Not DirectCast(owner, Control).IsHandleCreated, "the uninitialized owner must remain without an app handle")
             SetField(owner, "_mainTabs", main)
             SetField(owner, "_dashboardTab", home)
+            SetField(owner, "_liteTab", litePage)
+            SetField(owner, "_combatTab", combat)
+            SetField(owner, "_visionTab", vision)
+            SetField(owner, "_autoPotTab", pot)
+            SetField(owner, "_fullSupportTab", support)
+            SetField(owner, "_autoLootTab", loot)
+            SetField(owner, "_levelingTab", leveling)
+            SetField(owner, "_holdPlaceTab", hold)
+            SetField(owner, "_buffWatchTab", buff)
             SetField(owner, "_quizTab", quiz)
+            SetField(owner, "_rafflesTab", raffles)
             SetField(owner, "_resuTab", resu)
             SetField(owner, "_tradeTab", trade)
             SetField(owner, "_diagnosticsTab", diagnostics)
+            SetField(owner, "_userGuideTab", guide)
             SetField(owner, "_updateTab", updates)
             SetField(owner, "_quizUnlocked", False)
+            main.TabPages.Add(litePage)
+            main.TabPages.Add(activity)
+            main.SelectedTab = activity
             Invoke(owner, "RefreshMainTabsVisibility")
-            Check(Not main.TabPages.Contains(extras), "Extras must stay hidden before the shared Home unlock flag")
-            Check(main.TabPages.Count = 2, "only owned Home and Updates fixtures should appear while locked")
-            SetField(owner, "_quizUnlocked", True)
-            Invoke(owner, "RefreshMainTabsVisibility")
-            Check(main.TabPages.Contains(extras), "Extras must join the same authoritative list as the unlocked tabs")
+            Dim expected As TabPage() = {home, combat, vision, pot, support, loot, leveling, hold, buff,
+                                        diagnostics, quiz, raffles, resu, trade, extras, guide, updates}
+            Check(main.TabPages.Cast(Of TabPage)().SequenceEqual(expected),
+                  "all 17 supported feature sections must appear in order without Developer Mode or the legacy unlock flag")
+            Check(Not main.TabPages.Contains(activity) AndAlso Not main.TabPages.Contains(litePage) AndAlso main.SelectedTab Is home,
+                  "the removed Activity & Setup and legacy Lite pages must close and return the previous selection to Home")
             Check(main.TabPages.IndexOf(extras) > main.TabPages.IndexOf(trade), "Extras must follow the Trade tab")
             main.SelectedTab = extras
             Invoke(owner, "RefreshMainTabsVisibility")
             Check(main.SelectedTab Is extras, "the normal sidebar refresh must preserve selected Extras")
             SetField(owner, "_developerModeEnabled", True)
             Invoke(owner, "RefreshMainTabsVisibility")
-            Check(main.TabPages.Contains(extras) AndAlso main.SelectedTab Is extras, "rebuilding for developer tabs must preserve Extras")
+            Check(main.TabPages.Cast(Of TabPage)().SequenceEqual(expected) AndAlso main.SelectedTab Is extras,
+                  "Developer Mode must not hide or reorder feature tabs")
             For Each engine In {full, lite}
                 SetEngineRunning(engine, True)
                 Invoke(owner, "RefreshMainTabsVisibility")
-                Check(main.TabPages.Contains(extras) AndAlso main.SelectedTab Is extras, "edition changes must not remove unlocked Extras")
+                Check(main.TabPages.Cast(Of TabPage)().SequenceEqual(expected) AndAlso main.SelectedTab Is extras,
+                      "Full or Lite running must keep every tab and the current selection visible")
                 SetEngineRunning(engine, False)
             Next
             SetField(owner, "_quizUnlocked", False)
+            SetField(owner, "_developerModeEnabled", False)
             Invoke(owner, "RefreshMainTabsVisibility")
-            Check(Not main.TabPages.Contains(extras) AndAlso main.SelectedTab Is home, "clearing the unlock flag must hide Extras and safely select Home")
-            SetField(owner, "_quizUnlocked", True)
+            Check(main.TabPages.Cast(Of TabPage)().SequenceEqual(expected) AndAlso main.SelectedTab Is extras,
+                  "legacy unlock and Developer Mode flags must not hide public tabs or disturb selection")
             main.TabPages.Remove(extras)
             SetField(owner, "_mainTabs", Nothing)
             nativeWindow.SetValue(owner, Nothing)
@@ -362,7 +454,7 @@ Friend Module ExtrasUiTests
     Private Sub CheckLayoutAndRender(page As TabPage, host As Form)
         Dim scroll = page.Controls.OfType(Of Panel)().Single(Function(panel) panel.AutoScroll)
         SaveViewport(host, "extras-tab.png")
-        For Each name In {"ExtrasKeywordAlertsEnabled", "ExtrasKeywordTriggers", "ExtrasKeywordTopic", "ExtrasKeywordMessage", "ExtrasKeywordTest", "ExtrasKeywordStatus", "ExtrasInstallationPath", "ExtrasZoomPreset", "ExtrasBrowse", "ExtrasSelectedGame", "ExtrasApplyZoom", "ExtrasRestoreZoom", "ExtrasDownloadMosaic", "ExtrasBundledMosaic", "ExtrasOpenMosaic", "ExtrasMosaicPath", "ExtrasStatus", "ExtrasCancel"}
+        For Each name In {"ExtrasKeywordAlertsEnabled", "ExtrasKeywordTriggers", "ExtrasKeywordTopic", "ExtrasKeywordMessage", "ExtrasKeywordTest", "ExtrasKeywordStatus", "ExtrasInstallationPath", "ExtrasZoomPreset", "ExtrasBrowse", "ExtrasSelectedGame", "ExtrasApplyZoom", "ExtrasRestoreZoom", "ExtrasDownloadMosaic", "ExtrasBundledMosaic", "ExtrasOpenMosaic", "ExtrasMosaicPath", "ExtrasDownloadModBrowser", "ExtrasOpenModBrowser", "ExtrasModBrowserSource", "ExtrasModBrowserWalkthrough", "ExtrasModBrowserPath", "ExtrasModBrowserDescription", "ExtrasModBrowserSourceLabel", "ExtrasStatus", "ExtrasCancel"}
             Dim control = page.Controls.Find(name, True).Single()
             Check(control.Visible AndAlso control.Width > 0 AndAlso control.Height > 0, name & " must be laid out and visible")
             scroll.ScrollControlIntoView(control)
@@ -387,6 +479,7 @@ Friend Module ExtrasUiTests
             If TypeOf control Is Button Then
                 Check(control.Width >= TextRenderer.MeasureText(control.Text, control.Font).Width + 6, name & " must not clip its label")
             End If
+            If name = "ExtrasModBrowserSourceLabel" Then SaveViewport(host, "extras-mod-browser.png")
         Next
         Dim selector = page.Controls.Find("ExtrasZoomPreset", True).OfType(Of ComboBox)().Single()
         selector.SelectedIndex = 1

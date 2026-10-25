@@ -1,7 +1,8 @@
 # Extras
 
-Open **Home** and type **126974** to reveal EXTRAS with the other hidden tabs.
-It follows the same per-version remembered unlock. The presets and bundled
+Open **EXTRAS** directly from the sidebar. Since 1.0.268 all existing tabs are
+visible without an unlock code. Use **Help / Ayuda / Gabay** for English, Spanish
+and Tagalog setup and troubleshooting. The presets and bundled
 Mosaic executable are embedded in the standalone EXE.
 
 ## Vision keyword phone alerts
@@ -96,19 +97,36 @@ app. A replaced executable is kept as `RemoteDesktopMosaic.exe.previous`.
 `RemoteDesktopMosaic.settings.json` beside KathanaBot when present. Otherwise,
 Mosaic uses its normal first-run setup and settings in its own Extras folder.
 
+## HTRD KAT MOD Browser
+
+Version **1.0.279** adds **Download Mod Browser**, **Open Mod Browser**,
+**Mod Browser GitHub source** and **Mod Browser walkthrough**. The approximately
+108 MB browser is downloaded separately from a pinned GitHub release; it is not
+bundled into the bot EXE. The download is verified before installation, can be
+cancelled, and preserves existing files on failure. Open verifies the saved
+copy and launches it only on an explicit click. The destination is shown in
+the card and belongs to your Windows user under LocalAppData.
+
+See the [English, Spanish and Tagalog Mod Browser instructions](MOD_BROWSER.md)
+for exact URLs, hash, storage, backups, cancellation and troubleshooting.
+
 Keep the app's folder writable and move the whole folder when moving its saved
 Mosaic files. No downloads or game config changes happen merely by opening the
-app or unlocking EXTRAS.
+app or opening EXTRAS.
 
 ## Verification
 
 `tests/Extras.Tests` checks exact embedded resources, backup/restore and recovery,
 game-closed and path checks, mock GitHub downloads, checksum/size failures,
-cancellation, saved-file preservation, password-gated visibility and owned UI
+cancellation, saved-file preservation, public tab visibility and owned UI
 layout. Tests use temporary installations and mock network responses; they do
-not replace the live game's config or launch Mosaic.
+not replace the live game's config or launch Mosaic or Mod Browser. Mod Browser
+checks use small owned files and mock HTTPS transports, including GitHub asset
+redirects and corruption/cancellation failures. An explicitly requested
+`--verify-mod-browser-download <folder>` run verifies the public release using
+the real downloader without launching the downloaded program.
 
 Keyword checks cover wrapped/case-insensitive whole-word matching, independent
 channels/messages, suppression/rearming, retry limits, cancellation, settings
-roundtrips, hidden controls and real local OCR of synthetic announcement crops.
+roundtrips, enabled controls and real local OCR of synthetic announcement crops.
 No live ntfy requests are sent by tests.

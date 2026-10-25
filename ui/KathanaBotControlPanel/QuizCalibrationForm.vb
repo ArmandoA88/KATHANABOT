@@ -18,7 +18,7 @@ Friend Class QuizApiKeyDialog
         MinimizeBox = False
         MaximizeBox = False
         ShowInTaskbar = False
-        ClientSize = New Size(560, 205)
+        ClientSize = New Size(560, 225)
         BackColor = Color.FromArgb(15, 21, 38)
         ForeColor = Color.FromArgb(222, 233, 250)
 
@@ -30,20 +30,20 @@ Friend Class QuizApiKeyDialog
             .Location = New DrawingPoint(22, 18)
         }
         Dim help As New Label With {
-            .Text = "Saved encrypted for this Windows account. Quiz images go to OpenAI, which can search the web using question text.",
+            .Text = "Enter and save YOUR OWN key. Quiz never imports keys from Windows, environment variables or other apps. Saved only for this Windows user, outside shared profiles. Quiz images go to OpenAI; API charges apply.",
             .Font = New Font("Segoe UI", 9.0F),
             .ForeColor = Color.FromArgb(150, 170, 200),
             .Location = New DrawingPoint(22, 50),
-            .Size = New Size(515, 42)
+            .Size = New Size(515, 62)
         }
         _keyBox = New TextBox With {
-            .Location = New DrawingPoint(24, 100),
+            .Location = New DrawingPoint(24, 120),
             .Size = New Size(512, 25),
             .UseSystemPasswordChar = True,
-            .Text = If(existingKey, "")
+            .Text = ""
         }
-        Dim okButton As New Button With {.Text = "Save key", .Location = New DrawingPoint(344, 151), .Size = New Size(92, 34), .DialogResult = DialogResult.OK}
-        Dim cancelButton As New Button With {.Text = "Cancel", .Location = New DrawingPoint(444, 151), .Size = New Size(92, 34), .DialogResult = DialogResult.Cancel}
+        Dim okButton As New Button With {.Text = "Save key", .Location = New DrawingPoint(344, 171), .Size = New Size(92, 34), .DialogResult = DialogResult.OK}
+        Dim cancelButton As New Button With {.Text = "Cancel", .Location = New DrawingPoint(444, 171), .Size = New Size(92, 34), .DialogResult = DialogResult.Cancel}
         AddHandler okButton.Click,
             Sub()
                 If String.IsNullOrWhiteSpace(_keyBox.Text) Then

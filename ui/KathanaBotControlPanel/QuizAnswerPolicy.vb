@@ -12,7 +12,8 @@ Friend NotInheritable Class QuizAnswerPolicy
             Not String.IsNullOrWhiteSpace(answer.Evidence) AndAlso Not String.IsNullOrWhiteSpace(answer.SourceUrl)
     End Function
 
-    Public Shared Function CanClick(answer As QuizSolveResult, buttonCount As Integer, ByRef reason As String) As Boolean
+    Public Shared Function CanClick(answer As QuizSolveResult, buttonCount As Integer, ByRef reason As String,
+                                   Optional allowRandomSelection As Boolean = False) As Boolean
         reason = ""
         If answer Is Nothing OrElse Not answer.CanAnswer OrElse String.IsNullOrWhiteSpace(answer.QuestionText) OrElse String.IsNullOrWhiteSpace(answer.AnswerText) Then
             reason = "No supported answer found."
@@ -26,6 +27,10 @@ Friend NotInheritable Class QuizAnswerPolicy
             reason = "Invalid answer confidence."
             Return False
         End If
+        If allowRandomSelection AndAlso buttonCount >= 2 AndAlso buttonCount <= 12 AndAlso
+            answer.Category = "random" AndAlso answer.AnswerBasis = "random" AndAlso answer.IsGuess AndAlso
+            answer.Confidence = 0 AndAlso Not answer.SourceVerified AndAlso Not answer.SearchPerformed AndAlso
+            String.IsNullOrWhiteSpace(answer.SourceUrl) Then Return True
         Select Case answer.Category
             Case "gm_personal"
                 If answer.IsGuess OrElse Not HasWebEvidence(answer) OrElse answer.Confidence < 0.85 Then
@@ -52,6 +57,7 @@ Friend NotInheritable Class QuizAnswerPolicy
     End Function
 
     Public Shared Function MethodLabel(answer As QuizSolveResult) As String
+        If answer.AnswerBasis = "random" AndAlso answer.Category = "random" AndAlso answer.IsGuess Then Return "Random (no API)"
         If answer.IsGuess Then Return "GM guess"
         If HasLocalEvidence(answer) Then Return "Local Kathana index"
         If HasWebEvidence(answer) Then Return "Web-sourced"

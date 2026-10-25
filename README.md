@@ -10,6 +10,14 @@ KathanaBot is a self-contained VB WinForms application. Both the Velopack-instal
 
 ## Build / Rebuild
 
+Version 1.0.280 adds a **Setup Walkthrough** with pictures in English, Spanish and Tagalog (first run, and
+reopenable from Home, each feature's help strip and the Help tab) and a searchable **Help / Ayuda / Gabay** tab.
+When game detection or capture fails while Background mode is on, the app now advises turning it off,
+restoring/selecting the game window and retrying. The startup feedback popup, **Activity & Setup** and the legacy
+Lite page were removed from navigation (use **Combat Full > LITE Direct KP**), the sidebar scrolls and supports
+keyboard navigation, and exported profiles no longer include saved API keys. It also includes general
+reliability and usability improvements. See the [walkthrough guide](docs/SETUP_WALKTHROUGH.md).
+
 Version 1.0.267 lets **Buff Watch** keep running alongside **LITE Direct KP**: buff checks now get a turn
 before Direct KP attacks, the Lite engine is supported, and self-target and recast keys stay together without
 E/R keys interleaving. HP/MP recovery, capture and focus checks, and cancellation keep priority. It also
@@ -35,8 +43,8 @@ health, keys sent, and longest borrow. Native capture was checked with owned dum
 was sent. Details, measurements and limits: [Background mode](docs/BACKGROUND_MODE.md).
 Turn it off for the 1.0.249 behavior below.
 
-Version 1.0.249 fixes Home never becoming visible at launch: the first-run Activity & Setup handler
-selected a page the sidebar removes, leaving no tab selected, so Home showed stale
+Version 1.0.249 fixes Home never becoming visible at launch: a first-run handler
+selected a removed page, leaving no tab selected, so Home showed stale
 stopped/pink pixels and no live stats while the bot ran. Home is now always selected.
 Version 1.0.248 immediately synchronizes Home's active status, play/pause control,
 green frame and sidebar indicator with the running engine at startup. It clears
@@ -68,8 +76,8 @@ versioned filename, with identical verified contents. Earlier background EXEs
 are retained. SendInput remains injected software input; the game's detection
 cause and continued-use compatibility remain unverified.
 
-Version 1.0.245 adds **EXTRAS**, hidden until the existing **126974** Home-page
-sequence unlocks the extra tabs. Choose a Kathana installation folder and apply
+Version 1.0.245 originally added **EXTRAS** behind a Home-page unlock sequence;
+version 1.0.268 makes it visible without a code. Choose a Kathana installation folder and apply
 the bundled **x2 zoom** or **x3 POV** preset to its relative `userdata/engine.cfg`.
 Close all Kathana windows first. Every existing config is renamed to a unique
 backup; **Restore previous engine.cfg** rolls back a change while preserving the

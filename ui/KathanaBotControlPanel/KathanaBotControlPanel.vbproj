@@ -7,9 +7,9 @@
     <StartupObject>Sub Main</StartupObject>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon>assets\KathanaBot.ico</ApplicationIcon>
-    <Version>1.0.267</Version>
-    <FileVersion>1.0.267.0</FileVersion>
-    <AssemblyVersion>1.0.267.0</AssemblyVersion>
+    <Version>1.0.280</Version>
+    <FileVersion>1.0.280.0</FileVersion>
+    <AssemblyVersion>1.0.280.0</AssemblyVersion>
     <InputBuildVariant>FocusBorrow</InputBuildVariant>
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>

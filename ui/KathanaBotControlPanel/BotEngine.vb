@@ -2181,7 +2181,7 @@ Partial Public Class BotEngine
                                   s.MobName = ""
                                   s.TargetValid = False
                                   s.NotAttackingReason = "Window not found."
-                                  s.ErrorMessage = "Game window not found."
+                                  s.ErrorMessage = BackgroundDetectionAdvice.AppendTo("Game window not found.", WindowsInput.FocusBorrowEnabled)
                                   s.GameDisconnected = False
                               End Sub)
                     RecordLoopCompletion(loopWatch.Elapsed.TotalMilliseconds, loopDelayMs)
@@ -2431,7 +2431,7 @@ Partial Public Class BotEngine
                               s.RupiahsTotal = -1
                               s.RupiahsPerHour = -1
                               s.NotAttackingReason = "Capture failed."
-                              s.ErrorMessage = "Unable to read game client size."
+                              s.ErrorMessage = BackgroundDetectionAdvice.AppendTo("Unable to read game client size.", WindowsInput.FocusBorrowEnabled)
                               s.GameDisconnected = False
                           End Sub)
                 RecordLoopCompletion(loopWatch.Elapsed.TotalMilliseconds, loopDelayMs)
@@ -2551,7 +2551,7 @@ Partial Public Class BotEngine
                               s.RupiahsTotal = -1
                               s.RupiahsPerHour = -1
                               s.NotAttackingReason = "Capture failed."
-                              s.ErrorMessage = "Unable to capture game client."
+                              s.ErrorMessage = BackgroundDetectionAdvice.AppendTo("Unable to capture game client.", WindowsInput.FocusBorrowEnabled)
                               s.GameDisconnected = False
                           End Sub)
                 RecordLoopCompletion(loopWatch.Elapsed.TotalMilliseconds, loopDelayMs)

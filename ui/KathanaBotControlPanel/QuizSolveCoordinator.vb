@@ -4,6 +4,7 @@ Imports System.Threading.Tasks
 Friend Class QuizLookupOutcome
     Public Property Answer As QuizSolveResult
     Public Property UsedAi As Boolean
+    Public Property UsedRandom As Boolean
     Public Property LocalFailure As String = ""
     Public Property SkipReason As String = ""
 End Class
@@ -12,13 +13,14 @@ Friend NotInheritable Class QuizSolveCoordinator
     Private Sub New()
     End Sub
 
-    ' Keep the local/API decision in one place so an unavailable key, weak answer,
-    ' or failed local OCR can never become an unverified button selection.
+    ' Database evidence always wins. Only the explicitly selected offline mode
+    ' permits a random choice; AI results still require the normal evidence policy.
     Friend Shared Async Function SolveAsync(buttonCount As Integer,
                                             localLookup As Func(Of CancellationToken, Task(Of QuizSolveResult)),
                                             aiLookup As Func(Of CancellationToken, Task(Of QuizSolveResult)),
                                             apiReady As Func(Of Boolean),
-                                            cancellation As CancellationToken) As Task(Of QuizLookupOutcome)
+                                            cancellation As CancellationToken,
+                                            Optional databaseRandomMode As Boolean = False) As Task(Of QuizLookupOutcome)
         If localLookup Is Nothing Then Throw New ArgumentNullException(NameOf(localLookup))
         If aiLookup Is Nothing Then Throw New ArgumentNullException(NameOf(aiLookup))
         If apiReady Is Nothing Then Throw New ArgumentNullException(NameOf(apiReady))
@@ -43,6 +45,28 @@ Friend NotInheritable Class QuizSolveCoordinator
             End If
         Else
             localReason = "The local database did not provide a verified answer."
+        End If
+
+        If databaseRandomMode Then
+            If buttonCount < 2 OrElse buttonCount > 12 Then
+                outcome.SkipReason = "Random choice needs a complete detected quiz layout with 2 to 12 buttons."
+                Return outcome
+            End If
+            cancellation.ThrowIfCancellationRequested()
+            Dim number = Random.Shared.Next(1, buttonCount + 1)
+            outcome.UsedRandom = True
+            outcome.Answer = New QuizSolveResult With {
+                .QuestionText = "Question not resolved by the database",
+                .AnswerText = "Random choice " & number,
+                .ButtonNumber = number,
+                .Confidence = 0,
+                .IsGuess = True,
+                .Category = "random",
+                .AnswerBasis = "random",
+                .CanAnswer = True,
+                .Evidence = "Database + random (no API) is ON. The database did not establish an answer; this random choice is unverified and may be wrong."
+            }
+            Return outcome
         End If
 
         Dim ready = apiReady()

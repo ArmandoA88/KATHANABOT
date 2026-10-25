@@ -388,7 +388,7 @@ Friend NotInheritable Class QuizOpenAiClient
                     Using response = Await PostAsync(apiKey, BuildPayload(model, cleanDataUrl, annotatedDataUrl, forceSearch, questionText, choices, databaseContext), deadline.Token, If(transport, Client)).ConfigureAwait(False)
                         Dim body = Await response.Content.ReadAsStringAsync(deadline.Token).ConfigureAwait(False)
                         If Not response.IsSuccessStatusCode Then
-                            Throw New InvalidOperationException($"OpenAI request failed ({CInt(response.StatusCode)}): {LimitError(body)}")
+                            Throw New InvalidOperationException($"OpenAI request failed ({CInt(response.StatusCode)}): {LimitError(body, apiKey)}")
                         End If
                         ValidateProcessingTier(body, ProcessingTier(model))
                         Dim answer = ParseResponse(body)
@@ -586,8 +586,9 @@ Friend NotInheritable Class QuizOpenAiClient
         Return url.AbsoluteUri
     End Function
 
-    Private Shared Function LimitError(value As String) As String
+    Private Shared Function LimitError(value As String, Optional apiKey As String = "") As String
         value = If(value, "").Replace(ControlChars.Cr, " ").Replace(ControlChars.Lf, " ").Trim()
+        If Not String.IsNullOrEmpty(apiKey) Then value = value.Replace(apiKey, "[redacted]", StringComparison.Ordinal)
         Return If(value.Length <= 300, value, value.Substring(0, 300) & "...")
     End Function
 End Class

@@ -500,7 +500,6 @@ Partial Public Class Form1
             Return
         End If
         Try
-            If Not _quizUnlocked Then Return
             If _liteEngine.IsRunning() Then StopEdition(BotEdition.Lite, False, "starting RESU")
             If _fullEngine.IsRunning() Then StopEdition(BotEdition.Full, False, "starting RESU")
             Dim settings = ReadResuOptions()

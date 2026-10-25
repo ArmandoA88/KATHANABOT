@@ -106,7 +106,7 @@ Friend Module StartupTests
         SetField(owner, "_extrasApplyingZoom", False)
         Check(CStr(InvokeForm(owner, "GetLaunchAutoStartWaitReason")) = "", "a Mosaic download must not unnecessarily block combat startup")
         SetField(owner, "_extrasBusy", False)
-        For Each mode In {OperatingMode.Resu, OperatingMode.Quiz, OperatingMode.Trade}
+        For Each mode In {OperatingMode.Resu, OperatingMode.Quiz, OperatingMode.Trade, OperatingMode.RaffleBetting}
             Dim workflow As New OperatingModeController()
             workflow.Transition(mode, "Owned startup prerequisite test")
             SetField(owner, "_workflowModeStore", workflow)

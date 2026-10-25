@@ -648,7 +648,6 @@ Partial Public Class Form1
     Private Function GetTradeStartBlockReason() As String
         If _tradeRunning Then Return "Whispers are already running. Stop / F12 cancels the queue."
         If _tradeAnalyzing Then Return "Wait for AI analysis to finish before starting whispers."
-        If Not _quizUnlocked Then Return "Trade is locked. Unlock the extra tabs before starting whispers."
         If _workflowModes IsNot Nothing AndAlso _workflowModes.Current <> OperatingMode.Idle Then Return "Stop the active " & _workflowModes.Current.ToString() & " workflow before starting whispers."
         Return ""
     End Function

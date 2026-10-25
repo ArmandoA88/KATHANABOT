@@ -2,6 +2,8 @@
     Private _applyingSettings As Boolean
 
     Private Sub CloseCalibrationEditors()
+        DisarmRaffleBetting("Settings / calibration changed — automatic entries OFF.")
+        _raffleCalibration?.Close()
         If _overlayForm IsNot Nothing Then _overlayForm.Close()
         If _liteOverlayForm IsNot Nothing Then _liteOverlayForm.Close()
         _isDraggingSnapshotRegion = False

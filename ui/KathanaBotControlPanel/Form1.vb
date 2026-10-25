@@ -292,8 +292,10 @@ Partial Public Class Form1
             ' one-row-too-many overflow. This margin keeps the total safely under the real limit; the
             ' handful of pixels it leaves at the bottom is covered by the erase-fill below anyway.
             Const heightSafetyMargin As Integer = 12
-            Dim availableHeight As Integer = Math.Max(TabCount * 40, ClientSize.Height - heightSafetyMargin)
-            Dim newRowHeight As Integer = Math.Max(40, availableHeight \ TabCount)
+            ' The custom rail supplies its own scrolling on very short windows. Keep the hidden
+            ' native strip in one column so it cannot take over a second column of page content.
+            Dim availableHeight As Integer = Math.Max(1, ClientSize.Height - heightSafetyMargin)
+            Dim newRowHeight As Integer = Math.Max(1, availableHeight \ TabCount)
             If ItemSize.Width <> newRowHeight Then
                 _isFittingTabsToHeight = True
                 Try
@@ -364,6 +366,9 @@ Partial Public Class Form1
 
         Private _targetTabs As TabControl
         Private _hoverIndex As Integer = -1
+        Private _scrollOffset As Integer
+        Private Const MinimumRowHeight As Integer = 34
+        Private ReadOnly _captionToolTip As New ToolTip()
 
         <System.ComponentModel.Browsable(False)>
         <System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)>
@@ -377,11 +382,12 @@ Partial Public Class Form1
             BackColor = ThemeSurface
             Font = New Font("Segoe UI Semibold", 10.0F, FontStyle.Bold)
             Cursor = Cursors.Hand
-            TabStop = False
+            TabStop = True
             SetStyle(ControlStyles.AllPaintingInWmPaint Or
                      ControlStyles.OptimizedDoubleBuffer Or
                      ControlStyles.UserPaint Or
-                     ControlStyles.ResizeRedraw, True)
+                     ControlStyles.ResizeRedraw Or
+                     ControlStyles.Selectable, True)
         End Sub
 
         <System.ComponentModel.Browsable(False)>
@@ -401,28 +407,91 @@ Partial Public Class Form1
                 If _targetTabs IsNot Nothing Then
                     AddHandler _targetTabs.SelectedIndexChanged, AddressOf TargetSelectionChanged
                 End If
+                KeepSelectedRowVisible()
                 Invalidate()
             End Set
         End Property
 
         Private Sub TargetSelectionChanged(sender As Object, e As EventArgs)
+            KeepSelectedRowVisible()
             Invalidate()
+        End Sub
+
+        Private Function RailRowHeight() As Integer
+            If _targetTabs Is Nothing OrElse _targetTabs.TabCount = 0 Then Return MinimumRowHeight
+            Return Math.Max(MinimumRowHeight, Height \ _targetTabs.TabCount)
+        End Function
+
+        Private Sub ClampScrollOffset()
+            Dim count = If(_targetTabs Is Nothing, 0, _targetTabs.TabCount)
+            _scrollOffset = Math.Max(0, Math.Min(_scrollOffset, Math.Max(0, count * RailRowHeight() - Height)))
+        End Sub
+
+        Private Sub KeepSelectedRowVisible()
+            ClampScrollOffset()
+            If _targetTabs Is Nothing OrElse _targetTabs.SelectedIndex < 0 Then Return
+            Dim rowTop = _targetTabs.SelectedIndex * RailRowHeight()
+            If rowTop < _scrollOffset Then _scrollOffset = rowTop
+            If rowTop + RailRowHeight() > _scrollOffset + Height Then _scrollOffset = rowTop + RailRowHeight() - Height
+            ClampScrollOffset()
+        End Sub
+
+        Protected Overrides Sub OnResize(e As EventArgs)
+            MyBase.OnResize(e)
+            KeepSelectedRowVisible()
+        End Sub
+
+        Protected Overrides Sub OnMouseWheel(e As MouseEventArgs)
+            MyBase.OnMouseWheel(e)
+            _scrollOffset -= CInt(Math.Sign(e.Delta)) * RailRowHeight() * 3
+            ClampScrollOffset()
+            _hoverIndex = IndexAt(e.Y)
+            Invalidate()
+        End Sub
+
+        Protected Overrides Function IsInputKey(keyData As Keys) As Boolean
+            Select Case keyData And Keys.KeyCode
+                Case Keys.Up, Keys.Down, Keys.Home, Keys.End, Keys.PageUp, Keys.PageDown
+                    Return True
+            End Select
+            Return MyBase.IsInputKey(keyData)
+        End Function
+
+        Protected Overrides Sub OnKeyDown(e As KeyEventArgs)
+            If _targetTabs IsNot Nothing AndAlso _targetTabs.TabCount > 0 Then
+                Dim selected = Math.Max(0, _targetTabs.SelectedIndex)
+                Select Case e.KeyCode
+                    Case Keys.Up : selected -= 1
+                    Case Keys.Down : selected += 1
+                    Case Keys.Home : selected = 0
+                    Case Keys.End : selected = _targetTabs.TabCount - 1
+                    Case Keys.PageUp : selected -= Math.Max(1, Height \ RailRowHeight())
+                    Case Keys.PageDown : selected += Math.Max(1, Height \ RailRowHeight())
+                    Case Else
+                        MyBase.OnKeyDown(e)
+                        Return
+                End Select
+                _targetTabs.SelectedIndex = Math.Max(0, Math.Min(_targetTabs.TabCount - 1, selected))
+                e.Handled = True
+                Return
+            End If
+            MyBase.OnKeyDown(e)
         End Sub
 
         Private Function RowBounds(index As Integer) As Rectangle
             If _targetTabs Is Nothing OrElse _targetTabs.TabCount <= 0 Then
                 Return Rectangle.Empty
             End If
-            Dim top As Integer = CInt(Math.Floor(index * (Height / CDbl(_targetTabs.TabCount))))
-            Dim bottom As Integer = CInt(Math.Floor((index + 1) * (Height / CDbl(_targetTabs.TabCount))))
-            Return New Rectangle(0, top, Width, Math.Max(1, bottom - top))
+            Return New Rectangle(0, index * RailRowHeight() - _scrollOffset, Width, RailRowHeight())
         End Function
 
         Private Function IndexAt(y As Integer) As Integer
             If _targetTabs Is Nothing OrElse _targetTabs.TabCount <= 0 OrElse Height <= 0 Then
                 Return -1
             End If
-            Return Math.Max(0, Math.Min(_targetTabs.TabCount - 1, CInt(Math.Floor((Math.Max(0, Math.Min(Height - 1, y)) / CDbl(Height)) * _targetTabs.TabCount))))
+            If y < 0 OrElse y >= Height Then Return -1
+            Dim index = (y + _scrollOffset) \ RailRowHeight()
+            Return If(index < _targetTabs.TabCount, index, -1)
         End Function
 
         Protected Overrides Sub OnMouseMove(e As MouseEventArgs)
@@ -431,6 +500,8 @@ Partial Public Class Form1
             If nextHover <> _hoverIndex Then
                 Dim oldHover As Integer = _hoverIndex
                 _hoverIndex = nextHover
+                _captionToolTip.SetToolTip(Me, If(nextHover >= 0,
+                    _targetTabs.TabPages(nextHover).Text & If(_targetTabs.TabCount * RailRowHeight() > Height, " - scroll for more tabs", ""), ""))
                 If oldHover >= 0 Then Invalidate(RowBounds(oldHover))
                 If nextHover >= 0 Then Invalidate(RowBounds(nextHover))
             End If
@@ -450,6 +521,7 @@ Partial Public Class Form1
             If e.Button <> MouseButtons.Left OrElse _targetTabs Is Nothing Then
                 Return
             End If
+            Focus()
             Dim index As Integer = IndexAt(e.Y)
             If index >= 0 AndAlso index < _targetTabs.TabCount Then
                 _targetTabs.SelectedIndex = index
@@ -469,7 +541,8 @@ Partial Public Class Form1
                 Dim isSelected As Boolean = index = _targetTabs.SelectedIndex
                 Dim isActive As Boolean = ActiveEvaluator IsNot Nothing AndAlso ActiveEvaluator(page)
                 Dim row As Rectangle = RowBounds(index)
-                Dim tile As Rectangle = Rectangle.Inflate(row, -7, -5)
+                If Not row.IntersectsWith(ClientRectangle) Then Continue For
+                Dim tile As Rectangle = Rectangle.Inflate(row, -7, If(row.Height < 50, -2, -5))
                 If tile.Width <= 2 OrElse tile.Height <= 2 Then
                     Continue For
                 End If
@@ -499,9 +572,10 @@ Partial Public Class Form1
                 Dim textColor As Color = If(ForeColorEvaluator IsNot Nothing,
                     ForeColorEvaluator(page, isSelected, isActive),
                     If(isSelected, Color.White, If(isActive, ThemeGood, ThemeTextSecondary)))
-                Dim textBounds As Rectangle = Rectangle.Inflate(tile, -12, -8)
-                TextRenderer.DrawText(e.Graphics, page.Text, Font, textBounds, textColor,
-                                      TextFormatFlags.HorizontalCenter Or TextFormatFlags.VerticalCenter Or TextFormatFlags.WordBreak)
+                Dim textBounds As Rectangle = Rectangle.Inflate(tile, -6, -2)
+                Dim caption = If(page.Text = "Full Support (Vidya only)", "Full Support", page.Text)
+                TextRenderer.DrawText(e.Graphics, caption, Font, textBounds, textColor,
+                                      TextFormatFlags.HorizontalCenter Or TextFormatFlags.VerticalCenter Or TextFormatFlags.SingleLine Or TextFormatFlags.EndEllipsis)
 
                 If isActive Then
                     Dim dotSize As Integer = 7
@@ -517,8 +591,9 @@ Partial Public Class Form1
         End Sub
 
         Protected Overrides Sub Dispose(disposing As Boolean)
-            If disposing AndAlso _targetTabs IsNot Nothing Then
-                RemoveHandler _targetTabs.SelectedIndexChanged, AddressOf TargetSelectionChanged
+            If disposing Then
+                If _targetTabs IsNot Nothing Then RemoveHandler _targetTabs.SelectedIndexChanged, AddressOf TargetSelectionChanged
+                _captionToolTip.Dispose()
             End If
             MyBase.Dispose(disposing)
         End Sub
@@ -2366,6 +2441,7 @@ Partial Public Class Form1
         Public Property UpdateIncludePrereleases As Boolean = False
         Public Property DashboardMode As String = "Compact"
         Public Property Quiz As PersistedQuizState = New PersistedQuizState()
+        Public Property RaffleBetting As New RaffleBettingSettings()
         Public Property Resu As ResuSettings = New ResuSettings()
         Public Property Trade As TradeSettings = New TradeSettings()
         Public Property KeywordAlerts As TextKeywordAlertSettings = New TextKeywordAlertSettings()
@@ -2521,6 +2597,7 @@ Partial Public Class Form1
         SeedDefaults()
         SeedFirstRunSettingsFileIfMissing()
         LoadPersistedListState()
+        InitializeSetupWalkthroughState()
         InitializeBackgroundMode()
         EnforceBackgroundOnly(False)
         ForceLevelingAgentOffForStartup()
@@ -3763,6 +3840,7 @@ Partial Public Class Form1
 
         _dashboardTab = BuildDashboardTab()
         _mainTabs.TabPages.Add(_dashboardTab)
+        ' Retain old controls for saved-settings compatibility, outside navigation.
         _liteTab = BuildLiteTab()
         _combatTab = BuildCombatTab()
         _visionTab = BuildVisionTab()
@@ -3783,14 +3861,32 @@ Partial Public Class Form1
         _diagnosticsTab = BuildDiagnosticsTab()
         _mainTabs.TabPages.Add(_diagnosticsTab)
         UpdateDiagnosticsTabVisibility()
-        ' Built now so its settings can load normally, but deliberately not added to the sidebar
-        ' until the Home-page digit sequence unlocks it for this executable session.
+        ' Every feature page is public; saved settings no longer depend on an unlock sequence.
         _quizTab = BuildQuizTab()
+        _rafflesTab = BuildRaffleBettingTab()
         _resuTab = BuildResuTab()
         _tradeTab = BuildTradeTab()
         _extrasTab = BuildExtrasTab()
         _updateTab = BuildUpdateTab()
         _mainTabs.TabPages.Add(_updateTab)
+        _userGuideTab = BuildUserGuidesTab()
+        AttachContextHelp(_dashboardTab, "home")
+        AttachContextHelp(_combatTab, "combat")
+        AttachContextHelp(_visionTab, "vision")
+        AttachContextHelp(_autoPotTab, "autopot")
+        AttachContextHelp(_fullSupportTab, "support")
+        AttachContextHelp(_autoLootTab, "autoloot")
+        AttachContextHelp(_levelingTab, "leveling")
+        AttachContextHelp(_holdPlaceTab, "maxrange")
+        AttachContextHelp(_buffWatchTab, "buffwatch")
+        AttachContextHelp(_diagnosticsTab, "diagnostics")
+        AttachContextHelp(_quizTab, "quiz")
+        AttachContextHelp(_rafflesTab, "betting")
+        AttachContextHelp(_resuTab, "resu")
+        AttachContextHelp(_tradeTab, "trade")
+        AttachContextHelp(_extrasTab, "extras")
+        AttachContextHelp(_updateTab, "update")
+        RefreshMainTabsVisibility()
         _mainTabs.FitTabsToHeight()
         _mainTabs.SelectedTab = _dashboardTab
         UpdateMainTabIndicators()
@@ -4578,13 +4674,13 @@ Partial Public Class Form1
     End Sub
 
     Private Function BuildLiteTab() As TabPage
-        Dim tab As New TabPage("Lite") With {
+        Dim tab As New TabPage("Lite (legacy)") With {
             .BackColor = Color.FromArgb(238, 238, 238),
             .ForeColor = Color.FromArgb(45, 45, 45),
             .Font = New Font("Segoe UI", 8.0F, FontStyle.Regular),
             .Tag = "lite-scope"
         }
-        Dim root As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 2, .Padding = New Padding(10), .Tag = "lite-scope"}
+        Dim root As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 2, .Padding = New Padding(10), .Tag = "lite-scope", .Enabled = False}
         root.RowStyles.Add(New RowStyle(SizeType.Absolute, 48.0F))
         root.RowStyles.Add(New RowStyle(SizeType.Percent, 100.0F))
         tab.Controls.Add(root)
@@ -4616,6 +4712,14 @@ Partial Public Class Form1
 
         content.Controls.Add(BuildLiteProcessPanel(), 0, 0)
         content.Controls.Add(BuildLiteMainPanel(), 1, 0)
+        Dim legacyNotice As New Label With {.Name = "LiteLegacyNotice", .Dock = DockStyle.Top, .AutoSize = True,
+            .MaximumSize = New Size(1100, 0), .Padding = New Padding(12, 8, 12, 8), .ForeColor = Color.Gold,
+            .Text = "Legacy Lite is retired; these saved controls are read-only. Use Combat Full > LITE Direct KP instead." & Environment.NewLine &
+                "Lite anterior está retirado; estos controles son de solo lectura. Usa Combat Full > LITE Direct KP." & Environment.NewLine &
+                "Retirado na ang dating Lite; read-only ang mga control na ito. Gamitin ang Combat Full > LITE Direct KP."}
+        tab.Controls.Add(legacyNotice)
+        legacyNotice.SendToBack()
+        AddHandler tab.SizeChanged, Sub() legacyNotice.MaximumSize = New Size(Math.Max(100, tab.ClientSize.Width - 12), 0)
         Return tab
     End Function
 
@@ -4706,11 +4810,8 @@ Partial Public Class Form1
 
     Private Sub UpdateEditionUiState(logChange As Boolean)
         Dim previousEdition As BotEdition = _edition
-        If _mainTabs IsNot Nothing AndAlso _liteTab IsNot Nothing AndAlso _mainTabs.SelectedTab Is _liteTab Then
-            _edition = BotEdition.Lite
-        Else
-            _edition = BotEdition.Full
-        End If
+        ' Combat Full owns shortcuts, selected-window state and status.
+        _edition = BotEdition.Full
 
         If _edition = BotEdition.Lite Then
             Text = "KATHANA GAMEBOT - LITE ACTIVE"
@@ -4876,6 +4977,7 @@ Partial Public Class Form1
 
         If tab Is _resuTab Then Return _resuRunning
         If tab Is _tradeTab Then Return _tradeRunning
+        If tab Is _rafflesTab Then Return RaffleArmed() OrElse _raffleBusy
 
         If tab Is _dashboardTab Then
             Return GetRunningEdition().HasValue
@@ -5684,7 +5786,8 @@ Partial Public Class Form1
             Dim destinationPath As String = Path.Combine(ProfilesDirectoryPath, safeName & ".json")
             Dim tempFilePath As String = destinationPath & ".tmp"
             Dim backupFilePath As String = destinationPath & ".bak"
-            File.Copy(PersistFilePath, tempFilePath, overwrite:=True)
+            ' Never raw-copy a legacy key if a preceding settings save failed.
+            ProfileExportPrivacy.WriteProfile(PersistFilePath, tempFilePath)
             If File.Exists(destinationPath) Then
                 File.Replace(tempFilePath, destinationPath, backupFilePath, ignoreMetadataErrors:=True)
             Else
@@ -9407,6 +9510,7 @@ Partial Public Class Form1
     End Function
 
     Private Sub StartEdition(edition As BotEdition, autoStart As Boolean)
+        If RaffleArmed() OrElse _raffleBusy Then DisarmRaffleBetting("Combat requested — automatic entries disabled.")
         If _extrasBusy AndAlso _extrasApplyingZoom Then
             AppendLog("Wait for the zoom config operation to finish before starting combat.")
             Return
@@ -9475,6 +9579,9 @@ Partial Public Class Form1
     End Sub
 
     Private Sub StopEdition(edition As BotEdition, triggeredByButton As Boolean, context As String)
+        ' A betting-only Stop cancels entries; combat's user-configured stop key could be Enter
+        ' or a number in the open event dialog, so it must not be dispatched here.
+        Dim entryOnlyStop = (RaffleArmed() OrElse _raffleBusy) AndAlso Not _fullEngine.IsRunning() AndAlso Not _liteEngine.IsRunning()
         If triggeredByButton OrElse String.Equals(context, "ctrl+shift toggle", StringComparison.OrdinalIgnoreCase) OrElse
             String.Equals(context, "local API", StringComparison.OrdinalIgnoreCase) Then
             CancelLaunchAutoStart()
@@ -9484,7 +9591,8 @@ Partial Public Class Form1
         Dim engine As BotEngine = GetEngineForEdition(edition)
         ' Cancel running holds before the stop macro waits for their input sequence.
         engine.Stop()
-        Dim hardStopSent As Boolean = engine.HardStopMovement(GetSelectedWindowTitleForFallback(edition), context)
+        Dim hardStopSent As Boolean = Not entryOnlyStop AndAlso engine.HardStopMovement(GetSelectedWindowTitleForFallback(edition), context)
+        If entryOnlyStop Then WindowsInput.ReleaseAll()
         If triggeredByButton Then
             If hardStopSent Then
                 AppendLog($"Hard stop macro sent for {edition} ({context}).")
@@ -10105,15 +10213,13 @@ Partial Public Class Form1
         StartDashboardEntranceTransition()
         QueueMainSurfaceRefresh()
         RefreshProcessWindowList(False, IntPtr.Zero)
-        AutoStartOnLaunch()
+        Dim offeringWalkthrough = OfferFirstRunWalkthrough()
+        If Not offeringWalkthrough Then AutoStartOnLaunch()
         EnsureMainTabSelected()
-        BeginInvoke(New Action(AddressOf ShowStartupNoticeAndCheckUpdates))
+        If Not offeringWalkthrough Then BeginInvoke(New Action(AddressOf CheckStartupUpdates))
     End Sub
 
-    Private Async Sub ShowStartupNoticeAndCheckUpdates()
-        Using notice As New StartupNoticeForm(Program.StartupNotice)
-            notice.ShowDialog(Me)
-        End Using
+    Private Async Sub CheckStartupUpdates()
         RefreshUpdateInstallMode()
         If chkUpdateCheckAtStartup IsNot Nothing AndAlso chkUpdateCheckAtStartup.Checked Then
             Await CheckForUpdatesAsync(False)
@@ -11702,7 +11808,7 @@ Partial Public Class Form1
         UpdateDeveloperModeUi()
         UpdateDiagnosticsTabVisibility()
         SavePersistedListState(False)
-        AppendLog(If(_developerModeEnabled, "Developer Mode enabled: Diagnostics tab is now visible.", "Developer Mode disabled: Diagnostics tab is now hidden."))
+        AppendLog(If(_developerModeEnabled, "Developer Mode enabled: advanced diagnostic controls are visible.", "Developer Mode disabled: advanced diagnostic controls are hidden. The Diagnostics tab remains available."))
     End Sub
 
     Private Sub UpdateDeveloperModeUi()
@@ -11727,12 +11833,9 @@ Partial Public Class Form1
         RefreshMainTabsVisibility()
     End Sub
 
-    ' Single authoritative place that decides which sidebar sections should exist right now, from
-    ' Developer Mode (Diagnostics) and which edition (if any) is running. While a bot is running,
-    ' the OTHER edition's section(s) are pulled from the rail entirely instead of just disabled, so
-    ' there's nothing to accidentally click into that isn't relevant right now; stopping restores
-    ' everything. Rebuilds TabPages from scratch each time (cheap, ~10 items) rather than trying to
-    ' patch it incrementally, so ordering can never drift no matter what combination of edits fired.
+    ' Supported feature tabs are available from the first launch, including Diagnostics.
+    ' Workflow start guards still prevent conflicting automation; merely opening a tab is harmless.
+    ' Rebuild the single ordered list when needed and preserve the current selection.
     Private _isRefreshingMainTabsVisibility As Boolean = False
 
     Private Sub RefreshMainTabsVisibility()
@@ -11750,33 +11853,25 @@ Partial Public Class Form1
 
         _isRefreshingMainTabsVisibility = True
         Try
-            Dim runningEdition As BotEdition? = GetRunningEdition()
             Dim previouslySelected As TabPage = _mainTabs.SelectedTab
 
             Dim desired As New List(Of TabPage)()
             desired.Add(_dashboardTab)
-            If Not runningEdition.HasValue OrElse runningEdition.Value = BotEdition.Full Then
-                desired.Add(_combatTab)
-                desired.Add(_visionTab)
-                desired.Add(_autoPotTab)
-                desired.Add(_fullSupportTab)
-                desired.Add(_autoLootTab)
-                desired.Add(_levelingTab)
-                desired.Add(_holdPlaceTab)
-                desired.Add(_buffWatchTab)
-            End If
-            If _developerModeEnabled Then
-                desired.Add(_diagnosticsTab)
-            End If
-            If _quizUnlocked Then
-                ' The quiz page is session-hidden until its Home-page sequence is entered. Keep it
-                ' in this authoritative rebuild list afterward; otherwise selecting it causes the
-                ' ordinary edition/sidebar refresh to remove it again immediately.
-                desired.Add(_quizTab)
-                desired.Add(_resuTab)
-                desired.Add(_tradeTab)
-                desired.Add(_extrasTab)
-            End If
+            desired.Add(_combatTab)
+            desired.Add(_visionTab)
+            desired.Add(_autoPotTab)
+            desired.Add(_fullSupportTab)
+            desired.Add(_autoLootTab)
+            desired.Add(_levelingTab)
+            desired.Add(_holdPlaceTab)
+            desired.Add(_buffWatchTab)
+            desired.Add(_diagnosticsTab)
+            desired.Add(_quizTab)
+            desired.Add(_rafflesTab)
+            desired.Add(_resuTab)
+            desired.Add(_tradeTab)
+            desired.Add(_extrasTab)
+            desired.Add(_userGuideTab)
             desired.Add(_updateTab)
             desired.RemoveAll(Function(page) page Is Nothing)
 
@@ -16138,6 +16233,7 @@ Partial Public Class Form1
     End Sub
 
     Private Sub HandleWindowMissingAlarm(status As BotStatus)
+        UpdateBackgroundDetectionAdvice(status)
         If status Is Nothing Then
             Return
         End If
@@ -17705,6 +17801,7 @@ Partial Public Class Form1
             RefreshUpdateInstallMode()
 
             ApplyPersistedQuizState(If(appState IsNot Nothing, appState.Quiz, Nothing))
+            ApplyPersistedRaffleBettingState(If(appState IsNot Nothing, appState.RaffleBetting, Nothing))
             ApplyPersistedResuState(If(appState IsNot Nothing, appState.Resu, Nothing))
             ApplyPersistedTradeState(If(appState IsNot Nothing, appState.Trade, Nothing))
             LoadKeywordAlertSettings(If(appState IsNot Nothing, appState.KeywordAlerts, Nothing))
@@ -18102,6 +18199,7 @@ Partial Public Class Form1
                 .UpdateIncludePrereleases = (chkUpdateIncludePrereleases IsNot Nothing AndAlso chkUpdateIncludePrereleases.Checked),
                 .DashboardMode = _dashboardMode.ToString(),
                 .Quiz = BuildPersistedQuizState(),
+                .RaffleBetting = BuildPersistedRaffleBettingState(),
                 .Resu = BuildPersistedResuState(),
                 .Trade = BuildPersistedTradeState(),
                 .KeywordAlerts = BuildKeywordAlertSettings(),
@@ -19461,7 +19559,7 @@ Partial Public Class Form1
 
         UpdateDirectKpButton()
         If btnStopBot IsNot Nothing Then
-            btnStopBot.Enabled = fullRunning OrElse IsLaunchAutoStartPending()
+            btnStopBot.Enabled = fullRunning OrElse IsLaunchAutoStartPending() OrElse RaffleArmed() OrElse _raffleBusy
         End If
         If btnLiteStop IsNot Nothing Then
             btnLiteStop.Enabled = liteRunning
@@ -19826,7 +19924,7 @@ Partial Public Class Form1
         End If
 
         _lastWindowMissingNotification = now
-        Dim body As String = BuildGameWindowAlertBody(captureUnavailable)
+        Dim body As String = BackgroundDetectionAdvice.AppendTo(BuildGameWindowAlertBody(captureUnavailable), _backgroundModeEnabled)
         Dim title As String = WithCharacterName("KathanaBot Game Alert", characterName)
         Task.Run(
             Async Function()
@@ -20624,7 +20722,8 @@ Partial Public Class Form1
         Dim themeScope As String = If(control.Tag, "").ToString()
         If String.Equals(themeScope, "lite-scope", StringComparison.OrdinalIgnoreCase) OrElse
            String.Equals(themeScope, "dashboard-scope", StringComparison.OrdinalIgnoreCase) OrElse
-           String.Equals(themeScope, "direct-kp-scope", StringComparison.OrdinalIgnoreCase) Then
+           String.Equals(themeScope, "direct-kp-scope", StringComparison.OrdinalIgnoreCase) OrElse
+           String.Equals(themeScope, "walkthrough-cta", StringComparison.OrdinalIgnoreCase) Then
             Return
         End If
         ' Dashboard cards/play-pause button pick their own colors deliberately (rounded-card fill,
@@ -20693,6 +20792,8 @@ Partial Public Class Form1
         _tradeStopTimer.Stop()
         _tradeStopTimer.Dispose()
         ShutdownQuizSolver()
+        ShutdownSetupWalkthrough()
+        ShutdownRaffleBetting()
         ShutdownResu()
         If _updateCancellation IsNot Nothing Then
             _updateCancellation.Cancel()

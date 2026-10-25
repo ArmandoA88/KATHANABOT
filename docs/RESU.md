@@ -1,6 +1,6 @@
 # RESU
 
-On **Home**, enter `126974` to reveal **Quiz** and **RESU** for the current app session. RESU uses local Windows OCR; it needs no OpenAI key and makes no API requests.
+Open **RESU** directly from the sidebar; no unlock code is required since 1.0.268. Use **Help / Ayuda / Gabay** for English, Spanish and Tagalog setup and troubleshooting. RESU uses local Windows OCR; it needs no OpenAI key and makes no API requests.
 
 ## Setup
 

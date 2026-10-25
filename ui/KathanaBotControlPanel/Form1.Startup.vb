@@ -13,6 +13,7 @@ Partial Public Class Form1
     End Function
 
     Private Sub AutoStartOnLaunch()
+        If _setupWalkthroughAutoStartHeld Then Return
         If _launchAutoStart Is Nothing Then _launchAutoStart = New LaunchAutoStartSchedule()
         _launchAutoStart.Arm(Environment.GetCommandLineArgs().Contains("--no-auto-start"))
         TryLaunchAutoStart()
@@ -33,6 +34,7 @@ Partial Public Class Form1
     End Function
 
     Private Sub TryLaunchAutoStart()
+        If _setupWalkthroughAutoStartHeld Then Return
         If IsDisposed OrElse Disposing Then Return
         If Not IsLaunchAutoStartPending() Then
             TryResolveLaunchGameSelection()

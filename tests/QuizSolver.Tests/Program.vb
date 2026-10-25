@@ -11,6 +11,7 @@ Module Program
     Private Const Source As String = "https://kathana.gitbook.io/wiki/beginner-guide/status-effects-and-chakra"
 
     Sub Main()
+        QuizCredentialTests.Run()
         QuizNoticeTests.Run()
         QuizModelTests.Run()
         QuizLocalKnowledgeTests.Run()

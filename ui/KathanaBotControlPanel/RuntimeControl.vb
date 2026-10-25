@@ -31,6 +31,7 @@ Public Enum OperatingMode
     Trade
     Resu
     Quiz
+    RaffleBetting
 End Enum
 
 Public Class OperatingModeController

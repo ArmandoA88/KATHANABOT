@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "HTRD KAT MOD Browser",
+  "version": "1.2.0",
+  "repository": "ArmandoA88/KATHANABOT",
+  "releaseTag": "mod-browser-v1.2.0",
+  "assetName": "HTRD_KAT_MOD_Browser_1.2.0.exe",
+  "bytes": 113557049,
+  "sha256": "a174e52f18c4d2f9980de457e4b0f00f1c54d2e2a6a99db67afed054c21d1c53",
+  "releasePageUrl": "https://github.com/ArmandoA88/KATHANABOT/releases/tag/mod-browser-v1.2.0",
+  "downloadUrl": "https://github.com/ArmandoA88/KATHANABOT/releases/download/mod-browser-v1.2.0/HTRD_KAT_MOD_Browser_1.2.0.exe",
+  "checksumUrl": "https://github.com/ArmandoA88/KATHANABOT/releases/download/mod-browser-v1.2.0/HTRD_KAT_MOD_Browser_1.2.0.exe.sha256",
+  "embeddedInBot": false,
+  "suppliedBinaryUnmodified": true,
+  "minimumBotVersion": "1.0.279",
+  "installPath": "%LocalAppData%/KathanaBotControlPanel/Extras/ModBrowser/HTRD_KAT_MOD_Browser.exe"
+}

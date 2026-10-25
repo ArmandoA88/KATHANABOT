@@ -11,6 +11,7 @@ Partial Public Class Form1
     Private nudBackgroundYield As NumericUpDown
     Private chkBackgroundFullScreenPause As CheckBox
     Private lblBackgroundModeStatus As Label
+    Private lblBackgroundDetectionAdvice As Label
 
     Private Const BackgroundModeHelp As String =
         "Background mode lets the game stay behind your other windows (keep it open, not minimized). " &
@@ -18,10 +19,11 @@ Partial Public Class Form1
         "It borrows the keyboard for short bursts (at most 0.75 seconds) and returns it as soon as each " &
         "key sequence or burst finishes. It never moves your mouse or clicks, so mouse features are paused " &
         "while it is on. Full-screen apps and presentations are not interrupted, and the bot waits for you " &
-        "to stop typing first. Turn it off to keep the game in front instead."
+        "to stop typing first. Turn it off to keep the game in front instead. " &
+        "If the game cannot be detected or captured while this is ON, turn Background mode OFF, restore/select the game and retry."
 
     Private Function BuildBackgroundModeControls() As Control
-        Dim panel As New TableLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 3, .RowCount = 3, .Margin = New Padding(0)}
+        Dim panel As New TableLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 3, .RowCount = 4, .Margin = New Padding(0)}
         panel.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
         panel.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 60))
         panel.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 74))
@@ -45,6 +47,12 @@ Partial Public Class Form1
         panel.SetColumnSpan(chkBackgroundFullScreenPause, 3)
         panel.Controls.Add(lblBackgroundModeStatus, 0, 2)
         panel.SetColumnSpan(lblBackgroundModeStatus, 3)
+        lblBackgroundDetectionAdvice = New Label With {.Name = "BackgroundDetectionAdvice", .Dock = DockStyle.Top, .AutoSize = True,
+            .MaximumSize = New Size(400, 0), .ForeColor = Color.Gold, .Margin = New Padding(6, 4, 6, 6), .Visible = False,
+            .Text = "Game not detected or capture failed: turn Background mode OFF, restore/select the game, then retry. Help / Ayuda / Gabay > Background mode has all steps in EN / ES / Tagalog."}
+        panel.Controls.Add(lblBackgroundDetectionAdvice, 0, 3)
+        panel.SetColumnSpan(lblBackgroundDetectionAdvice, 3)
+        AddHandler panel.SizeChanged, Sub() lblBackgroundDetectionAdvice.MaximumSize = New Size(Math.Max(100, panel.ClientSize.Width - 24), 0)
         Dim tips As New ToolTip With {.AutoPopDelay = 30000, .InitialDelay = 300}
         tips.SetToolTip(btnBackgroundMode, BackgroundModeHelp)
         tips.SetToolTip(nudBackgroundYield, "Seconds without typing or clicking before the bot may take the keyboard (default 1). A longer wait makes it less likely that the first key you press lands in the game as the bot borrows the keyboard. 0 never waits, which gives the bot priority over your typing.")
@@ -90,8 +98,15 @@ Partial Public Class Form1
         btnBackgroundMode.BackColor = If(_backgroundModeEnabled, Color.FromArgb(35, 130, 80), Color.FromArgb(110, 45, 45))
         If nudBackgroundYield IsNot Nothing Then nudBackgroundYield.Enabled = _backgroundModeEnabled
         If chkBackgroundFullScreenPause IsNot Nothing Then chkBackgroundFullScreenPause.Enabled = _backgroundModeEnabled
+        If Not _backgroundModeEnabled AndAlso lblBackgroundDetectionAdvice IsNot Nothing Then lblBackgroundDetectionAdvice.Visible = False
         _nextBackgroundStatusTick = 0
         RefreshBackgroundModeStatus()
+    End Sub
+
+    Private Sub UpdateBackgroundDetectionAdvice(status As BotStatus)
+        If lblBackgroundDetectionAdvice Is Nothing OrElse lblBackgroundDetectionAdvice.IsDisposed Then Return
+        lblBackgroundDetectionAdvice.Visible = _backgroundModeEnabled AndAlso status IsNot Nothing AndAlso status.Running AndAlso
+            (Not status.WindowFound OrElse BackgroundDetectionAdvice.IsDetectionFailure(status.ErrorMessage))
     End Sub
 
     Private Sub ToggleBackgroundModeClicked(sender As Object, e As EventArgs)

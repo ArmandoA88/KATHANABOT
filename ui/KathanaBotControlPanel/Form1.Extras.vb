@@ -13,6 +13,10 @@ Partial Public Class Form1
     Private _extrasCancellation As CancellationTokenSource
     Private _extrasBusy As Boolean
     Private _extrasApplyingZoom As Boolean
+    Private _extrasModBrowserDownload As Button
+    Private _extrasModBrowserOpen As Button
+    Private _extrasModBrowserGuide As Button
+    Private _extrasModBrowserSource As Button
 
     Private Function BuildExtrasTab() As TabPage
         Dim page As New TabPage("EXTRAS") With {.BackColor = ThemeBg}
@@ -22,7 +26,7 @@ Partial Public Class Form1
         scroll.Controls.Add(body)
         page.Controls.Add(scroll)
         body.Controls.Add(New Label With {.Text = "EXTRAS", .AutoSize = True, .Font = New Font("Segoe UI", 18, FontStyle.Bold), .ForeColor = ThemeAccent})
-        body.Controls.Add(New Label With {.Text = "Keyword phone alerts, zoom presets and Remote Desktop Mosaic.", .AutoSize = True, .Margin = New Padding(0, 8, 0, 20)})
+        body.Controls.Add(New Label With {.Text = "Keyword phone alerts, zoom presets, Mod Browser and Remote Desktop Mosaic.", .AutoSize = True, .Margin = New Padding(0, 8, 0, 20)})
         body.Controls.Add(BuildKeywordAlertControls())
 
         Dim actions As New TableLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .ColumnCount = 1}
@@ -61,6 +65,23 @@ Partial Public Class Form1
         zoom.Controls.Add(presetRow)
         actions.Controls.Add(zoom)
 
+        Dim modBrowser As New TableLayoutPanel With {.Name = "ExtrasModBrowserCard", .Dock = DockStyle.Top, .AutoSize = True, .ColumnCount = 1, .Padding = New Padding(16), .BackColor = ThemeCard, .Margin = New Padding(0, 0, 0, 18)}
+        modBrowser.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
+        modBrowser.Controls.Add(New Label With {.Text = "HTRD KAT MOD BROWSER", .AutoSize = True, .Font = New Font("Segoe UI", 12, FontStyle.Bold), .ForeColor = ThemeTextPrimary})
+        modBrowser.Controls.Add(New Label With {.Name = "ExtrasModBrowserDescription", .Text = "Download Mod Browser 1.2.0 from GitHub (about 108 MB). It is saved separately for your Windows user, so it does not increase the bot EXE size. Download first, then click Open Mod Browser. Close the game before applying mods inside the browser.", .AutoSize = True, .MaximumSize = New Size(900, 0), .Margin = New Padding(0, 10, 0, 14)})
+        Dim modButtons As New FlowLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .WrapContents = True}
+        _extrasModBrowserDownload = CreateExtrasButton("Download Mod Browser") : _extrasModBrowserDownload.Name = "ExtrasDownloadModBrowser"
+        _extrasModBrowserOpen = CreateExtrasButton("Open Mod Browser") : _extrasModBrowserOpen.Name = "ExtrasOpenModBrowser"
+        _extrasModBrowserSource = CreateExtrasButton("Mod Browser GitHub source") : _extrasModBrowserSource.Name = "ExtrasModBrowserSource"
+        _extrasModBrowserGuide = CreateExtrasButton("Mod Browser walkthrough") : _extrasModBrowserGuide.Name = "ExtrasModBrowserWalkthrough"
+        _extrasModBrowserGuide.AccessibleName = "Open the illustrated Mod Browser download and launch instructions"
+        modButtons.Controls.AddRange({_extrasModBrowserDownload, _extrasModBrowserOpen, _extrasModBrowserSource, _extrasModBrowserGuide})
+        modBrowser.Controls.Add(modButtons)
+        modBrowser.Controls.Add(New TextBox With {.Name = "ExtrasModBrowserPath", .ReadOnly = True, .Dock = DockStyle.Top,
+            .Text = ModBrowserService.InstalledPath(ModBrowserService.DefaultBaseDirectory()), .Margin = New Padding(0, 12, 0, 0)})
+        modBrowser.Controls.Add(New Label With {.Name = "ExtrasModBrowserSourceLabel", .Text = "GitHub: ArmandoA88/KATHANABOT · mod-browser-v1.2.0 · verified SHA-256 download · Open uses the saved copy.", .AutoSize = True, .MaximumSize = New Size(900, 0), .ForeColor = ThemeTextSecondary, .Margin = New Padding(0, 8, 0, 0)})
+        actions.Controls.Add(modBrowser)
+
         Dim mosaic As New TableLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .ColumnCount = 1, .Padding = New Padding(16), .BackColor = ThemeCard}
         mosaic.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
         mosaic.Controls.Add(New Label With {.Text = "REMOTE DESKTOP MOSAIC", .AutoSize = True, .Font = New Font("Segoe UI", 12, FontStyle.Bold), .ForeColor = ThemeTextPrimary})
@@ -78,7 +99,7 @@ Partial Public Class Form1
         mosaic.Controls.Add(mosaicPath)
         actions.Controls.Add(mosaic)
 
-        _extrasStatus = New Label With {.Name = "ExtrasStatus", .AutoSize = True, .MaximumSize = New Size(900, 0), .Text = "Choose a zoom preset or save Remote Desktop Mosaic.", .ForeColor = ThemeTextSecondary, .Margin = New Padding(0, 18, 0, 10)}
+        _extrasStatus = New Label With {.Name = "ExtrasStatus", .AutoSize = True, .MaximumSize = New Size(900, 0), .Text = "Choose an Extras tool. Mod Browser is downloaded only when you click Download Mod Browser.", .ForeColor = ThemeTextSecondary, .Margin = New Padding(0, 18, 0, 10)}
         body.Controls.Add(_extrasStatus)
         _extrasCancel = CreateExtrasButton("Cancel download")
         _extrasCancel.Name = "ExtrasCancel"
@@ -116,6 +137,24 @@ Partial Public Class Form1
                                           Function(token) Task.Run(Function() "Bundled Mosaic 1.0.5 saved: " & RemoteDesktopMosaicService.ExtractBundled(AppContext.BaseDirectory, token) & ". Click Open Mosaic to launch it.", token), False)
                                   End Sub
         AddHandler open.Click, AddressOf OpenExtrasMosaic
+        AddHandler _extrasModBrowserDownload.Click, Async Sub()
+            Await RunExtrasOperationAsync("Downloading and verifying Mod Browser 1.2.0…",
+                Async Function(token)
+                    Dim savedPath = Await ModBrowserService.DownloadAsync(ModBrowserService.DefaultBaseDirectory(), token)
+                    Return "Mod Browser 1.2.0 is ready: " & savedPath & ". Click Open Mod Browser to launch it."
+                End Function, False)
+        End Sub
+        AddHandler _extrasModBrowserOpen.Click, Async Sub()
+            Await RunExtrasOperationAsync("Checking the downloaded Mod Browser…",
+                Function(token) Task.Run(Function()
+                    Dim installed = ModBrowserService.VerifiedInstalledPath(ModBrowserService.DefaultBaseDirectory(), token)
+                    token.ThrowIfCancellationRequested()
+                    Process.Start(New ProcessStartInfo(installed) With {.UseShellExecute = True, .WorkingDirectory = Path.GetDirectoryName(installed)})
+                    Return "Mod Browser opened. Close Kathana before applying mods and follow the browser's own installation instructions."
+                End Function, token), False)
+        End Sub
+        AddHandler _extrasModBrowserSource.Click, AddressOf OpenExtrasModBrowserSource
+        AddHandler _extrasModBrowserGuide.Click, AddressOf OpenExtrasModBrowserWalkthrough
         AddHandler _extrasCancel.Click, Sub() _extrasCancellation?.Cancel()
         Return page
     End Function
@@ -142,6 +181,36 @@ Partial Public Class Form1
         End Using
     End Sub
 
+    Private Sub OpenExtrasModBrowserSource(sender As Object, e As EventArgs)
+        Dim blocked = GetExtrasBlockReason(False)
+        If blocked.Length > 0 Then
+            _extrasStatus.Text = blocked
+            Return
+        End If
+        Try
+            Process.Start(New ProcessStartInfo(ModBrowserService.ReleasePageUrl) With {.UseShellExecute = True})
+            _extrasStatus.Text = "Opened the published Mod Browser download, checksum and instructions on GitHub."
+        Catch ex As Exception
+            _extrasStatus.Text = "Could not open GitHub source: " & ex.Message
+        End Try
+    End Sub
+
+    Private Sub OpenExtrasModBrowserWalkthrough(sender As Object, e As EventArgs)
+        Dim blocked = GetExtrasBlockReason(False)
+        If blocked.Length > 0 Then
+            _extrasStatus.Text = blocked
+            Return
+        End If
+        OpenSetupWalkthrough("extras")
+        Dim steps = SetupWalkthroughContent.Steps
+        For index = 0 To steps.Count - 1
+            If steps(index).Key = "extras-mod-browser-download" Then
+                _setupWalkthroughForm.GoToStep(index)
+                Exit For
+            End If
+        Next
+    End Sub
+
     Private Sub UseSelectedGameForExtras(sender As Object, e As EventArgs)
         Dim blocked = GetExtrasBlockReason(False)
         If blocked.Length > 0 Then
@@ -160,7 +229,6 @@ Partial Public Class Form1
     End Sub
 
     Private Function GetExtrasBlockReason(requiresStoppedGame As Boolean) As String
-        If Not _quizUnlocked Then Return "Extras is locked. Enter 126974 on Home to unlock the extra tabs."
         If _extrasBusy Then Return "An Extras operation is already running. Wait or cancel it first."
         If requiresStoppedGame AndAlso ((_fullEngine IsNot Nothing AndAlso _fullEngine.IsRunning()) OrElse
             (_liteEngine IsNot Nothing AndAlso _liteEngine.IsRunning()) OrElse _tradeRunning OrElse _tradeAnalyzing OrElse

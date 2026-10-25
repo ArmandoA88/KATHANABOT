@@ -13,6 +13,7 @@ Partial Public Class Form1
     End Sub
 
     Private Sub CancelActiveGameplayOnUserStop()
+        DisarmRaffleBetting("Stopped by the user. Enable manually when ready.")
         _tradeCancellation?.Cancel()
         _quizCancellation?.Cancel()
         If chkQuizSolverEnabled IsNot Nothing Then chkQuizSolverEnabled.Checked = False
@@ -88,11 +89,12 @@ Partial Public Class Form1
         Dim justPressed = down AndAlso Not _gameFocusF12WasDown
         _gameFocusF12WasDown = down
         If Not justPressed Then Return False
-        Dim active = HasActiveGameplayForFocus() OrElse IsLaunchAutoStartPending() OrElse _tradeAnalyzing OrElse
+        Dim active = HasActiveGameplayForFocus() OrElse IsLaunchAutoStartPending() OrElse RaffleArmed() OrElse _raffleBusy OrElse _tradeAnalyzing OrElse
             _tradeCaptureServer IsNot Nothing OrElse (chkQuizSolverEnabled IsNot Nothing AndAlso chkQuizSolverEnabled.Checked)
         If Not active Then Return False
 
         CancelLaunchAutoStart()
+        DisarmRaffleBetting("F12 stopped automatic entries. Enable manually when ready.")
         _tradeCancellation?.Cancel()
         _tradeAnalysisCancellation?.Cancel()
         _quizCancellation?.Cancel()

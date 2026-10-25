@@ -5,16 +5,15 @@ Imports System.Text.Json.Serialization
 Imports System.Diagnostics
 
 Partial Public Class Form1
-    Private Const QuizUnlockSequence As String = "126974"
     Private Const DefaultQuizModel As String = QuizOpenAiClient.DefaultModel
     Private ReadOnly _quizScanTimer As New System.Windows.Forms.Timer()
     Private _quizCancellation As CancellationTokenSource
     Private _quizSolveInProgress As Boolean
-    Private _quizUnlocked As Boolean
-    Private _quizUnlockProgress As String = ""
-    Private _quizUnlockLastKeyUtc As DateTime = DateTime.MinValue
+    ' Retained for the party-message collection editor's legacy mode switch.
+    ' Feature access is permanent; it no longer depends on a Home-page code or saved marker.
+    Private _quizUnlocked As Boolean = True
     Private _quizSettingsLoading As Boolean
-    Private _quizEncryptedApiKey As String = ""
+    Private ReadOnly _quizApiKeyStore As New QuizApiKeyStore()
     Private _quizApiKey As String = ""
     Private _quizReferenceWidth As Integer
     Private _quizReferenceHeight As Integer
@@ -28,6 +27,7 @@ Partial Public Class Form1
     Private _quizLastClickedButtonNumber As Integer
     Private ReadOnly _quizAnswerDatabase As New List(Of PersistedQuizAnswer)()
     Private chkQuizSolverEnabled As CheckBox
+    Private chkQuizDatabaseRandomMode As CheckBox
     Private nudQuizScanMs As NumericUpDown
     Private cboQuizModel As ComboBox
     Private lblQuizApiKey As Label
@@ -66,6 +66,10 @@ Partial Public Class Form1
 
     Private Class PersistedQuizState
         Public Property KeywordNoticesEnabled As Boolean = True
+        Public Property DatabaseRandomMode As Boolean
+        ' Legacy keys may have come from an imported/shared profile. Ignore them in
+        ' both directions; only an explicit save in this user's Quiz dialog is valid.
+        <JsonIgnore>
         Public Property EncryptedApiKey As String = ""
         Public Property ScanIntervalMs As Decimal = 350D
         Public Property Model As String = DefaultQuizModel
@@ -94,7 +98,7 @@ Partial Public Class Form1
             .ForeColor = ThemeTextPrimary
         }
         Dim description As New Label With {
-            .Text = "Checks the bundled Kathana database first, then the selected AI model and web sources. Unsupported answers are skipped. Configure your Quiz API key for questions outside the database. AI and web lookups incur API charges.",
+            .Text = "Checks the bundled Kathana database first. Enable Database + random (no API) to choose randomly when an answer is not in the database; random answers may be wrong. Turn that option OFF and set your own OpenAI API key to use ChatGPT instead. AI and web lookups incur API charges.",
             .Dock = DockStyle.Top,
             .Height = 54,
             .Font = New Font("Segoe UI", 9.5F),
@@ -125,21 +129,24 @@ Partial Public Class Form1
         settings.Controls.Add(New Label With {.Text = "Model", .Dock = DockStyle.Fill, .TextAlign = ContentAlignment.MiddleRight, .ForeColor = ThemeTextSecondary}, 0, 1)
         settings.Controls.Add(cboQuizModel, 1, 1)
         settings.SetColumnSpan(cboQuizModel, 3)
-        Dim modelLegend As New Label With {.Name = "QuizModelLegend", .Text = "Luna: Fast / Cheap. Astra: Ultrafast / Expensive. Web search charges are additional.", .Dock = DockStyle.Fill, .TextAlign = ContentAlignment.MiddleLeft, .ForeColor = ThemeTextSecondary}
-        settings.Controls.Add(modelLegend, 0, 2)
-        settings.SetColumnSpan(modelLegend, 6)
+        chkQuizDatabaseRandomMode = New CheckBox With {.Name = "QuizDatabaseRandomMode", .Text = "Database + random (no API)", .Dock = DockStyle.Fill, .ForeColor = ThemeTextPrimary}
+        settings.Controls.Add(chkQuizDatabaseRandomMode, 0, 2)
+        settings.SetColumnSpan(chkQuizDatabaseRandomMode, 6)
         body.Controls.Add(settings)
+        Dim modelLegend As New Label With {.Name = "QuizModelLegend", .Text = "Luna: Fast / Cheap. Astra: Ultrafast / Expensive. Web search charges are additional.", .Dock = DockStyle.Top, .Height = 28, .TextAlign = ContentAlignment.MiddleLeft, .ForeColor = ThemeTextSecondary}
+        body.Controls.Add(modelLegend)
 
         Dim actions As New FlowLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .FlowDirection = FlowDirection.LeftToRight, .WrapContents = True, .BackColor = ThemeBg, .Margin = New Padding(0, 0, 0, 8)}
         Dim keyButton = CreateQuizButton("Set API Key")
+        Dim clearKeyButton = CreateQuizButton("Remove Saved Key")
         Dim calibrationButton = CreateQuizButton("Calibrate Overlay")
         Dim previewButton = CreateQuizButton("Preview Mapping")
         Dim solveButton = CreateQuizButton("Solve Now")
-        actions.Controls.AddRange({keyButton, calibrationButton, previewButton, solveButton})
+        actions.Controls.AddRange({keyButton, clearKeyButton, calibrationButton, previewButton, solveButton})
         body.Controls.Add(actions)
 
         Dim information As New TableLayoutPanel With {.Dock = DockStyle.Top, .Height = 94, .ColumnCount = 1, .RowCount = 3, .BackColor = ThemeCard, .Padding = New Padding(14), .Margin = New Padding(0, 4, 0, 10)}
-        lblQuizApiKey = New Label With {.Dock = DockStyle.Fill, .ForeColor = ThemeTextSecondary, .Text = "API key: not configured"}
+        lblQuizApiKey = New Label With {.Dock = DockStyle.Fill, .ForeColor = ThemeTextSecondary, .Text = "Enter your own Quiz API key for ChatGPT, or enable Database + random (no API)."}
         lblQuizCalibration = New Label With {.Dock = DockStyle.Fill, .ForeColor = ThemeTextSecondary, .Text = "Calibration: not configured"}
         lblQuizStatus = New Label With {.Dock = DockStyle.Fill, .ForeColor = ThemeAccent, .Text = "Solver is off."}
         information.Controls.Add(lblQuizApiKey)
@@ -200,9 +207,11 @@ Partial Public Class Form1
         body.Controls.Add(dgvQuizAnswerDatabase)
 
         AddHandler chkQuizSolverEnabled.CheckedChanged, AddressOf QuizSolverEnabledChanged
+        AddHandler chkQuizDatabaseRandomMode.CheckedChanged, AddressOf QuizDatabaseRandomModeChanged
         AddHandler nudQuizScanMs.ValueChanged, AddressOf QuizScanIntervalChanged
         AddHandler cboQuizModel.SelectedIndexChanged, Sub() If Not _quizSettingsLoading Then SavePersistedListState(False)
         AddHandler keyButton.Click, Sub() ConfigureQuizApiKey()
+        AddHandler clearKeyButton.Click, Sub() RemoveQuizApiKey()
         AddHandler calibrationButton.Click, Sub() CalibrateQuizOverlay()
         AddHandler previewButton.Click, Sub() RefreshQuizPreview()
         AddHandler solveButton.Click, Async Sub() Await RunQuizSolverOnceAsync(True)
@@ -253,90 +262,37 @@ Partial Public Class Form1
         }
     End Function
 
-    Protected Overrides Function ProcessCmdKey(ByRef msg As Message, keyData As Keys) As Boolean
-        If Not _quizUnlocked AndAlso _mainTabs IsNot Nothing AndAlso _mainTabs.SelectedTab Is _dashboardTab Then
-            Dim key = keyData And Keys.KeyCode
-            Dim digit As String = Nothing
-            If key >= Keys.D0 AndAlso key <= Keys.D9 Then
-                digit = ChrW(AscW("0"c) + CInt(key - Keys.D0)).ToString()
-            ElseIf key >= Keys.NumPad0 AndAlso key <= Keys.NumPad9 Then
-                digit = ChrW(AscW("0"c) + CInt(key - Keys.NumPad0)).ToString()
-            End If
-            If digit IsNot Nothing Then ObserveQuizUnlockDigit(digit)
-        End If
-        Return MyBase.ProcessCmdKey(msg, keyData)
-    End Function
-
-    Private Sub ObserveQuizUnlockDigit(digit As String)
-        If (DateTime.UtcNow - _quizUnlockLastKeyUtc).TotalSeconds > 4 Then _quizUnlockProgress = ""
-        _quizUnlockLastKeyUtc = DateTime.UtcNow
-        Dim candidate = _quizUnlockProgress & digit
-        If QuizUnlockSequence.StartsWith(candidate, StringComparison.Ordinal) Then
-            _quizUnlockProgress = candidate
-        Else
-            _quizUnlockProgress = If(QuizUnlockSequence.StartsWith(digit, StringComparison.Ordinal), digit, "")
-        End If
-        If _quizUnlockProgress = QuizUnlockSequence Then
-            _quizUnlockProgress = ""
-            UnlockQuizTab()
-        End If
-    End Sub
-
-    Private Sub UnlockQuizTab()
-        If _quizUnlocked OrElse _quizTab Is Nothing OrElse _mainTabs Is Nothing Then Return
+    Private Sub RestoreHiddenTabUnlock()
+        ' Keep this startup entry point so old profiles need no migration or version-specific file.
         _quizUnlocked = True
         UpdatePartyAskEditorMode()
-        Try
-            System.IO.Directory.CreateDirectory(PersistDirectoryPath)
-            System.IO.File.WriteAllText(System.IO.Path.Combine(PersistDirectoryPath, "hidden-tabs-version.txt"), GetType(Form1).Assembly.GetName().Version.ToString())
-        Catch ex As Exception
-            AppendLog("Could not remember hidden-tab unlock: " & ex.Message)
-        End Try
-        ApplyDarkTheme(_quizTab)
-        ApplyDarkTheme(_resuTab)
-        ApplyDarkTheme(_tradeTab)
-        ApplyDarkTheme(_extrasTab)
-        ' Use the same authoritative tab builder as edition/developer-mode changes. It inserts Quiz
-        ' after Diagnostics (when visible) and immediately before Update, and now preserves it on
-        ' every later sidebar refresh for the rest of this executable session.
         RefreshMainTabsVisibility()
-        _mainTabs.FitTabsToHeight()
-        _mainTabs.SelectedTab = _quizTab
-        SyncSidebarRailOverlayBounds()
-        _sidebarRailOverlay?.Invalidate()
-        UpdateMainTabIndicators()
-        UpdateTabIndicatorTarget()
-        PushLiveConfig()
-        ' The sequence also reveals RESU, which uses local OCR and needs no API key.
-        ' Quiz already exposes its own Configure API Key button.
-    End Sub
-
-    Private Sub RestoreHiddenTabUnlock()
-        Try
-            Dim path = System.IO.Path.Combine(PersistDirectoryPath, "hidden-tabs-version.txt")
-            If System.IO.File.Exists(path) AndAlso System.IO.File.ReadAllText(path).Trim() = GetType(Form1).Assembly.GetName().Version.ToString() Then
-                UnlockQuizTab()
-                _mainTabs.SelectedTab = _dashboardTab
-            End If
-        Catch ex As Exception
-            AppendLog("Could not restore hidden-tab unlock: " & ex.Message)
-        End Try
     End Sub
 
     Private Sub ConfigureQuizApiKey()
         Using dialog As New QuizApiKeyDialog(_quizApiKey)
             If dialog.ShowDialog(Me) <> DialogResult.OK Then Return
             Try
+                _quizApiKeyStore.SaveEnteredKey(dialog.ApiKey)
                 _quizApiKey = dialog.ApiKey
-                _quizEncryptedApiKey = QuizSecretStore.Protect(_quizApiKey)
                 UpdateQuizUiState()
                 SavePersistedListState(True)
-            Catch ex As Exception
-                _quizApiKey = ""
-                _quizEncryptedApiKey = ""
-                SilentMessageBox.Show(Me, "The API key could not be encrypted: " & ex.Message, "Quiz Solver", MessageBoxButtons.OK, MessageBoxIcon.Error)
+            Catch
+                SilentMessageBox.Show(Me, "Your Quiz API key could not be saved securely. Enter your own key again; no key was imported from Windows or another application.", "Quiz Solver", MessageBoxButtons.OK, MessageBoxIcon.Error)
             End Try
         End Using
+    End Sub
+
+    Private Sub RemoveQuizApiKey()
+        Try
+            _quizApiKeyStore.Clear()
+            _quizApiKey = ""
+            _quizCancellation?.Cancel()
+            UpdateQuizUiState()
+            SavePersistedListState(True)
+        Catch
+            SilentMessageBox.Show(Me, "The saved Quiz API key could not be removed. Close other bot instances and try again.", "Quiz Solver", MessageBoxButtons.OK, MessageBoxIcon.Error)
+        End Try
     End Sub
 
     Private Sub CalibrateQuizOverlay()
@@ -389,17 +345,29 @@ Partial Public Class Form1
                 Await QuizLocalKnowledge.WarmUpAsync()
             Catch ex As Exception
                 indexReady = False
-                AppendLog("Quiz database preload failed; AI fallback remains available: " & ex.Message)
+                AppendLog("Quiz database preload failed; the selected fallback will be used: " & ex.Message)
             End Try
             If Not chkQuizSolverEnabled.Checked Then Return
             UpdateQuizScanTimer()
-            SetQuizStatus(If(indexReady, "Solver is watching for a quiz; local database is ready.", "Watching for a quiz; database unavailable, using configured AI fallback."), If(indexReady, ThemeGood, ThemeWarn))
+            SetQuizStatus(If(indexReady, "Solver is watching for a quiz; local database is ready. ", "Watching for a quiz; database unavailable. ") &
+                If(chkQuizDatabaseRandomMode.Checked, "Unresolved answers will be random; no API is used.", "ChatGPT requires your own API key; unresolved answers without a key are skipped."), If(indexReady, ThemeGood, ThemeWarn))
             Await RunQuizSolverOnceAsync(False)
         Else
             UpdateQuizScanTimer()
             If _quizCancellation IsNot Nothing Then _quizCancellation.Cancel()
             SetQuizStatus("Solver is off.", ThemeTextSecondary)
         End If
+    End Sub
+
+    Private Sub QuizDatabaseRandomModeChanged(sender As Object, e As EventArgs)
+        If _quizSettingsLoading Then Return
+        _quizCancellation?.Cancel()
+        _quizRetryAfterUtc = DateTime.MinValue
+        UpdateQuizUiState()
+        SetQuizStatus(If(chkQuizDatabaseRandomMode.Checked,
+            "Database + random (no API): database first, then a random answer that may be wrong. Enable Quiz Solver when ready.",
+            "Database + ChatGPT: your own API key is required outside the database; without it, unknown questions are skipped."), ThemeWarn)
+        SavePersistedListState(False)
     End Sub
 
     Private Sub QuizScanIntervalChanged(sender As Object, e As EventArgs)
@@ -494,7 +462,8 @@ Partial Public Class Form1
                     SetQuizPreview(annotated)
                     SetQuizStatus($"Reading {buttons.Count} choices; checking the local Kathana index first...", ThemeAccent)
                     lblQuizEvidence.Links.Clear()
-                    lblQuizEvidence.Text = "Reading locally; the API is used only if the bundled index cannot answer confidently."
+                    Dim databaseRandomMode = chkQuizDatabaseRandomMode IsNot Nothing AndAlso chkQuizDatabaseRandomMode.Checked
+                    lblQuizEvidence.Text = If(databaseRandomMode, "Reading locally; an unresolved answer will be random. No API is used.", "Reading locally; ChatGPT requires your own API key if the bundled index cannot answer confidently.")
                     Dim model = GetSelectedQuizModel()
                     Dim localAttempt As QuizLocalKnowledge.SolveAttempt = Nothing
                     lookupStarted = True
@@ -513,18 +482,25 @@ Partial Public Class Form1
                         Function()
                             If manual AndAlso String.IsNullOrWhiteSpace(_quizApiKey) Then ConfigureQuizApiKey()
                             Return Not String.IsNullOrWhiteSpace(_quizApiKey)
-                        End Function, cancellationToken)
+                        End Function, cancellationToken, databaseRandomMode)
                     cancellationToken.ThrowIfCancellationRequested()
-                    If outcome.LocalFailure.Length > 0 Then AppendLog("Quiz local lookup failed; AI fallback used when configured: " & outcome.LocalFailure)
+                    If outcome.LocalFailure.Length > 0 Then AppendLog("Quiz local lookup failed; applying the selected fallback: " & outcome.LocalFailure)
                     Dim answer = outcome.Answer
                     If answer Is Nothing Then
                         SetQuizStatus("Skipped: " & outcome.SkipReason, ThemeWarn)
                         AppendLog("Quiz skipped: " & outcome.SkipReason)
                         Return
                     End If
+                    If outcome.UsedRandom Then
+                        If Not String.IsNullOrWhiteSpace(localAttempt?.QuestionText) Then answer.QuestionText = localAttempt.QuestionText
+                        If localAttempt?.Choices IsNot Nothing AndAlso localAttempt.Choices.Count = buttons.Count AndAlso
+                            Not String.IsNullOrWhiteSpace(localAttempt.Choices(answer.ButtonNumber - 1)) Then
+                            answer.AnswerText = localAttempt.Choices(answer.ButtonNumber - 1)
+                        End If
+                    End If
                     ShowQuizEvidence(answer)
                     Dim skipReason As String = ""
-                    If Not QuizAnswerPolicy.CanClick(answer, buttons.Count, skipReason) Then
+                    If Not QuizAnswerPolicy.CanClick(answer, buttons.Count, skipReason, outcome.UsedRandom AndAlso databaseRandomMode) Then
                         SetQuizStatus("Skipped: " & skipReason, ThemeWarn)
                         AppendLog($"Quiz solver skipped: {answer.QuestionText}; {skipReason} {answer.Evidence}")
                         Return
@@ -554,10 +530,12 @@ Partial Public Class Form1
                     _quizLastClickedButtonNumber = targetIndex + 1
                     Dim methodText = $" ({If(outcome.UsedAi, model & " / ", "")}{QuizAnswerPolicy.MethodLabel(answer)})"
                     Dim timingText = $"Detection {detectionMs} ms | OCR {localTiming.OcrMs} ms | Search {localTiming.SearchMs} ms | Verification {verificationMs} ms | Clicking {clickMs} ms | Total {totalWatch.ElapsedMilliseconds} ms"
-                    SetQuizStatus($"Clicked answer {targetIndex + 1} x10 (50 ms): {answer.AnswerText}{methodText} — {answer.Confidence:P0} confidence", ThemeGood)
+                    Dim resultColor = If(outcome.UsedRandom, ThemeWarn, ThemeGood)
+                    Dim confidenceText = If(outcome.UsedRandom, "unverified random choice; may be wrong", $"{answer.Confidence:P0} confidence")
+                    SetQuizStatus($"Clicked answer {targetIndex + 1} x10 (50 ms): {answer.AnswerText}{methodText} — {confidenceText}", resultColor)
                     AppendLog($"Quiz solver: {answer.QuestionText} -> {answer.AnswerText}; button {targetIndex + 1}; sent 10 left-clicks 50 ms apart; confidence {answer.Confidence:P0}{methodText}. {answer.Evidence} {answer.SourceUrl}")
                     AddQuizDatabaseEntry(answer, targetIndex + 1)
-                    SetQuizStatus($"Clicked answer {targetIndex + 1}: {answer.AnswerText}{methodText} - {answer.Confidence:P0}. {timingText}", ThemeGood)
+                    SetQuizStatus($"Clicked answer {targetIndex + 1}: {answer.AnswerText}{methodText} - {confidenceText}. {timingText}", resultColor)
                     AppendLog("Quiz timing: " & timingText)
                     RefreshQuizLivePreview(False)
                 End Using
@@ -783,7 +761,11 @@ Partial Public Class Form1
     End Sub
 
     Private Sub UpdateQuizUiState()
-        If lblQuizApiKey IsNot Nothing Then lblQuizApiKey.Text = If(String.IsNullOrWhiteSpace(_quizApiKey), "API key: not configured", "API key: encrypted and remembered for this Windows account")
+        Dim randomMode = chkQuizDatabaseRandomMode IsNot Nothing AndAlso chkQuizDatabaseRandomMode.Checked
+        If cboQuizModel IsNot Nothing Then cboQuizModel.Enabled = Not randomMode
+        If lblQuizApiKey IsNot Nothing Then lblQuizApiKey.Text = If(randomMode,
+            "Database + random (no API) is ON; ChatGPT and saved API keys are not used.",
+            If(String.IsNullOrWhiteSpace(_quizApiKey), "Enter your own Quiz API key for ChatGPT, or enable Database + random (no API).", "Your explicitly saved Quiz API key is protected for this Windows user; excluded from profiles and releases."))
         If lblQuizCalibration IsNot Nothing Then
             If _quizReferenceWidth > 0 AndAlso _quizReferenceHeight > 0 AndAlso _quizRegion IsNot Nothing AndAlso _quizAnswersRegion IsNot Nothing Then
                 lblQuizCalibration.Text = $"Calibration: client {_quizReferenceWidth}x{_quizReferenceHeight}; quiz {_quizRegion.X},{_quizRegion.Y} {_quizRegion.W}x{_quizRegion.H}; answers {_quizAnswersRegion.X},{_quizAnswersRegion.Y} {_quizAnswersRegion.W}x{_quizAnswersRegion.H}"
@@ -797,8 +779,9 @@ Partial Public Class Form1
         _quizSettingsLoading = True
         Try
             state = If(state, New PersistedQuizState())
-            _quizEncryptedApiKey = If(state.EncryptedApiKey, "")
-            _quizApiKey = QuizSecretStore.Unprotect(_quizEncryptedApiKey)
+            ' Profile/default keys are never imported. Normal construction initializes
+            ' this dedicated store; an uninitialized offline UI fixture has no store.
+            _quizApiKey = If(_quizApiKeyStore Is Nothing, "", _quizApiKeyStore.Load())
             _quizReferenceWidth = Math.Max(0, state.ReferenceClientWidth)
             _quizReferenceHeight = Math.Max(0, state.ReferenceClientHeight)
             _quizRegion = CloneQuizRegion(state.QuizRegion)
@@ -820,6 +803,7 @@ Partial Public Class Form1
             End If
             If nudQuizScanMs IsNot Nothing Then nudQuizScanMs.Value = Math.Max(nudQuizScanMs.Minimum, Math.Min(nudQuizScanMs.Maximum, state.ScanIntervalMs))
             ApplyQuizModelSelection(state.Model)
+            If chkQuizDatabaseRandomMode IsNot Nothing Then chkQuizDatabaseRandomMode.Checked = state.DatabaseRandomMode
             If chkQuizSolverEnabled IsNot Nothing Then chkQuizSolverEnabled.Checked = False
             If chkQuizNoticesEnabled IsNot Nothing Then chkQuizNoticesEnabled.Checked = state.KeywordNoticesEnabled
         Finally
@@ -834,7 +818,7 @@ Partial Public Class Form1
     Private Function BuildPersistedQuizState() As PersistedQuizState
         Return New PersistedQuizState With {
             .KeywordNoticesEnabled = If(chkQuizNoticesEnabled IsNot Nothing, chkQuizNoticesEnabled.Checked, True),
-            .EncryptedApiKey = If(_quizEncryptedApiKey, ""),
+            .DatabaseRandomMode = chkQuizDatabaseRandomMode IsNot Nothing AndAlso chkQuizDatabaseRandomMode.Checked,
             .ScanIntervalMs = If(nudQuizScanMs IsNot Nothing, nudQuizScanMs.Value, 350D),
             .Model = GetSelectedQuizModel(),
             .ReferenceClientWidth = _quizReferenceWidth,

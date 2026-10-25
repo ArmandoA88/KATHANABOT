@@ -36,10 +36,10 @@ Module TradeStartTests
     Private Sub TestStartGuards()
         Using fixture As New UiFixture()
             Check(DirectCast(fixture.Field("_tradeStart"), Button).Text = "Start whispers (foreground)", "Start does not expose foreground whisper behavior")
-            Check(CStr(fixture.Invoke("GetTradeStartBlockReason")).Contains("locked", StringComparison.OrdinalIgnoreCase), "Locked Trade exits without an explicit reason")
+            Check(CStr(fixture.Invoke("GetTradeStartBlockReason")) = "", "Idle Trade must be available without a legacy Home code or unlock marker")
             fixture.SetField("_quizUnlocked", True)
             Check(CStr(fixture.Invoke("GetTradeStartBlockReason")) = "" AndAlso WindowsInput.InputMode = "foreground" AndAlso Not WindowsInput.KeyboardOnlyMode,
-                  "Unlocked idle Trade is still blocked with the foreground combat backend")
+                  "The legacy access flag must not change idle Trade availability or the foreground input backend")
             fixture.SetField("_tradeRunning", True)
             Check(CStr(fixture.Invoke("GetTradeStartBlockReason")).Contains("already running", StringComparison.OrdinalIgnoreCase), "Running Trade has no explicit Start guard")
             fixture.SetField("_tradeRunning", False)

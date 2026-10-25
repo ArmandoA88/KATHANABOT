@@ -13,7 +13,9 @@ Module QuizReliabilityTests
         Await RejectedAiNeverBecomesAnAnswer()
         Await CancellationIsPreserved()
         Await ApiFailureIsPreserved()
-        Console.WriteLine($"PASS {_checks} quiz reliability checks: verified local answers, AI fallback, no guesses, key setup, cancellation and errors (offline delegates only).")
+        Await ExplicitDatabaseRandomMode()
+        Await RandomModeBoundsAndCancellation()
+        Console.WriteLine($"PASS {_checks} quiz reliability checks: database first, explicit API-free random mode, strict AI evidence, key isolation, bounds, cancellation and errors (offline delegates only).")
     End Function
 
     Private Sub Check(condition As Boolean, message As String)
@@ -248,6 +250,80 @@ Module QuizReliabilityTests
             Return
         End Try
         Throw New Exception("Quiz reliability: API errors must propagate without an answer or a guess")
+    End Function
+
+    Private Async Function ExplicitDatabaseRandomMode() As Task
+        Dim local = SupportedAnswer(button:=3)
+        Dim aiCalls As Integer
+        Dim keyChecks As Integer
+        Dim outcome = Await QuizSolveCoordinator.SolveAsync(4,
+            Function(token) Task.FromResult(local),
+            Function(token)
+                aiCalls += 1
+                Return Task.FromResult(SupportedAnswer("web"))
+            End Function,
+            Function()
+                keyChecks += 1
+                Return True
+            End Function, CancellationToken.None, True)
+        Check(Object.ReferenceEquals(outcome.Answer, local) AndAlso Not outcome.UsedRandom AndAlso Not outcome.UsedAi,
+              "offline random mode must still prefer an exact supported database answer")
+        Check(aiCalls = 0 AndAlso keyChecks = 0, "database answers never need a key in either mode")
+
+        For Each count In {2, 4, 12}
+            For Each failedLocal In {False, True}
+                outcome = Await QuizSolveCoordinator.SolveAsync(count,
+                    Function(token) If(failedLocal, Task.FromException(Of QuizSolveResult)(New InvalidOperationException("Owned OCR failure")), Task.FromResult(Of QuizSolveResult)(Nothing)),
+                    Function(token)
+                        aiCalls += 1
+                        Return Task.FromResult(SupportedAnswer("web"))
+                    End Function,
+                    Function()
+                        keyChecks += 1
+                        Return True
+                    End Function, CancellationToken.None, True)
+                Check(outcome.UsedRandom AndAlso Not outcome.UsedAi AndAlso aiCalls = 0 AndAlso keyChecks = 0,
+                      "random mode must avoid AI and key prompts even when a saved key is available or OCR fails")
+                Check(outcome.Answer.ButtonNumber >= 1 AndAlso outcome.Answer.ButtonNumber <= count, "choose only a detected quiz button")
+                Check(outcome.Answer.IsGuess AndAlso outcome.Answer.Confidence = 0 AndAlso Not outcome.Answer.SourceVerified AndAlso outcome.Answer.SourceUrl = "",
+                      "random selections must never claim confidence or source verification")
+                Dim reason As String = ""
+                Check(Not QuizAnswerPolicy.CanClick(outcome.Answer, count, reason), "normal AI policy must still reject random choices")
+                Check(QuizAnswerPolicy.CanClick(outcome.Answer, count, reason, True), "explicit random mode permits its bounded choice")
+                Check(QuizAnswerPolicy.MethodLabel(outcome.Answer) = "Random (no API)", "history must distinguish intentional random choices from database and AI results")
+                outcome.Answer.ButtonNumber = count + 1
+                Check(Not QuizAnswerPolicy.CanClick(outcome.Answer, count, reason, True), "random mode must never bypass button mapping")
+                outcome.Answer.ButtonNumber = 1
+                outcome.Answer.SourceVerified = True
+                Check(Not QuizAnswerPolicy.CanClick(outcome.Answer, count, reason, True), "a random answer cannot claim verified evidence")
+            Next
+        Next
+    End Function
+
+    Private Async Function RandomModeBoundsAndCancellation() As Task
+        For Each count In {0, 1, 13, Integer.MaxValue}
+            Dim outcome = Await QuizSolveCoordinator.SolveAsync(count,
+                Function(token) Task.FromResult(Of QuizSolveResult)(Nothing),
+                Function(token) Task.FromException(Of QuizSolveResult)(New Exception("AI must not be used")),
+                Function() ThrowUnexpectedKeyCheck(), CancellationToken.None, True)
+            Check(outcome.Answer Is Nothing AndAlso Not outcome.UsedRandom AndAlso outcome.SkipReason.Contains("layout"),
+                  "random mode must reject incomplete or oversized layouts without generating a number")
+        Next
+        Using cancellation As New CancellationTokenSource()
+            Await ExpectCancellation(Async Function()
+                                         Await QuizSolveCoordinator.SolveAsync(4,
+                                             Function(token)
+                                                 cancellation.Cancel()
+                                                 Return Task.FromResult(Of QuizSolveResult)(Nothing)
+                                             End Function,
+                                             Function(token) Task.FromException(Of QuizSolveResult)(New Exception("AI must not be used")),
+                                             Function() ThrowUnexpectedKeyCheck(), cancellation.Token, True)
+                                     End Function)
+        End Using
+    End Function
+
+    Private Function ThrowUnexpectedKeyCheck() As Boolean
+        Throw New Exception("Quiz reliability: offline mode must not check or prompt for an API key")
     End Function
 
     Private Async Function ExpectCancellation(action As Func(Of Task)) As Task

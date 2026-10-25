@@ -184,10 +184,6 @@ Partial Public Class Form1
     End Function
 
     Private Async Function TestKeywordAlertAsync() As Task
-        If Not _quizUnlocked Then
-            _keywordAlertStatus.Text = "Enter 126974 on Home to unlock Extras."
-            Return
-        End If
         If _keywordAlertBusy Then Return
         Dim settings = BuildKeywordAlertSettings()
         settings.Enabled = True

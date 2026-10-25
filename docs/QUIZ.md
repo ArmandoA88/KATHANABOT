@@ -1,6 +1,24 @@
 # Quiz answers and online lookup
 
-The Quiz tab now distinguishes three kinds of question:
+Version **1.0.280** adds **Database + random (no API)** in **QUIZ & RAFFLE**.
+The new option is OFF by default. Turn it ON, calibrate the quiz/answer areas,
+then enable **Quiz Solver** (or click **Solve Now**) to answer without an API key.
+The bundled database is always checked first. If it cannot establish an answer,
+one of the 2–12 detected answer buttons is chosen randomly and may be wrong.
+This also applies when local OCR/database reading fails. Random choices are
+labeled **Random (no API)**, **Guess=true**, with **0%** confidence and no source;
+answer history never turns them into verified database facts.
+
+In this mode no ChatGPT/API request or key prompt occurs, even with a saved key;
+the model selector is disabled. To use ChatGPT instead, turn the option OFF and
+explicitly save **your own OpenAI API key** with **Set API Key**. The mode choice
+is saved with settings/profiles, but loading it keeps Quiz Solver OFF. Changing
+the mode cancels an in-flight lookup. Both modes retain calibration, complete
+layout detection, changed-window checks and click revalidation. Neither mode
+clicks an incomplete/changed layout. Random mode does not enable raffle entries,
+change raffle notifications, or authorize input just by opening the tab.
+
+With the new option **OFF**, the Quiz tab distinguishes three kinds of question:
 
 | Question | Behavior |
 | --- | --- |
@@ -19,7 +37,9 @@ was missing or an answer failed validation. Local OCR/index errors also reach AI
 when configured. Unknown personal GM trivia is no longer guessed. The status/log
 shows the selected model when AI lookup is sent and when its answer is clicked.
 If the key cannot be decrypted on a different Windows account, use **Set API
-Key** in Quiz; no answer is clicked without a supported result.
+Key** in Quiz; no answer is clicked without a supported result in AI mode.
+Version 1.0.280's explicit offline option permits a labeled random selection,
+without changing this evidence policy for AI results.
 
 When Quiz Solver is enabled, it decrypts and indexes the bundled data in the background and prewarms Windows OCR before scanning. Each quiz normally uses one OCR pass for the question and every choice; an unreadable region alone receives a separate retry. An inverted token index, wording aliases, and unique one-character OCR corrections make local matching fast while retaining the confidence-margin safety check. After a click, the status and log show detection, OCR, database search, verification, click, and total timings.
 
@@ -38,7 +58,7 @@ Screen-refresh ticks do not themselves call OpenAI. Actual web searches have add
 - The parser checks completed API output and matches the selected source URL against actual search-source metadata or URL citations. Merely putting a URL in model-generated JSON is insufficient.
 - The current answer and saved history show the answer method and a clickable source. The answer cell's tooltip includes the short supporting explanation. A matched source URL establishes provenance, not a guarantee that the model interpreted the page correctly.
 - Historical records retain their previous guess flag and are labeled **Legacy** when no method was saved. They are not reused as verified answers.
-- First-button guessing, unsourced GM guessing and approximate grid fallback are removed. Every accepted answer must identify a valid detected button and pass the evidence policy.
+- First-button and approximate grid fallbacks remain removed. AI answers must pass the evidence policy. The explicit **Database + random (no API)** option separately permits an unverified random choice among actual detected buttons.
 - Before clicking, the solver checks the selected process and client size and compares the current quiz and answer images against the original. The existing foreground 10-click burst remains. Image hashes are approximate change detection, not proof of identical text.
 - Quiz may remain enabled while RESU is running. Both input paths run through the WinForms UI thread, so each synchronous click/key operation completes before another UI input operation begins.
 - The API-key dialog explains that calibrated quiz images go to OpenAI and question text can be used for web searches. Keys remain encrypted using the existing Windows-account storage.

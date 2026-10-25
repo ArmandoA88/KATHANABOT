@@ -1,3 +1,11 @@
+## 1.0.280
+- Added a Setup Walkthrough with pictures in English, Spanish and Tagalog. It opens once on first run and can be reopened from Home, each feature's help strip and the Help tab. It never starts combat, sends keys or clicks, or runs paid tests.
+- Added a searchable Help / Ayuda / Gabay tab with setup and troubleshooting guidance, plus a help link on each feature tab.
+- When game detection or capture fails while Background mode is on, the error and Combat Full now advise turning Background mode off, restoring/selecting the game window and retrying.
+- Removed the startup feedback popup. Activity & Setup and the legacy Lite page are no longer in navigation (use Combat Full > LITE Direct KP). The sidebar scrolls and supports keyboard navigation on smaller windows.
+- Exported profiles no longer include saved API keys.
+- General reliability and usability improvements.
+
 ## 1.0.267
 - Buff Watch now gets a turn before LITE Direct KP attacks, supports the separate Lite engine, and keeps self-target and recast keys together without E/R keys interleaving. HP/MP recovery, capture/focus checks and cancellation retain priority.
 - Added offline checks for Buff Watch sequencing with Direct KP.

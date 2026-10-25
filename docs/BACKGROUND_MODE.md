@@ -25,6 +25,7 @@ Typing, clicking, switching windows, Stop/F12, mode-off and shutdown end borrowi
 
 ## Failures and controls
 
+- Since 1.0.268, detection/capture errors while Background mode is on tell the user to turn it **OFF** in Combat Full, restore and select the exact game window, and retry. If the game has closed or crashed, reopen it first. The hint also appears beneath the Background mode controls and clears when capture recovers, the engine stops, or Background mode is switched off. This is advice; it does not silently change the saved mode. The **Help / Ayuda / Gabay** tab includes the full troubleshooting steps in English, Spanish and Tagalog.
 - Activation refusal skips input and retains the existing 750 ms retry pacing.
 - Restacking or hand-back failure pauses new input. Select **Background mode OFF**, then **ON** to retry. If the previous window and its fallback neighbour have closed, the same recovery pause applies.
 - The status line shows capture availability/age, current borrowing state, emitted keys and longest borrow. Emitted keys measure insertion into Windows' input stream, not confirmation by the game.
