@@ -1,0 +1,85 @@
+Imports System.IO
+Imports System.Linq
+Imports System.Text.Json
+
+Public Class KeyPresserRule
+    Public Property Key As String
+    Public Property Enabled As Boolean
+    Public Property IntervalSeconds As Decimal = 3D
+End Class
+
+Public Class KeyPresserSettings
+    Public Shared ReadOnly SupportedKeys As IReadOnlyList(Of String) =
+        Array.AsReadOnly({"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "E", "R", "F"})
+
+    Public Property TargetProcessName As String = ""
+    Public Property TargetWindowTitle As String = ""
+    Public Property BackgroundMode As Boolean = True
+    Public Property AccentColorHex As String = UiTheme.DefaultAccentHex
+    Public Property FloatingButtonVisible As Boolean = True
+    Public Property FloatingButtonOffText As String = FloatingToggleForm.DefaultOffLabel
+    Public Property FloatingButtonOnText As String = FloatingToggleForm.DefaultOnLabel
+    Public Property FloatingButtonX As Integer?
+    Public Property FloatingButtonY As Integer?
+    Public Property FloatingButtonOffsetX As Integer?
+    Public Property FloatingButtonOffsetY As Integer?
+    Public Property FloatingButtonWidth As Integer?
+    Public Property FloatingButtonHeight As Integer?
+    Public Property HealthPixel As PixelTriggerRule = PixelTriggerRule.HealthDefault()
+    Public Property ManaPixel As PixelTriggerRule = PixelTriggerRule.ManaDefault()
+    Public Property Rules As List(Of KeyPresserRule) = CreateDefaultRules()
+
+    Public Shared Function CreateDefaultRules() As List(Of KeyPresserRule)
+        Return SupportedKeys.Select(Function(key) New KeyPresserRule With {.Key = key}).ToList()
+    End Function
+
+    Public Function EffectiveRepeatRules() As IEnumerable(Of KeyPresserRule)
+        Dim automaticKeys As New HashSet(Of String)(StringComparer.Ordinal)
+        If HealthPixel.Enabled Then automaticKeys.Add(HealthPixel.Key)
+        If ManaPixel.Enabled Then automaticKeys.Add(ManaPixel.Key)
+        Return Rules.Where(Function(rule) Not automaticKeys.Contains(rule.Key))
+    End Function
+
+    Public Sub Normalize()
+        Dim accent As Color
+        If UiTheme.TryParseHex(AccentColorHex, accent) Then
+            AccentColorHex = UiTheme.ToHex(accent)
+        Else
+            AccentColorHex = UiTheme.DefaultAccentHex
+        End If
+        FloatingButtonOffText = FloatingToggleForm.NormalizeLabel(FloatingButtonOffText, FloatingToggleForm.DefaultOffLabel)
+        FloatingButtonOnText = FloatingToggleForm.NormalizeLabel(FloatingButtonOnText, FloatingToggleForm.DefaultOnLabel)
+        If HealthPixel Is Nothing Then HealthPixel = PixelTriggerRule.HealthDefault()
+        If ManaPixel Is Nothing Then ManaPixel = PixelTriggerRule.ManaDefault()
+        HealthPixel.Normalize(PixelTriggerRule.HealthDefault())
+        ManaPixel.Normalize(PixelTriggerRule.ManaDefault())
+        Dim existing = If(Rules, New List(Of KeyPresserRule))
+        Rules = SupportedKeys.Select(
+            Function(key)
+                Dim rule = existing.FirstOrDefault(Function(item) item IsNot Nothing AndAlso item.Key = key)
+                If rule Is Nothing Then Return New KeyPresserRule With {.Key = key}
+                Return New KeyPresserRule With {
+                    .Key = key,
+                    .Enabled = rule.Enabled,
+                    .IntervalSeconds = If(rule.IntervalSeconds >= 0.1D AndAlso rule.IntervalSeconds <= 86400D,
+                                          rule.IntervalSeconds, 3D)
+                }
+            End Function).ToList()
+    End Sub
+
+    Public Shared Function Load(filePath As String) As KeyPresserSettings
+        If Not File.Exists(filePath) Then Return New KeyPresserSettings
+        Dim settings = JsonSerializer.Deserialize(Of KeyPresserSettings)(File.ReadAllText(filePath))
+        If settings Is Nothing Then settings = New KeyPresserSettings
+        settings.Normalize()
+        Return settings
+    End Function
+
+    Public Sub Save(filePath As String)
+        Normalize()
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(filePath)))
+        Dim temporaryPath = filePath & ".tmp"
+        File.WriteAllText(temporaryPath, JsonSerializer.Serialize(Me, New JsonSerializerOptions With {.WriteIndented = True}))
+        File.Move(temporaryPath, filePath, overwrite:=True)
+    End Sub
+End Class

@@ -1,0 +1,299 @@
+Imports System.Drawing
+Imports System.Windows.Forms
+
+Public Class PixelWatchControl
+    Inherits ModernGroupBox
+
+    Private ReadOnly _enabled As New CheckBox With {.Text = "Enable", .AutoSize = True}
+    Private ReadOnly _pick As New ModernButton With {.Text = "Pick pixel...", .AutoSize = True}
+    Private ReadOnly _sample As New ModernButton With {.Text = "Sample color", .AutoSize = True}
+    Private ReadOnly _pixelX As New NumericUpDown With {.Minimum = 0, .Maximum = 8191, .Width = 86}
+    Private ReadOnly _pixelY As New NumericUpDown With {.Minimum = 0, .Maximum = 8191, .Width = 86}
+    Private ReadOnly _coordinateStatus As New Label With {.AutoSize = True, .Dock = DockStyle.Fill}
+    Private ReadOnly _pointLabel As New Label With {.Text = "No sampled color", .AutoSize = True, .Anchor = AnchorStyles.Left}
+    Private ReadOnly _swatch As New Panel With {.Size = New Size(24, 20), .BorderStyle = BorderStyle.FixedSingle, .Tag = "color-swatch"}
+    Private ReadOnly _key As New ModernComboBox With {.DropDownStyle = ComboBoxStyle.DropDownList, .Width = 62}
+    Private ReadOnly _tolerance As New NumericUpDown With {.Minimum = 0, .Maximum = 255, .Value = 45, .Width = 64}
+    Private ReadOnly _cooldown As New NumericUpDown With {
+        .Minimum = 0.1D, .Maximum = 86400D, .DecimalPlaces = 1, .Increment = 0.5D, .Value = 2D, .Width = 78
+    }
+    Private ReadOnly _runtimeStatus As New Label With {.Text = "Stopped", .AutoSize = True, .Dock = DockStyle.Fill}
+    Private _hasPoint As Boolean
+    Private _usePixelCoordinates As Boolean
+    Private _targetSize As Size
+    Private _updatingCoordinates As Boolean
+    Private _loading As Boolean
+    Private _selectedPoint As PointF
+    Private _referenceColor As Color
+
+    Public Event PickRequested As EventHandler
+    Public Event SampleRequested As EventHandler
+    Public Event TimingChanged As EventHandler
+
+    Public Sub New(caption As String, defaultKey As String, referenceColor As Color)
+        Text = caption
+        SectionAccent = If(caption.StartsWith("Mana", StringComparison.OrdinalIgnoreCase), UiTheme.Mana, UiTheme.Health)
+        Height = 330
+        MinimumSize = New Size(420, 330)
+        Padding = New Padding(10, 16, 10, 10)
+        _referenceColor = Color.FromArgb(referenceColor.R, referenceColor.G, referenceColor.B)
+        _swatch.BackColor = _referenceColor
+        _enabled.AccessibleName = "Enable " & caption
+        _pick.AccessibleName = "Pick pixel for " & caption
+        _sample.AccessibleName = "Sample color for " & caption
+        _pixelX.AccessibleName = "X pixel for " & caption
+        _pixelY.AccessibleName = "Y pixel for " & caption
+        _key.AccessibleName = "Key for " & caption
+        _tolerance.AccessibleName = "Color tolerance for " & caption
+        _cooldown.AccessibleName = "Cooldown seconds for " & caption
+        For Each value In KeyPresserSettings.SupportedKeys
+            _key.Items.Add(value)
+        Next
+        _key.SelectedItem = defaultKey
+        If _key.SelectedIndex < 0 Then _key.SelectedIndex = 0
+
+        Dim layout As New TableLayoutPanel With {
+            .Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 7
+        }
+        layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
+        For index = 0 To 5
+            layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+        Next
+        layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
+        layout.Controls.Add(New Label With {
+            .Text = "X/Y: pixels inside the target; (0, 0) = top-left." & Environment.NewLine &
+                    "Pick a filled threshold point, or enter X/Y and Sample color.",
+            .AutoSize = True, .Dock = DockStyle.Fill, .Margin = New Padding(3, 0, 3, 5)
+        }, 0, 0)
+
+        Dim actions As New FlowLayoutPanel With {
+            .Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = False, .Margin = New Padding(0)
+        }
+        _enabled.Margin = New Padding(3, 7, 18, 3)
+        actions.Controls.Add(_enabled)
+        actions.Controls.Add(_pick)
+        layout.Controls.Add(actions, 0, 1)
+
+        Dim coordinates As New FlowLayoutPanel With {
+            .Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = False, .Margin = New Padding(0)
+        }
+        coordinates.Controls.Add(OptionLabel("X"))
+        coordinates.Controls.Add(_pixelX)
+        coordinates.Controls.Add(OptionLabel("Y"))
+        coordinates.Controls.Add(_pixelY)
+        coordinates.Controls.Add(_sample)
+        layout.Controls.Add(coordinates, 0, 2)
+        _coordinateStatus.Margin = New Padding(3, 3, 3, 5)
+        layout.Controls.Add(_coordinateStatus, 0, 3)
+
+        Dim picked As New FlowLayoutPanel With {
+            .Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = False, .Margin = New Padding(0)
+        }
+        _swatch.Margin = New Padding(3, 3, 8, 3)
+        _pointLabel.Margin = New Padding(3, 4, 3, 3)
+        picked.Controls.Add(_swatch)
+        picked.Controls.Add(_pointLabel)
+        layout.Controls.Add(picked, 0, 4)
+
+        Dim options As New FlowLayoutPanel With {
+            .Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = False, .Margin = New Padding(0)
+        }
+        options.Controls.Add(OptionLabel("Key"))
+        options.Controls.Add(_key)
+        options.Controls.Add(OptionLabel("Tolerance"))
+        options.Controls.Add(_tolerance)
+        options.Controls.Add(OptionLabel("Cooldown (s)"))
+        options.Controls.Add(_cooldown)
+        layout.Controls.Add(options, 0, 5)
+        _runtimeStatus.Margin = New Padding(3, 5, 3, 0)
+        layout.Controls.Add(_runtimeStatus, 0, 6)
+        Controls.Add(layout)
+        AddHandler _pick.Click, Sub() RaiseEvent PickRequested(Me, EventArgs.Empty)
+        AddHandler _sample.Click, Sub() RaiseEvent SampleRequested(Me, EventArgs.Empty)
+        AddHandler _pixelX.ValueChanged, AddressOf CoordinatesChanged
+        AddHandler _pixelY.ValueChanged, AddressOf CoordinatesChanged
+        AddHandler _cooldown.ValueChanged,
+            Sub()
+                If Not _loading Then RaiseEvent TimingChanged(Me, EventArgs.Empty)
+            End Sub
+        UpdatePickedDisplay()
+        UiTheme.Apply(Me)
+    End Sub
+
+    Private Shared Function OptionLabel(text As String) As Label
+        Return New Label With {.Text = text, .AutoSize = True, .Margin = New Padding(3, 6, 3, 3)}
+    End Function
+
+    Public Sub LoadRule(rule As PixelTriggerRule)
+        If rule Is Nothing Then Throw New ArgumentNullException(NameOf(rule))
+        Dim wasLoading = _loading
+        _loading = True
+        Try
+            _enabled.Checked = rule.Enabled
+            _hasPoint = rule.HasPoint
+            _usePixelCoordinates = rule.UsePixelCoordinates
+            _selectedPoint = New PointF(CSng(Math.Clamp(rule.RelativeX, 0.0, 1.0)), CSng(Math.Clamp(rule.RelativeY, 0.0, 1.0)))
+            SetCoordinateValues(rule.PixelX, rule.PixelY)
+            If Not _usePixelCoordinates Then DisplayLegacyCoordinates()
+            _referenceColor = Color.FromArgb(Math.Clamp(rule.Red, 0, 255), Math.Clamp(rule.Green, 0, 255), Math.Clamp(rule.Blue, 0, 255))
+            _key.SelectedItem = rule.Key
+            If _key.SelectedIndex < 0 Then _key.SelectedIndex = 0
+            _tolerance.Value = Math.Clamp(rule.Tolerance, 0, 255)
+            _cooldown.Value = Math.Clamp(rule.CooldownSeconds, _cooldown.Minimum, _cooldown.Maximum)
+            UpdatePickedDisplay()
+        Finally
+            _loading = wasLoading
+        End Try
+    End Sub
+
+    Public Function ReadRule() As PixelTriggerRule
+        ' Reading Value commits any coordinate text still being edited. The resulting
+        ' ValueChanged event correctly marks user edits as needing a fresh sample.
+        Dim x = CInt(_pixelX.Value)
+        Dim y = CInt(_pixelY.Value)
+        Return New PixelTriggerRule With {
+            .Enabled = _enabled.Checked,
+            .HasPoint = _hasPoint,
+            .UsePixelCoordinates = _usePixelCoordinates,
+            .PixelX = x,
+            .PixelY = y,
+            .RelativeX = CDbl(_selectedPoint.X),
+            .RelativeY = CDbl(_selectedPoint.Y),
+            .Red = CInt(_referenceColor.R),
+            .Green = CInt(_referenceColor.G),
+            .Blue = CInt(_referenceColor.B),
+            .Tolerance = CInt(_tolerance.Value),
+            .Key = CStr(_key.SelectedItem),
+            .CooldownSeconds = _cooldown.Value
+        }
+    End Function
+
+    Public Sub SetPickedPixel(point As PointF, color As Color)
+        ValidateNormalizedPoint(point)
+        _selectedPoint = point
+        _usePixelCoordinates = False
+        _referenceColor = Color.FromArgb(color.R, color.G, color.B)
+        _hasPoint = True
+        DisplayLegacyCoordinates()
+        UpdatePickedDisplay()
+        SetRuntimeStatus("Pixel selected. Enable this rule to watch it.")
+    End Sub
+
+    Public Sub SetPickedPixel(point As PointF, color As Color, sourceSize As Size)
+        ValidateNormalizedPoint(point)
+        If sourceSize.Width <= 0 OrElse sourceSize.Height <= 0 OrElse
+            sourceSize.Width > 8192 OrElse sourceSize.Height > 8192 Then
+            Throw New ArgumentOutOfRangeException(NameOf(sourceSize), "The source dimensions must be from 1 to 8192 pixels.")
+        End If
+        _targetSize = sourceSize
+        _selectedPoint = point
+        Dim pixel As New System.Drawing.Point(CInt(Math.Round(CDbl(point.X) * (sourceSize.Width - 1))),
+                                              CInt(Math.Round(CDbl(point.Y) * (sourceSize.Height - 1))))
+        SetSampledPixel(pixel, color)
+    End Sub
+
+    Public Sub SetSampledPixel(pixel As System.Drawing.Point, color As Color)
+        If pixel.X < 0 OrElse pixel.X > 8191 OrElse pixel.Y < 0 OrElse pixel.Y > 8191 Then
+            Throw New ArgumentOutOfRangeException(NameOf(pixel), "The pixel coordinates must be from 0 to 8191.")
+        End If
+        SetCoordinateValues(pixel.X, pixel.Y)
+        _usePixelCoordinates = True
+        _referenceColor = Color.FromArgb(color.R, color.G, color.B)
+        _hasPoint = True
+        If IsCoordinateValid Then
+            _selectedPoint = New PointF(CSng(pixel.X / CDbl(Math.Max(1, _targetSize.Width - 1))),
+                                        CSng(pixel.Y / CDbl(Math.Max(1, _targetSize.Height - 1))))
+        End If
+        UpdatePickedDisplay()
+        SetRuntimeStatus("Color sampled. Enable this rule to watch it.")
+    End Sub
+
+    Public Sub SetTargetSize(size As Size)
+        _targetSize = If(size.Width > 0 AndAlso size.Height > 0, size, System.Drawing.Size.Empty)
+        If Not _usePixelCoordinates Then DisplayLegacyCoordinates()
+        ' A resize changes validity, not the stored calibration or coordinate mode.
+        UpdatePickedDisplay()
+    End Sub
+
+    Public ReadOnly Property IsCoordinateValid As Boolean
+        Get
+            Return _targetSize.Width > 0 AndAlso _targetSize.Height > 0 AndAlso
+                _pixelX.Value < _targetSize.Width AndAlso _pixelY.Value < _targetSize.Height
+        End Get
+    End Property
+
+    Private Shared Sub ValidateNormalizedPoint(point As PointF)
+        If Single.IsNaN(point.X) OrElse Single.IsNaN(point.Y) OrElse
+            Single.IsInfinity(point.X) OrElse Single.IsInfinity(point.Y) OrElse
+            point.X < 0 OrElse point.X > 1 OrElse point.Y < 0 OrElse point.Y > 1 Then
+            Throw New ArgumentOutOfRangeException(NameOf(point), "The picked point must be normalized from 0 to 1.")
+        End If
+    End Sub
+
+    Private Sub SetCoordinateValues(x As Integer, y As Integer)
+        _updatingCoordinates = True
+        Try
+            _pixelX.Value = Math.Clamp(x, 0, 8191)
+            _pixelY.Value = Math.Clamp(y, 0, 8191)
+        Finally
+            _updatingCoordinates = False
+        End Try
+    End Sub
+
+    Private Sub DisplayLegacyCoordinates()
+        If _targetSize.Width <= 0 OrElse _targetSize.Height <= 0 Then Return
+        SetCoordinateValues(CInt(Math.Round(CDbl(_selectedPoint.X) * (_targetSize.Width - 1))),
+                            CInt(Math.Round(CDbl(_selectedPoint.Y) * (_targetSize.Height - 1))))
+    End Sub
+
+    Private Sub CoordinatesChanged(sender As Object, e As EventArgs)
+        If _updatingCoordinates Then Return
+        _usePixelCoordinates = True
+        _hasPoint = False
+        UpdatePickedDisplay()
+        SetRuntimeStatus("Coordinates changed. Sample color to calibrate this point.")
+    End Sub
+
+    Private Sub UpdatePickedDisplay()
+        _swatch.BackColor = _referenceColor
+        _pointLabel.Text = If(_hasPoint,
+            $"{UiTheme.ToHex(_referenceColor)}   RGB {_referenceColor.R}, {_referenceColor.G}, {_referenceColor.B}",
+            "No sampled color for these coordinates")
+        If _targetSize.Width <= 0 OrElse _targetSize.Height <= 0 Then
+            _coordinateStatus.Text = If(_usePixelCoordinates,
+                "Target size unavailable. Choose a target before sampling.",
+                "Target size unavailable. Saved relative calibration is retained.")
+            _coordinateStatus.ForeColor = UiTheme.Muted
+        ElseIf Not IsCoordinateValid Then
+            _coordinateStatus.Text = $"Outside {_targetSize.Width} × {_targetSize.Height} target. Valid X: 0–{_targetSize.Width - 1}; Y: 0–{_targetSize.Height - 1}."
+            _coordinateStatus.ForeColor = UiTheme.Health
+        Else
+            _coordinateStatus.Text = $"Target {_targetSize.Width} × {_targetSize.Height}. " &
+                If(_usePixelCoordinates, "Coordinates are inside the window.", "Showing the saved relative point as pixels.")
+            _coordinateStatus.ForeColor = UiTheme.Muted
+        End If
+    End Sub
+
+    Public Sub SetRuntimeStatus(text As String)
+        If _runtimeStatus.Text <> text Then _runtimeStatus.Text = text
+        _runtimeStatus.ForeColor = If(text.StartsWith("Color matches", StringComparison.Ordinal), UiTheme.Success,
+            If(text.StartsWith("Color changed", StringComparison.Ordinal), SectionAccent, UiTheme.Warning))
+    End Sub
+
+    Public ReadOnly Property RuntimeStatus As String
+        Get
+            Return _runtimeStatus.Text
+        End Get
+    End Property
+
+    Public Sub SetEditingEnabled(enabled As Boolean, Optional allowLiveTiming As Boolean = False)
+        _enabled.Enabled = enabled
+        _pick.Enabled = enabled
+        _sample.Enabled = enabled
+        _pixelX.Enabled = enabled
+        _pixelY.Enabled = enabled
+        _key.Enabled = enabled
+        _tolerance.Enabled = enabled
+        _cooldown.Enabled = enabled OrElse allowLiveTiming
+    End Sub
+End Class

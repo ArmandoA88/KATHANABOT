@@ -1,0 +1,204 @@
+Imports System.ComponentModel
+Imports System.Runtime.InteropServices
+
+Public NotInheritable Class KeyPresserInput
+    Private Sub New()
+    End Sub
+
+    Public Shared Function IsValidTarget(hwnd As IntPtr, processId As Integer) As Boolean
+        If hwnd = IntPtr.Zero OrElse processId <= 0 OrElse Not NativeMethods.IsWindow(hwnd) Then
+            Return False
+        End If
+
+        Dim actualProcessId As UInteger
+        Return NativeMethods.GetWindowThreadProcessId(hwnd, actualProcessId) <> 0UI AndAlso
+            actualProcessId = CUInt(processId)
+    End Function
+
+    Public Shared Function TryPressBackground(hwnd As IntPtr, processId As Integer, key As String,
+                                             ByRef errorMessage As String) As Boolean
+        errorMessage = String.Empty
+        Dim token As String = If(key, String.Empty).Trim().ToUpperInvariant()
+        If token.Length <> 1 OrElse "1234567890ERF".IndexOf(token, StringComparison.Ordinal) < 0 Then
+            errorMessage = "Choose a supported key: 1-0, E, R or F."
+            Return False
+        End If
+        If Not IsValidTarget(hwnd, processId) Then
+            errorMessage = "The selected target window is no longer available. Select it again."
+            Return False
+        End If
+
+        Dim actualProcessId As UInteger
+        Dim threadId As UInteger = NativeMethods.GetWindowThreadProcessId(hwnd, actualProcessId)
+        If threadId = 0UI OrElse actualProcessId <> CUInt(processId) Then
+            errorMessage = "The selected target window is no longer available. Select it again."
+            Return False
+        End If
+
+        ' A background GUI thread may retain a focused edit/game child. Route to
+        ' it only while it still belongs to the selected window and process.
+        Dim receiver As IntPtr = hwnd
+        Dim info As New NativeMethods.GUITHREADINFO With {
+            .cbSize = CUInt(Marshal.SizeOf(Of NativeMethods.GUITHREADINFO)())
+        }
+        If NativeMethods.GetGUIThreadInfo(threadId, info) AndAlso
+            info.hwndFocus <> IntPtr.Zero AndAlso NativeMethods.IsChild(hwnd, info.hwndFocus) AndAlso
+            IsValidTarget(info.hwndFocus, processId) Then
+            receiver = info.hwndFocus
+        End If
+
+        Dim receiverThreadId As UInteger = NativeMethods.GetWindowThreadProcessId(receiver, actualProcessId)
+        If receiverThreadId = 0UI OrElse actualProcessId <> CUInt(processId) Then
+            errorMessage = "The target input window is no longer available. Select the target again."
+            Return False
+        End If
+        Dim virtualKey As UInteger = CUInt(AscW(token(0)))
+        Dim scanCode As UInteger = NativeMethods.MapVirtualKeyEx(virtualKey, 0UI, NativeMethods.GetKeyboardLayout(receiverThreadId))
+        If scanCode = 0UI Then
+            errorMessage = $"Windows could not map key {token} for the target keyboard layout."
+            Return False
+        End If
+
+        Dim downBits As UInteger = 1UI Or ((scanCode And &HFFUI) << 16)
+        Dim upBits As UInteger = downBits Or &HC0000000UI
+        Dim downParam As IntPtr = ToMessageLParam(downBits)
+        Dim upParam As IntPtr = ToMessageLParam(upBits)
+        Dim keyParam As New IntPtr(CLng(virtualKey))
+
+        ' PostMessage targets this HWND directly. Do not activate the target or
+        ' alter global keyboard state while the user works in another window.
+        If Not IsValidTarget(hwnd, processId) OrElse Not IsValidTarget(receiver, processId) OrElse
+            (receiver <> hwnd AndAlso Not NativeMethods.IsChild(hwnd, receiver)) Then
+            errorMessage = "The target input window changed before the key could be queued. Select the target again."
+            Return False
+        End If
+
+        Marshal.SetLastPInvokeError(0)
+        If Not NativeMethods.PostMessage(receiver, NativeMethods.WM_KEYDOWN, keyParam, downParam) Then
+            errorMessage = BackgroundFailure("key-down", Marshal.GetLastWin32Error())
+            Return False
+        End If
+
+        ' Recheck identity before the release as handles may be destroyed/reused.
+        If Not IsValidTarget(hwnd, processId) OrElse Not IsValidTarget(receiver, processId) OrElse
+            (receiver <> hwnd AndAlso Not NativeMethods.IsChild(hwnd, receiver)) Then
+            errorMessage = "The target input window closed before key-up could be queued."
+            Return False
+        End If
+        Marshal.SetLastPInvokeError(0)
+        If Not NativeMethods.PostMessage(receiver, NativeMethods.WM_KEYUP, keyParam, upParam) Then
+            errorMessage = BackgroundFailure("key-up", Marshal.GetLastWin32Error())
+            Return False
+        End If
+
+        ' Success means queued, not proof that the target supports these messages.
+        Return True
+    End Function
+
+    Private Shared Function ToMessageLParam(bits As UInteger) As IntPtr
+        If IntPtr.Size = 8 Then
+            Return New IntPtr(CLng(bits))
+        End If
+        Return New IntPtr(BitConverter.ToInt32(BitConverter.GetBytes(bits), 0))
+    End Function
+
+    Private Shared Function BackgroundFailure(phase As String, nativeError As Integer) As String
+        Dim detail As String = If(nativeError = 0, "Windows blocked the message.", New Win32Exception(nativeError).Message)
+        Return $"Background {phase} failed. {detail} If the target runs as administrator, run Key Presser at the same permission level."
+    End Function
+
+    Public Shared Function IsTargetForeground(hwnd As IntPtr, processId As Integer) As Boolean
+        If hwnd = IntPtr.Zero OrElse processId <= 0 OrElse Not NativeMethods.IsWindow(hwnd) Then
+            Return False
+        End If
+
+        Dim actualProcessId As UInteger
+        NativeMethods.GetWindowThreadProcessId(hwnd, actualProcessId)
+        Return actualProcessId = CUInt(processId) AndAlso
+            NativeMethods.IsWindowVisible(hwnd) AndAlso
+            Not NativeMethods.IsIconic(hwnd) AndAlso
+            NativeMethods.GetForegroundWindow() = hwnd
+    End Function
+
+    Public Shared Function IsModifierPressed() As Boolean
+        ' Do not turn a scheduled key into an unintended system/application shortcut.
+        Return IsPressed(&H10) OrElse IsPressed(&H11) OrElse IsPressed(&H12) OrElse
+            IsPressed(&H5B) OrElse IsPressed(&H5C)
+    End Function
+
+    Public Shared Function TryPress(hwnd As IntPtr, processId As Integer, key As String,
+                                   ByRef errorMessage As String) As Boolean
+        errorMessage = String.Empty
+        Dim token As String = If(key, String.Empty).Trim().ToUpperInvariant()
+        If token.Length <> 1 OrElse "1234567890ERF".IndexOf(token, StringComparison.Ordinal) < 0 Then
+            errorMessage = "Choose a supported key: 1–0, E, R or F."
+            Return False
+        End If
+
+        If Not IsTargetForeground(hwnd, processId) Then
+            errorMessage = "Waiting for the selected target window to be in the foreground."
+            Return False
+        End If
+        If IsModifierPressed() Then
+            errorMessage = "Waiting for Ctrl, Alt, Shift and Windows keys to be released."
+            Return False
+        End If
+
+        Dim virtualKey As UInteger = CUInt(AscW(token(0)))
+        If IsPressed(CInt(virtualKey)) Then
+            errorMessage = $"Waiting for key {token} to be released."
+            Return False
+        End If
+
+        Dim actualProcessId As UInteger
+        Dim threadId As UInteger = NativeMethods.GetWindowThreadProcessId(hwnd, actualProcessId)
+        Dim scanCode As UInteger = NativeMethods.MapVirtualKeyEx(virtualKey, 0UI, NativeMethods.GetKeyboardLayout(threadId))
+        If scanCode = 0 Then
+            errorMessage = $"Windows could not map key {token} for the target keyboard layout."
+            Return False
+        End If
+
+        Dim inputs As NativeMethods.INPUT() = {
+            New NativeMethods.INPUT With {
+                .type = NativeMethods.INPUT_KEYBOARD,
+                .ki = New NativeMethods.KEYBDINPUT With {
+                    .wScan = CUShort(scanCode), .dwFlags = NativeMethods.KEYEVENTF_SCANCODE
+                }
+            },
+            New NativeMethods.INPUT With {
+                .type = NativeMethods.INPUT_KEYBOARD,
+                .ki = New NativeMethods.KEYBDINPUT With {
+                    .wScan = CUShort(scanCode),
+                    .dwFlags = NativeMethods.KEYEVENTF_SCANCODE Or NativeMethods.KEYEVENTF_KEYUP
+                }
+            }
+        }
+
+        ' Recheck after constructing the batch. SendInput has no process parameter:
+        ' it delivers to the foreground input queue, so never send to a stale target.
+        If Not IsTargetForeground(hwnd, processId) OrElse IsModifierPressed() Then
+            errorMessage = "Waiting for the selected target window and released modifier keys."
+            Return False
+        End If
+
+        Marshal.SetLastPInvokeError(0)
+        Dim sent As UInteger = NativeMethods.SendInputArray(2UI, inputs, Marshal.SizeOf(Of NativeMethods.INPUT)())
+        Dim nativeError As Integer = Marshal.GetLastWin32Error()
+        If sent = 2UI Then
+            Return True
+        End If
+
+        ' If Windows accepted only key-down, make a best effort to release it.
+        If sent = 1UI Then
+            Dim release As NativeMethods.INPUT = inputs(1)
+            NativeMethods.SendInput(1UI, release, Marshal.SizeOf(Of NativeMethods.INPUT)())
+        End If
+        Dim detail As String = If(nativeError = 0, "Windows blocked the input.", New Win32Exception(nativeError).Message)
+        errorMessage = $"SendInput failed ({sent}/2 events). {detail} If the target runs as administrator, run Key Presser at the same permission level."
+        Return False
+    End Function
+
+    Private Shared Function IsPressed(virtualKey As Integer) As Boolean
+        Return (CInt(NativeMethods.GetAsyncKeyState(virtualKey)) And &H8000) <> 0
+    End Function
+End Class

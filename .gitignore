@@ -1,0 +1,5 @@
+**/bin/
+**/obj/
+**/*.vbproj.user
+.vs/
+artifacts/
