@@ -1,0 +1,175 @@
+Imports System.Diagnostics
+Imports System.Globalization
+Imports System.Runtime.InteropServices
+Imports System.Text
+Imports System.Threading
+
+Public NotInheritable Class LauncherWindowNumbering
+    Public Class ScanResult
+        Public WindowsChanged As Boolean
+        Public FailedCount As Integer
+        Public ReadOnly NewLaunchers As New List(Of NumberedLauncher)
+        Public ReadOnly OpenWindows As New List(Of NumberedLauncher)
+        Public ReadOnly LaunchStatus As New Dictionary(Of Long, String)
+    End Class
+
+    Public Class NumberedLauncher
+        Public Property Number As Long
+        Public Property Pid As Integer
+        Public Property Started As Long
+        Public Property Handle As IntPtr
+    End Class
+
+    Private Class LauncherWindow
+        Public Id As (Pid As Integer, Started As Long)
+        Public Handle As IntPtr
+        Public Title As String
+    End Class
+
+    Private ReadOnly _numbers As New Dictionary(Of (Pid As Integer, Started As Long), Long)
+    Private ReadOnly _handles As New Dictionary(Of (Pid As Integer, Started As Long), IntPtr)
+    Private ReadOnly _reported As New HashSet(Of (Pid As Integer, Started As Long))
+    Private ReadOnly _starting As New HashSet(Of (Pid As Integer, Started As Long))
+
+    <DllImport("user32.dll", EntryPoint:="SendMessageTimeoutW", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Private Shared Function SendMessageTimeout(hwnd As IntPtr, message As UInteger, wParam As IntPtr,
+                                               title As String, flags As UInteger, timeout As UInteger,
+                                               ByRef result As UIntPtr) As IntPtr
+    End Function
+
+    ' Called serially on a worker. A process keeps its number if the game
+    ' replaces its main window, changes its caption, or another instance exits.
+    Public Function Scan(cancellation As CancellationToken, Optional processName As String = "HTLauncher",
+                         Optional assignNumbers As Boolean = True, Optional launchSlots As Long() = Nothing,
+                         Optional startInstance As Func(Of Process) = Nothing) As ScanResult
+        Dim result As New ScanResult()
+        Dim windows As New List(Of LauncherWindow)
+        Dim live As New HashSet(Of (Pid As Integer, Started As Long))
+        For Each instance In Process.GetProcessesByName(processName)
+            Using instance
+                If cancellation.IsCancellationRequested Then Continue For
+                Try
+                    Dim identity = (Pid:=instance.Id, Started:=instance.StartTime.ToUniversalTime().Ticks)
+                    live.Add(identity)
+                    Dim hwnd = instance.MainWindowHandle
+                    If hwnd = IntPtr.Zero OrElse Not KeyPresserInput.IsValidTarget(hwnd, instance.Id) Then Continue For
+                    Dim title As New StringBuilder(256)
+                    NativeMethods.GetWindowText(hwnd, title, title.Capacity)
+                    windows.Add(New LauncherWindow With {.Id = identity, .Handle = hwnd, .Title = title.ToString()})
+                Catch ex As InvalidOperationException
+                    ' The launcher exited during discovery.
+                Catch ex As ComponentModel.Win32Exception
+                    result.FailedCount += 1
+                End Try
+            End Using
+        Next
+        If cancellation.IsCancellationRequested Then Return result
+        Dim visibleIds = windows.Select(Function(window) window.Id).ToHashSet()
+        For Each id In _numbers.Keys.ToArray()
+            If visibleIds.Contains(id) Then Continue For
+            If _starting.Contains(id) Then
+                If live.Contains(id) Then Continue For
+                result.LaunchStatus(_numbers(id)) = "Closed before ready"
+                _starting.Remove(id)
+            End If
+            Dim oldHandle As IntPtr
+            If live.Contains(id) AndAlso _handles.TryGetValue(id, oldHandle) AndAlso
+                KeyPresserInput.IsValidTarget(oldHandle, id.Pid) Then Continue For
+            _numbers.Remove(id)
+            _handles.Remove(id)
+            result.WindowsChanged = True
+        Next
+        _reported.RemoveWhere(Function(id) Not live.Contains(id))
+        Dim ordered = windows.OrderBy(Function(window) window.Id.Started).ThenBy(Function(window) window.Id.Pid).ToList()
+        If Not assignNumbers Then
+            Dim observed As New HashSet(Of Long)
+            For Each window In ordered
+                If _starting.Contains(window.Id) Then Continue For
+                Dim number As Integer
+                If Integer.TryParse(window.Title, NumberStyles.None, CultureInfo.InvariantCulture, number) AndAlso
+                    number > 0 AndAlso window.Title = number.ToString(CultureInfo.InvariantCulture) AndAlso observed.Add(number) Then
+                    result.OpenWindows.Add(New NumberedLauncher With {
+                        .Number = number, .Pid = window.Id.Pid, .Started = window.Id.Started, .Handle = window.Handle})
+                End If
+            Next
+            ' Explicit launches keep their selected slot even with automatic naming off.
+            ordered = ordered.Where(Function(window) _starting.Contains(window.Id)).ToList()
+        End If
+        Dim used As New HashSet(Of Long)(_numbers.Values)
+        Dim openSlots = result.OpenWindows.Select(Function(window) window.Number).ToHashSet()
+        ' After restarting NeoBot, reserve existing numbered captions before
+        ' assigning anything to newly discovered processes.
+        For Each window In ordered
+            Dim existing As Integer
+            If Not _numbers.ContainsKey(window.Id) AndAlso
+                Integer.TryParse(window.Title, NumberStyles.None, CultureInfo.InvariantCulture, existing) AndAlso
+                existing > 0 AndAlso used.Add(existing) Then
+                _numbers.Add(window.Id, existing)
+            End If
+        Next
+        Dim nextFree As Long = 1
+        For Each window In ordered
+            If cancellation.IsCancellationRequested Then Exit For
+            Dim number As Long
+            If Not _numbers.TryGetValue(window.Id, number) Then
+                While used.Contains(nextFree)
+                    nextFree += 1
+                End While
+                number = nextFree
+                used.Add(number)
+                _numbers.Add(window.Id, number)
+            End If
+            Dim previous As IntPtr
+            If Not _handles.TryGetValue(window.Id, previous) OrElse previous <> window.Handle Then
+                _handles(window.Id) = window.Handle
+                result.WindowsChanged = True
+            End If
+            Dim title = number.ToString(CultureInfo.InvariantCulture)
+            If openSlots.Contains(number) Then Continue For
+            If Not KeyPresserInput.IsValidTarget(window.Handle, window.Id.Pid) Then Continue For
+            If window.Title <> title Then
+                Dim accepted As UIntPtr
+                ' WM_SETTEXT, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT. No activation.
+                If SendMessageTimeout(window.Handle, &HCUI, IntPtr.Zero, title, &H22UI, 150UI, accepted) = IntPtr.Zero OrElse accepted = UIntPtr.Zero Then
+                    result.FailedCount += 1
+                    Continue For
+                End If
+                result.WindowsChanged = True
+            End If
+            Dim launcher As New NumberedLauncher With {
+                .Number = number, .Pid = window.Id.Pid, .Started = window.Id.Started, .Handle = window.Handle}
+            result.OpenWindows.Add(launcher)
+            openSlots.Add(number)
+            _starting.Remove(window.Id)
+            If _reported.Add(window.Id) Then result.NewLaunchers.Add(launcher)
+        Next
+        If launchSlots IsNot Nothing AndAlso startInstance IsNot Nothing Then
+            ' Reserve the selected number by process identity before scanning again.
+            ' Windows can finish opening the games in any order.
+            Dim occupied As New HashSet(Of Long)(_numbers.Values)
+            occupied.UnionWith(openSlots)
+            For Each slot In launchSlots.Distinct()
+                If cancellation.IsCancellationRequested Then Exit For
+                If occupied.Contains(slot) Then
+                    result.LaunchStatus(slot) = "Already open or starting"
+                    Continue For
+                End If
+                Try
+                    Using child = startInstance()
+                        If child Is Nothing Then Throw New InvalidOperationException("Launcher did not start.")
+                        Dim id = (Pid:=child.Id, Started:=child.StartTime.ToUniversalTime().Ticks)
+                        _numbers.Add(id, slot)
+                        _starting.Add(id)
+                        occupied.Add(slot)
+                        If cancellation.IsCancellationRequested Then _reported.Add(id)
+                    End Using
+                    result.LaunchStatus(slot) = "Starting"
+                Catch ex As Exception When TypeOf ex Is ComponentModel.Win32Exception OrElse
+                                           TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is IO.IOException
+                    result.LaunchStatus(slot) = "Launch failed"
+                End Try
+            Next
+        End If
+        Return result
+    End Function
+End Class

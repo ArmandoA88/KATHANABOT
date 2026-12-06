@@ -2,9 +2,10 @@ Imports System.Diagnostics
 Imports System.IO
 Imports System.Linq
 Imports System.Text
+Imports System.Threading
 Imports System.Threading.Tasks
 
-Public Class SimpleKeyPresserForm
+Partial Public Class SimpleKeyPresserForm
     Inherits Form
 
     Private Class WindowChoice
@@ -53,11 +54,21 @@ Public Class SimpleKeyPresserForm
     Private ReadOnly _clock As Stopwatch = Stopwatch.StartNew()
     Private ReadOnly _timer As New System.Windows.Forms.Timer With {.Interval = 25}
     Private ReadOnly _overlayTimer As New System.Windows.Forms.Timer With {.Interval = 100}
+    Private ReadOnly _launcherTimer As New System.Windows.Forms.Timer With {.Interval = 1000}
+    Private ReadOnly _launcherNumbers As New LauncherWindowNumbering
+    Private _launcherWatch As CancellationTokenSource
+    Private _launcherScanBusy As Boolean
+    Private _queuedLaunchSlots As Long()
+    Private _watchStarted As Long
+    Private ReadOnly _loginWindows As New Dictionary(Of Long, LauncherWindowNumbering.NumberedLauncher)
+    Private ReadOnly _launcherLogin As LauncherLoginControl
     Private ReadOnly _settingsSaveTimer As New System.Windows.Forms.Timer With {.Interval = 500}
     Private ReadOnly _rows As New Dictionary(Of String, KeyControls)
     Private ReadOnly _targets As New ModernComboBox With {.Dock = DockStyle.Fill, .DropDownStyle = ComboBoxStyle.DropDownList}
     Private ReadOnly _refresh As New ModernButton With {.Text = "Refresh", .Width = 100, .Height = 34, .Anchor = AnchorStyles.Top Or AnchorStyles.Right}
     Private ReadOnly _background As New CheckBox With {.Text = "Send keys in the background", .AutoSize = True, .Checked = True}
+    Private Const NumberLaunchersLabel As String = "Auto-number HTLauncher windows (every second)"
+    Private ReadOnly _numberLaunchers As New CheckBox With {.Text = NumberLaunchersLabel, .AutoSize = True, .Checked = True}
     Private ReadOnly _showFloating As New CheckBox With {.Text = "Show on/off button on the game", .AutoSize = True, .Checked = True}
     Private ReadOnly _offText As New TextBox With {.Dock = DockStyle.Fill, .MaxLength = 80, .Text = FloatingToggleForm.DefaultOffLabel, .AccessibleName = "Stopped button text"}
     Private ReadOnly _onText As New TextBox With {.Dock = DockStyle.Fill, .MaxLength = 80, .Text = FloatingToggleForm.DefaultOnLabel, .AccessibleName = "Running button text"}
@@ -66,14 +77,14 @@ Public Class SimpleKeyPresserForm
     Private ReadOnly _runBadge As New Label With {.Text = "READY", .AutoSize = True, .Padding = New Padding(10, 5, 10, 5), .Font = New Font("Segoe UI", 9, FontStyle.Bold)}
     Private ReadOnly _summary As New Label With {.Text = "0 sent  /  0 keys  /  00:00", .AutoSize = True, .Tag = "muted", .Font = New Font("Consolas", 10)}
     Private ReadOnly _modeHelp As New Label With {.AutoSize = True, .MaximumSize = New Size(610, 0)}
-    Private ReadOnly _start As New ModernButton With {.Text = "Start (F8)", .AutoSize = True, .Width = 120}
-    Private ReadOnly _stop As New ModernButton With {.Text = "Stop (F10)", .AutoSize = True, .Width = 120, .Enabled = False}
+    Private ReadOnly _start As New ModernButton With {.Text = "Start", .AutoSize = True, .Width = 120}
+    Private ReadOnly _stop As New ModernButton With {.Text = "Stop", .AutoSize = True, .Width = 120, .Enabled = False}
     Private ReadOnly _status As New Label With {.AutoSize = True, .Dock = DockStyle.Fill, .Text = "Ready. Choose a window and enable at least one key."}
     Private ReadOnly _hotkeyStatus As New Label With {.AutoSize = True, .Dock = DockStyle.Fill, .ForeColor = SystemColors.GrayText}
     Private ReadOnly _keyTable As New TableLayoutPanel
     Private ReadOnly _healthWatch As New PixelWatchControl("Health / red bar", "9", Color.Red)
     Private ReadOnly _manaWatch As New PixelWatchControl("Mana / blue bar", "0", Color.Blue)
-    Private ReadOnly _processRename As New ProcessRenameControl
+    Private ReadOnly _processRename As ProcessRenameControl
     Private _settings As New KeyPresserSettings
     Private _schedule As KeyPressSchedule
     Private _target As WindowChoice
@@ -98,6 +109,19 @@ Public Class SimpleKeyPresserForm
     Private _sessionElapsed As TimeSpan
 
     Public Sub New()
+        Me.New(Nothing, Nothing)
+    End Sub
+
+    Private Sub New(workspace As SimpleKeyPresserForm, launcher As LauncherWindowNumbering.NumberedLauncher)
+        _workspace = workspace
+        _boundLauncher = launcher
+        If workspace Is Nothing Then
+            _launcherLogin = New LauncherLoginControl
+            _processRename = New ProcessRenameControl
+        Else
+            _loginWindows = workspace._loginWindows
+            _settingsPath = Path.Combine(Path.GetDirectoryName(workspace._settingsPath), "games", launcher.Number.ToString() & ".json")
+        End If
         Text = "NeoBot - Keys, Health and Mana"
         Font = New Font("Segoe UI", 10.0F)
         AutoScaleMode = AutoScaleMode.Dpi
@@ -111,6 +135,17 @@ Public Class SimpleKeyPresserForm
         AddHandler _refresh.Click, Sub() RefreshWindows()
         AddHandler _timer.Tick, AddressOf OnTimerTick
         AddHandler _overlayTimer.Tick, Sub() UpdateFloatingVisibility()
+        AddHandler _launcherTimer.Tick, Async Sub() Await ScanLaunchersAsync()
+        If _launcherLogin IsNot Nothing Then
+            AddHandler _launcherLogin.SaveRequested, Sub() SaveLauncherAccounts()
+            AddHandler _launcherLogin.LaunchRequested, AddressOf QueueLauncherAccounts
+        End If
+        AddHandler _numberLaunchers.CheckedChanged,
+            Sub()
+                If _loadingUi Then Return
+                UpdateLauncherWatch()
+                QueueSettingsSave()
+            End Sub
         AddHandler _settingsSaveTimer.Tick,
             Sub()
                 _settingsSaveTimer.Stop()
@@ -121,7 +156,7 @@ Public Class SimpleKeyPresserForm
         AddHandler _accentHex.TextChanged, Sub() ApplyAccentColor()
         AddHandler _healthWatch.TimingChanged, Sub() ApplyLiveTimings()
         AddHandler _manaWatch.TimingChanged, Sub() ApplyLiveTimings()
-        AddHandler _processRename.UseSelectedProcessRequested, AddressOf UseSelectedExecutable
+        If _processRename IsNot Nothing Then AddHandler _processRename.UseSelectedProcessRequested, AddressOf UseSelectedExecutable
         AddHandler _background.CheckedChanged, Sub() UpdateModeHelp()
         AddHandler _showFloating.CheckedChanged,
             Sub()
@@ -152,7 +187,7 @@ Public Class SimpleKeyPresserForm
         Next
         Dim header As New FlowLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .Margin = New Padding(0, 0, 0, 4)}
         header.Controls.Add(New Label With {
-            .Text = "NeoBot", .Font = New Font("Segoe UI", 24, FontStyle.Bold),
+            .Text = If(_boundLauncher Is Nothing, "NeoBot", $"Game {_boundLauncher?.Number}"), .Font = New Font("Segoe UI", 24, FontStyle.Bold),
             .AutoSize = True, .Margin = New Padding(0, 0, 10, 2)
         })
         _runBadge.Margin = New Padding(10, 10, 10, 0)
@@ -160,7 +195,7 @@ Public Class SimpleKeyPresserForm
         header.Controls.AddRange({_runBadge, _summary})
         layout.Controls.Add(header, 0, 0)
         layout.Controls.Add(New Label With {
-            .Text = "Your automation workspace. Fine-tune timers, recovery and live controls.",
+            .Text = If(_boundLauncher Is Nothing, "Manual target and shared settings", $"HTLauncher · PID {_boundLauncher?.Pid}"),
             .AutoSize = True, .Tag = "muted", .Margin = New Padding(0, 0, 0, 16)
         }, 0, 1)
         Dim windowRow As New TableLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 2, .RowCount = 1, .Padding = New Padding(10), .Tag = "card", .Margin = New Padding(0, 0, 0, 10)}
@@ -179,6 +214,9 @@ Public Class SimpleKeyPresserForm
         modePanel.Controls.Add(_background)
         modePanel.Controls.Add(_modeHelp)
         modePanel.Controls.Add(_showFloating)
+        modePanel.Controls.Add(_numberLaunchers)
+        _numberLaunchers.Visible = _workspace Is Nothing
+        windowRow.Visible = _workspace Is Nothing
         layout.Controls.Add(modePanel, 0, 3)
 
         Dim keyScroll As New Panel With {.Dock = DockStyle.Fill, .AutoScroll = True, .Margin = New Padding(0, 0, 0, 8)}
@@ -267,10 +305,15 @@ Public Class SimpleKeyPresserForm
         textLayout.SetColumnSpan(textHelp, 2)
         buttonTextTab.Controls.Add(textLayout)
         featureTabs.TabPages.Add(buttonTextTab)
-        Dim processTab As New TabPage("Rename process")
-        processTab.Controls.Add(_processRename)
-        featureTabs.TabPages.Add(processTab)
-        featureTabs.TabPages.Add(BuildAppearanceTab())
+        If _workspace Is Nothing Then
+            Dim processTab As New TabPage("Rename process")
+            processTab.Controls.Add(_processRename)
+            featureTabs.TabPages.Add(processTab)
+            featureTabs.TabPages.Add(BuildAppearanceTab())
+            Dim loginTab As New TabPage("Launcher login")
+            loginTab.Controls.Add(_launcherLogin)
+            featureTabs.TabPages.Add(loginTab)
+        End If
         layout.Controls.Add(featureTabs, 0, 4)
         Dim buttons As New FlowLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .Tag = "card", .Padding = New Padding(8), .Margin = New Padding(0, 0, 0, 10)}
         _start.Tag = "primary"
@@ -279,7 +322,7 @@ Public Class SimpleKeyPresserForm
         layout.Controls.Add(buttons, 0, 5)
         _status.MaximumSize = New Size(610, 0)
         layout.Controls.Add(_status, 0, 6)
-        _hotkeyStatus.Text = "Ctrl+Shift or F8 toggles the bot. F10 stops it."
+        _hotkeyStatus.Text = "Ctrl+Shift or F8 toggles the active game or selected tab. F10 stops all games."
         _hotkeyStatus.MaximumSize = New Size(610, 0)
         _hotkeyStatus.Margin = New Padding(0, 8, 0, 0)
         _hotkeyStatus.Tag = "muted"
@@ -347,12 +390,34 @@ Public Class SimpleKeyPresserForm
 
     Protected Overrides Sub OnLoad(e As EventArgs)
         MyBase.OnLoad(e)
+        If _workspace IsNot Nothing Then Return
+        InitializeGameTabs()
+        LoadController()
+        Dim toggleRegistered = NativeMethods.RegisterHotKey(Handle, ToggleHotkeyId, NoRepeatModifier, CUInt(Keys.F8))
+        Dim stopRegistered = NativeMethods.RegisterHotKey(Handle, StopHotkeyId, NoRepeatModifier, CUInt(Keys.F10))
+        _ctrlShiftRegistered = _ctrlShift.SetTarget(Handle)
+        If Not _ctrlShiftRegistered OrElse Not toggleRegistered OrElse Not stopRegistered Then
+            _hotkeyStatus.Text = $"Ctrl+Shift {If(_ctrlShiftRegistered, "toggles", "unavailable")}   ·   F8 {If(toggleRegistered, "toggles", "unavailable")}   ·   F10 {If(stopRegistered, "stops all", "unavailable")}"
+        End If
+    End Sub
+
+    Private Sub LoadController()
         Try
-            _settings = KeyPresserSettings.Load(_settingsPath)
+            Dim source = _settingsPath
+            If _workspace IsNot Nothing AndAlso Not File.Exists(source) Then source = _workspace._settingsPath
+            _settings = KeyPresserSettings.Load(source)
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is System.Text.Json.JsonException
             _status.Text = "Saved settings could not be loaded. Using defaults."
         End Try
         _background.Checked = _settings.BackgroundMode
+        _numberLaunchers.Checked = _settings.NumberLauncherWindows
+        If _workspace Is Nothing Then
+            _launcherLogin.LoadAccounts(_settings)
+        Else
+            _settings.LauncherAccounts.Clear()
+            _settings.LoginLauncherPath = ""
+            _settings.AccentColorHex = _workspace._settings.AccentColorHex
+        End If
         _showFloating.Checked = _settings.FloatingButtonVisible
         _offText.Text = _settings.FloatingButtonOffText
         _onText.Text = _settings.FloatingButtonOnText
@@ -365,12 +430,13 @@ Public Class SimpleKeyPresserForm
             _rows(rule.Key).Interval.Value = rule.IntervalSeconds
             _rows(rule.Key).EnabledBox.Checked = rule.Enabled
         Next
-        RefreshWindows()
-        Dim toggleRegistered = NativeMethods.RegisterHotKey(Handle, ToggleHotkeyId, NoRepeatModifier, CUInt(Keys.F8))
-        Dim stopRegistered = NativeMethods.RegisterHotKey(Handle, StopHotkeyId, NoRepeatModifier, CUInt(Keys.F10))
-        _ctrlShiftRegistered = _ctrlShift.SetTarget(Handle)
-        If Not _ctrlShiftRegistered OrElse Not toggleRegistered OrElse Not stopRegistered Then
-            _hotkeyStatus.Text = $"Ctrl+Shift {If(_ctrlShiftRegistered, "toggles", "unavailable")}   ·   F8 {If(toggleRegistered, "toggles", "unavailable")}   ·   F10 {If(stopRegistered, "stops", "unavailable")}"
+        If _boundLauncher Is Nothing Then
+            RefreshWindows()
+        Else
+            _targets.Items.Add(New WindowChoice With {.Handle = _boundLauncher.Handle, .ProcessId = _boundLauncher.Pid,
+                .ProcessName = "HTLauncher", .Title = _boundLauncher.Number.ToString()})
+            _targets.SelectedIndex = 0
+            _status.Text = $"Ready for game {_boundLauncher.Number}."
         End If
         _loadingUi = False
         ApplyModernTheme()
@@ -378,9 +444,114 @@ Public Class SimpleKeyPresserForm
 
     Protected Overrides Sub OnShown(e As EventArgs)
         MyBase.OnShown(e)
+        If _workspace IsNot Nothing Then Return
         _canShowFloating = True
         _overlayTimer.Start()
+        UpdateLauncherWatch()
         UpdateFloatingVisibility()
+    End Sub
+
+    Private Sub StopLauncherWatch()
+        If _queuedLaunchSlots IsNot Nothing Then
+            _queuedLaunchSlots = Nothing
+            _launcherLogin.SetLaunchBusy(False)
+        End If
+        _launcherTimer.Stop()
+        _launcherWatch?.Cancel()
+        _launcherWatch?.Dispose()
+        _launcherWatch = Nothing
+    End Sub
+
+    Private Sub UpdateLauncherWatch()
+        StopLauncherWatch()
+        _numberLaunchers.Text = NumberLaunchersLabel
+        _watchStarted = DateTime.UtcNow.Ticks
+        _launcherWatch = New CancellationTokenSource()
+        _launcherTimer.Start()
+        Dim initialScan = ScanLaunchersAsync()
+    End Sub
+
+    Private Async Sub QueueLauncherAccounts(slots As Long())
+        If _launcherWatch Is Nothing OrElse slots.Length = 0 Then Return
+        If Not File.Exists(_settings.LoginLauncherPath) OrElse
+            Not String.Equals(Path.GetFileName(_settings.LoginLauncherPath), "HTLauncher.exe", StringComparison.OrdinalIgnoreCase) Then
+            _launcherLogin.SetNotice("Choose your HTLauncher.exe and save the accounts before launching.")
+            Return
+        End If
+        _queuedLaunchSlots = slots.Where(Function(slot) _settings.LauncherAccounts.ContainsKey(slot)).ToArray()
+        _launcherLogin.SetLaunchBusy(True)
+        _launcherLogin.SetNotice("Opening the requested game windows…")
+        Await ScanLaunchersAsync()
+    End Sub
+
+    Private Async Function ScanLaunchersAsync() As Task
+        If _launcherScanBusy OrElse _launcherWatch Is Nothing Then Return
+        Dim token = _launcherWatch.Token
+        Dim slots = _queuedLaunchSlots
+        _queuedLaunchSlots = Nothing
+        _launcherScanBusy = True
+        Try
+            Dim numbering = _numberLaunchers.Checked
+            Dim executable = _settings.LoginLauncherPath
+            Dim result = Await Task.Run(Function() _launcherNumbers.Scan(token, assignNumbers:=numbering, launchSlots:=slots,
+                startInstance:=Function() Process.Start(New ProcessStartInfo(executable) With {
+                    .UseShellExecute = False, .WorkingDirectory = Path.GetDirectoryName(executable)})))
+            If token.IsCancellationRequested OrElse IsDisposed OrElse Disposing Then Return
+            _numberLaunchers.Text = If(result.FailedCount = 0, NumberLaunchersLabel,
+                NumberLaunchersLabel & " — could not rename a window")
+            If SyncGameTabs(result.OpenWindows) OrElse result.WindowsChanged Then RefreshWindows()
+            For Each entry In result.LaunchStatus
+                _launcherLogin.SetSlotStatus(entry.Key, entry.Value)
+            Next
+            If slots IsNot Nothing Then
+                Dim started = result.LaunchStatus.Values.Where(Function(status) status = "Starting").Count()
+                _launcherLogin.SetNotice($"Started {started} of {slots.Length} requested. See each window’s status.")
+            End If
+            For Each launcher In result.NewLaunchers
+                Dim encrypted As String = Nothing
+                If launcher.Started >= _watchStarted AndAlso _settings.LauncherAccounts.TryGetValue(launcher.Number, encrypted) Then
+                    RunLauncherLogin(launcher, encrypted, token)
+                End If
+            Next
+        Catch ex As ComponentModel.Win32Exception
+            If Not token.IsCancellationRequested Then _numberLaunchers.Text = NumberLaunchersLabel & " — scan unavailable"
+        Finally
+            _launcherScanBusy = False
+            If slots IsNot Nothing AndAlso Not IsDisposed Then _launcherLogin.SetLaunchBusy(False)
+        End Try
+    End Function
+
+    Private Async Sub RunLauncherLogin(launcher As LauncherWindowNumbering.NumberedLauncher, encrypted As String, token As CancellationToken)
+        _loginWindows(launcher.Number) = launcher
+        Try
+            _launcherLogin.SetSlotStatus(launcher.Number, "Waiting for game")
+            Dim sent = Await LauncherLogin.SendAsync(launcher, _settings.LoginLauncherPath, encrypted, token)
+            If Not IsDisposed AndAlso Not token.IsCancellationRequested AndAlso _loginWindows.GetValueOrDefault(launcher.Number) Is launcher Then
+                _launcherLogin.SetSlotStatus(launcher.Number, If(sent, "Sequence sent", "Check launcher"))
+            End If
+        Catch ex As OperationCanceledException
+            If Not IsDisposed AndAlso _loginWindows.GetValueOrDefault(launcher.Number) Is launcher Then _launcherLogin.SetSlotStatus(launcher.Number, "Canceled")
+        Finally
+            If _loginWindows.GetValueOrDefault(launcher.Number) Is launcher Then _loginWindows.Remove(launcher.Number)
+        End Try
+    End Sub
+
+    Private Sub SaveLauncherAccounts()
+        Dim accounts As Dictionary(Of Long, String) = Nothing
+        Dim executable As String = Nothing
+        If Not _launcherLogin.TryReadAccounts(accounts, executable) Then Return
+        Dim previous = _settings.LauncherAccounts
+        Dim previousPath = _settings.LoginLauncherPath
+        _settings.LauncherAccounts = accounts
+        _settings.LoginLauncherPath = executable
+        If SaveSettings() Then
+            UpdateLauncherWatch()
+            _launcherLogin.MarkSaved(accounts)
+        Else
+            _settings.LauncherAccounts = previous
+            _settings.LoginLauncherPath = previousPath
+            _launcherLogin.SetNotice("Could not save accounts. Check the settings folder and try again.")
+        End If
     End Sub
 
     Private Sub UpdateFloatingVisibility()
@@ -511,6 +682,7 @@ Public Class SimpleKeyPresserForm
                 Dim pid As UInteger
                 NativeMethods.GetWindowThreadProcessId(hwnd, pid)
                 If pid = 0 OrElse pid = ownProcessId Then Return True
+                If _sessions.Values.Any(Function(game) game._boundLauncher.Handle = hwnd AndAlso game._boundLauncher.Pid = pid) Then Return True
                 Try
                     Using targetProcess = Process.GetProcessById(CInt(pid))
                         choices.Add(New WindowChoice With {
@@ -581,6 +753,7 @@ Public Class SimpleKeyPresserForm
 
     Private Sub CaptureSettings()
         _settings.BackgroundMode = _background.Checked
+        _settings.NumberLauncherWindows = _numberLaunchers.Checked
         _settings.FloatingButtonVisible = _showFloating.Checked
         _settings.FloatingButtonOffText = FloatingToggleForm.NormalizeLabel(_offText.Text, FloatingToggleForm.DefaultOffLabel)
         _settings.FloatingButtonOnText = FloatingToggleForm.NormalizeLabel(_onText.Text, FloatingToggleForm.DefaultOnLabel)
@@ -749,6 +922,11 @@ Public Class SimpleKeyPresserForm
 
     Private Sub OnTimerTick(sender As Object, e As EventArgs)
         If Not _running Then Return
+        If _loginWindows.Count > 0 AndAlso _loginWindows.Values.Any(Function(window) window.Handle = _target.Handle AndAlso window.Pid = _target.ProcessId) Then
+            _wasReady = False
+            PausePixelChecks("Waiting for launcher login.")
+            Return
+        End If
         If Not KeyPresserInput.IsValidTarget(_target.Handle, _target.ProcessId) Then
             StopPressing("Target closed. Refresh and choose its window again.")
             Return
@@ -1050,7 +1228,16 @@ Public Class SimpleKeyPresserForm
                 End If
                 control.SetTargetSize(result.Bitmap.Size)
                 Using picker As New PixelPickerForm(result.Bitmap, caption)
-                    If picker.ShowDialog(Me) = DialogResult.OK Then
+                    Dim closePicker As EventHandler = Sub() picker.Close()
+                    AddHandler Disposed, closePicker
+                    Dim picked As DialogResult
+                    Try
+                        picked = picker.ShowDialog(If(_workspace, Me))
+                    Finally
+                        RemoveHandler Disposed, closePicker
+                    End Try
+                    If IsDisposed OrElse Disposing Then Return
+                    If picked = DialogResult.OK Then
                         If Not IsPixelCaptureCurrent(selected, result.Bitmap.Size) Then
                             _status.Text = "The game closed or changed size while picking. Select the pixel again."
                             Return
@@ -1076,13 +1263,17 @@ Public Class SimpleKeyPresserForm
 
     Protected Overrides Sub WndProc(ByRef message As Message)
         If message.Msg = CtrlShiftShortcut.InputMessage AndAlso _ctrlShiftRegistered Then
-            If _ctrlShift.HandleInput(message.LParam) Then TogglePressing()
+            If _ctrlShift.HandleInput(message.LParam) Then HotkeyController().TogglePressing()
         ElseIf message.Msg = NativeMethods.WM_HOTKEY Then
             Select Case message.WParam.ToInt32()
                 Case ToggleHotkeyId
-                    TogglePressing()
+                    HotkeyController().TogglePressing()
                 Case StopHotkeyId
+                    If _launcherWatch IsNot Nothing Then UpdateLauncherWatch()
                     If _running Then StopPressing("Stopped with F10.")
+                    For Each game In _sessions.Values
+                        If game._running Then game.StopPressing("Stopped with F10.")
+                    Next
             End Select
         End If
         MyBase.WndProc(message)
@@ -1099,6 +1290,10 @@ Public Class SimpleKeyPresserForm
         NativeMethods.UnregisterHotKey(Handle, StopHotkeyId)
         MyBase.OnFormClosing(e)
         If Not e.Cancel Then
+            StopLauncherWatch()
+            For Each slot In _sessions.Keys.ToArray()
+                RemoveGameTab(slot)
+            Next
             If _ctrlShiftRegistered Then
                 _ctrlShift.SetTarget(IntPtr.Zero)
                 _ctrlShiftRegistered = False
@@ -1110,6 +1305,8 @@ Public Class SimpleKeyPresserForm
 
     Protected Overrides Sub Dispose(disposing As Boolean)
         If disposing Then
+            StopLauncherWatch()
+            _launcherTimer.Dispose()
             ReleaseBackgroundCapture()
             _timer.Dispose()
             _overlayTimer.Dispose()

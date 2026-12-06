@@ -2,10 +2,22 @@
 
 A small Windows app that repeats the number-row keys **1–0** and **E, R, F**, with an individual interval for each key and automatic health/mana pixel checks.
 
+**Auto-number HTLauncher windows** starts enabled. When NeoBot opens, it preserves existing numbered windows and assigns the lowest free numbers to the others in launch order. It checks every second for new instances, even while the bot is stopped. If window 2 closes while 1 and 3 stay open, the next launcher gets 2 and uses login slot 2. The one after that gets 4. Turn the checkbox off to pause numbering. NeoBot remembers your choice when it restarts.
+
+Each numbered HTLauncher window gets its own tab in NeoBot. Open **1**, **2**, or the matching number to set that game’s keys, health and mana pixels, timing, and floating button. Each tab has its own Start and Stop. Switching tabs keeps running games active. Closing a game removes its tab. A replacement with the same number restores that slot’s settings and starts stopped.
+
+**General** contains launcher logins, numbering, appearance, and a manual target selector for other windows. Ctrl+Shift and F8 toggle the foreground game, or the selected tab when you are using NeoBot. F10 stops all running games and cancels pending logins.
+
+On **Launcher login**, confirm the path to your game’s HTLauncher.exe, enter each account beside its window number, and click **Save accounts** before opening the launchers. **Add window** adds another numbered slot. Each new game window waits until it responds to two consecutive readiness checks, then receives Space, its username, Tab, its password, Enter and Enter. NeoBot rechecks responsiveness before typing each field. Existing game sessions and empty slots are skipped. **Sequence sent** reports that Windows queued the input. The launcher must accept background keyboard messages. F10 cancels pending logins.
+
+Windows encrypts saved account details for the current Windows user. Clear both fields in a slot and save to remove the account.
+
+Both usernames and passwords are hidden when NeoBot opens. Toggle **Show usernames and passwords** on the Launcher login tab to reveal or hide them together. Check the window numbers you want and click **Launch selected**, or click **Launch all saved**. Save edited accounts first. NeoBot starts one game instance per available requested slot and skips slots already open or starting. Each new instance uses its selected window number and signs in when responsive, even if a different window finishes loading first.
+
 The interface uses dark navy cards, cyan controls, rose health indicators, blue mana indicators, green running/matching states, and amber waiting states. Open **Appearance** to change the accent with a `#RRGGBB` code or the color picker; the choice saves automatically. Calibrated pixels show both their hex code and RGB values.
 
 1. Open the application you want to control.
-2. Run `NeoBot.exe` from the repository root, select its target window, and enable the keys you want.
+2. Run `NeoBot.exe` from the repository root. Open the matching game tab (or select a manual target on **General**) and enable the keys you want.
 3. Set each key's interval in seconds (0.1–86400), then select **Start**.
 4. Press **Ctrl+Shift** together and release both keys to start or stop, even with the game focused. Either side of the keyboard works. **F8** also toggles the bot and **F10** stops it. Each key waits its interval before its first press.
 
@@ -46,7 +58,7 @@ Uncheck that option to use foreground `SendInput` mode. Start then brings the se
 
 Some games use raw input or DirectInput and ignore background key messages. This mode cannot force those games to accept them and never falls back to sending keys into whichever window you are using. Windows can block messages or input to applications running at a higher privilege level; run both apps at the same privilege level.
 
-Settings save automatically to `%LOCALAPPDATA%\NeoimperioKeyPresser\settings.json`. The app never starts pressing automatically on launch. The previous bot sources remain in the project; this branch launches the simple key presser.
+Shared settings save to `%LOCALAPPDATA%\NeoimperioKeyPresser\settings.json`. Each numbered game saves its own configuration in `games\<number>.json` under that folder. A new slot starts with the saved general automation settings. Press Start on each game you want to run.
 
 The original [project overview and vision](docs/project-overview.md) is available for context.
 

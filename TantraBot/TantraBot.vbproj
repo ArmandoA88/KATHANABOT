@@ -20,8 +20,12 @@
   <ItemGroup>
     <Compile Include="Program.vb" />
     <Compile Include="SimpleKeyPresserForm.vb" />
+    <Compile Include="GameWindowTabs.vb" />
     <Compile Include="CtrlShiftShortcut.vb" />
     <Compile Include="KeyPresserSettings.vb" />
+    <Compile Include="LauncherWindowNumbering.vb" />
+    <Compile Include="LauncherLogin.vb" />
+    <Compile Include="LauncherLoginControl.vb" />
     <Compile Include="KeyPressSchedule.vb" />
     <Compile Include="KeyPresserInput.vb" />
     <Compile Include="Win32Interop.vb" />

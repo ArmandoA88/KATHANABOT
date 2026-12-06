@@ -23,39 +23,41 @@ Public NotInheritable Class KeyPresserInput
             errorMessage = "Choose a supported key: 1-0, E, R or F."
             Return False
         End If
+        Return TryPressBackgroundKey(hwnd, processId, CUInt(AscW(token(0))), errorMessage)
+    End Function
+
+    Friend Shared Function BackgroundReceiver(hwnd As IntPtr, processId As Integer) As IntPtr
+        Dim actualProcessId As UInteger
+        Dim threadId = NativeMethods.GetWindowThreadProcessId(hwnd, actualProcessId)
+        If threadId = 0 OrElse actualProcessId <> processId Then Return IntPtr.Zero
+        Dim info As New NativeMethods.GUITHREADINFO With {.cbSize = CUInt(Marshal.SizeOf(Of NativeMethods.GUITHREADINFO)())}
+        If NativeMethods.GetGUIThreadInfo(threadId, info) AndAlso info.hwndFocus <> IntPtr.Zero Then
+            If NativeMethods.IsChild(hwnd, info.hwndFocus) AndAlso IsValidTarget(info.hwndFocus, processId) Then Return info.hwndFocus
+        End If
+        Return hwnd
+    End Function
+
+    Friend Shared Function TryPressBackgroundKey(hwnd As IntPtr, processId As Integer, virtualKey As UInteger,
+                                                 ByRef errorMessage As String, Optional expectedReceiver As IntPtr = Nothing) As Boolean
         If Not IsValidTarget(hwnd, processId) Then
             errorMessage = "The selected target window is no longer available. Select it again."
             Return False
         End If
 
-        Dim actualProcessId As UInteger
-        Dim threadId As UInteger = NativeMethods.GetWindowThreadProcessId(hwnd, actualProcessId)
-        If threadId = 0UI OrElse actualProcessId <> CUInt(processId) Then
-            errorMessage = "The selected target window is no longer available. Select it again."
+        Dim receiver = BackgroundReceiver(hwnd, processId)
+        If expectedReceiver <> IntPtr.Zero AndAlso receiver <> expectedReceiver Then
+            errorMessage = "The target input field changed."
             Return False
         End If
-
-        ' A background GUI thread may retain a focused edit/game child. Route to
-        ' it only while it still belongs to the selected window and process.
-        Dim receiver As IntPtr = hwnd
-        Dim info As New NativeMethods.GUITHREADINFO With {
-            .cbSize = CUInt(Marshal.SizeOf(Of NativeMethods.GUITHREADINFO)())
-        }
-        If NativeMethods.GetGUIThreadInfo(threadId, info) AndAlso
-            info.hwndFocus <> IntPtr.Zero AndAlso NativeMethods.IsChild(hwnd, info.hwndFocus) AndAlso
-            IsValidTarget(info.hwndFocus, processId) Then
-            receiver = info.hwndFocus
-        End If
-
+        Dim actualProcessId As UInteger
         Dim receiverThreadId As UInteger = NativeMethods.GetWindowThreadProcessId(receiver, actualProcessId)
         If receiverThreadId = 0UI OrElse actualProcessId <> CUInt(processId) Then
             errorMessage = "The target input window is no longer available. Select the target again."
             Return False
         End If
-        Dim virtualKey As UInteger = CUInt(AscW(token(0)))
         Dim scanCode As UInteger = NativeMethods.MapVirtualKeyEx(virtualKey, 0UI, NativeMethods.GetKeyboardLayout(receiverThreadId))
         If scanCode = 0UI Then
-            errorMessage = $"Windows could not map key {token} for the target keyboard layout."
+            errorMessage = "Windows could not map the key for the target keyboard layout."
             Return False
         End If
 

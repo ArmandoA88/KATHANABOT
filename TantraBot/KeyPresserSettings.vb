@@ -15,6 +15,9 @@ Public Class KeyPresserSettings
     Public Property TargetProcessName As String = ""
     Public Property TargetWindowTitle As String = ""
     Public Property BackgroundMode As Boolean = True
+    Public Property NumberLauncherWindows As Boolean = True
+    Public Property LauncherAccounts As New Dictionary(Of Long, String)
+    Public Property LoginLauncherPath As String = ""
     Public Property AccentColorHex As String = UiTheme.DefaultAccentHex
     Public Property FloatingButtonVisible As Boolean = True
     Public Property FloatingButtonOffText As String = FloatingToggleForm.DefaultOffLabel
@@ -41,6 +44,7 @@ Public Class KeyPresserSettings
     End Function
 
     Public Sub Normalize()
+        If LauncherAccounts Is Nothing Then LauncherAccounts = New Dictionary(Of Long, String)
         Dim accent As Color
         If UiTheme.TryParseHex(AccentColorHex, accent) Then
             AccentColorHex = UiTheme.ToHex(accent)

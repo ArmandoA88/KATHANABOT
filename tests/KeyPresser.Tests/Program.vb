@@ -20,6 +20,15 @@ Friend Module Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware)
         Application.EnableVisualStyles()
         Application.SetCompatibleTextRenderingDefault(False)
+        If args.Contains("--launcher-window-probe") Then
+            If args.Contains("--defer-window") Then
+                Console.WriteLine("waiting")
+                Console.Out.Flush()
+                If Console.ReadLine() <> "open" Then Return
+            End If
+            LauncherNumberChecks.RunProbe()
+            Return
+        End If
 
         Check(Marshal.SizeOf(Of NativeMethods.INPUT)() = If(IntPtr.Size = 8, 40, 28),
               "INPUT layout matches the Windows native ABI")
@@ -33,6 +42,8 @@ Friend Module Program
         GameOverlayChecks.Run(AddressOf Check)
         LiveEditingChecks.Run(AddressOf Check)
         ProcessRenameChecks.Run(AddressOf Check)
+        If args.Contains("--launcher-windows") Then LauncherNumberChecks.Run(AddressOf Check)
+        If args.Contains("--game-tabs") Then GameTabChecks.Run(AddressOf Check, args.Contains("--layout"))
         ModernUiChecks.Run(AddressOf Check)
         If args.Contains("--capture") OrElse args.Contains("--background") Then PixelCaptureChecks.Run(AddressOf Check)
         If args.Contains("--background") Then BackgroundChecks.Run(AddressOf Check)
@@ -145,11 +156,13 @@ Friend Module Program
               "Defaults contain all thirteen requested keys in order")
         Check(defaults.Rules.All(Function(rule) Not rule.Enabled), "New settings never enable input automatically")
         Check(defaults.BackgroundMode, "Background delivery is the default for new settings")
+        Check(defaults.NumberLauncherWindows, "Launcher numbering defaults on for new settings")
 
         Dim settings As New KeyPresserSettings With {
             .TargetProcessName = "isolated-test",
             .TargetWindowTitle = "Receiver",
             .BackgroundMode = False,
+            .NumberLauncherWindows = False,
             .Rules = New List(Of KeyPresserRule) From {
                 Nothing,
                 New KeyPresserRule With {.Key = "E", .Enabled = True, .IntervalSeconds = 2.5D},
@@ -174,6 +187,7 @@ Friend Module Program
             Check(loaded.TargetProcessName = settings.TargetProcessName AndAlso loaded.TargetWindowTitle = settings.TargetWindowTitle,
                   "Settings round-trip the selected target")
             Check(Not loaded.BackgroundMode, "Settings preserve an explicitly selected foreground mode")
+            Check(Not loaded.NumberLauncherWindows, "Turning launcher numbering off survives a restart")
             loaded.BackgroundMode = True
             loaded.Save(filePath)
             Check(KeyPresserSettings.Load(filePath).BackgroundMode, "Settings preserve an explicitly selected background mode")
@@ -184,6 +198,7 @@ Friend Module Program
             Check(KeyPresserSettings.Load(filePath).Rules.Count = 13, "Null JSON loads defaults")
             File.WriteAllText(filePath, "{""TargetProcessName"":""old-version"",""Rules"":[]}")
             Check(KeyPresserSettings.Load(filePath).BackgroundMode, "Older settings without delivery mode default to background")
+            Check(KeyPresserSettings.Load(filePath).NumberLauncherWindows, "Existing settings begin with launcher numbering enabled")
             File.WriteAllText(filePath, "{")
             CheckThrows(Of System.Text.Json.JsonException)(Sub() KeyPresserSettings.Load(filePath), "Malformed JSON is reported for the UI to recover")
         Finally
