@@ -7,54 +7,6 @@ Imports System.Windows.Forms
 Imports TantraBot
 
 Friend Module ProcessRenameChecks
-    Public Sub Render(check As Action(Of Boolean, String))
-        Dim foreground = NativeMethods.GetForegroundWindow()
-        Dim layoutDirectory = Path.Combine(AppContext.BaseDirectory, "layout")
-        Directory.CreateDirectory(layoutDirectory)
-        For Each width In {600, 474}
-            Using control As New ProcessRenameControl With {.Size = New Size(width, 650), .Font = New Font("Segoe UI", 10.0F)}
-                control.SetSourceExecutable(Environment.ProcessPath)
-                Dim nameBox = Descendants(control).OfType(Of TextBox)().Single(Function(item) item.AccessibleName = "New executable process name")
-                nameBox.Text = "MyRunner"
-                control.CreateControl()
-                LayoutTree(control)
-                Using rendered As New Bitmap(control.Width, control.Height)
-                    control.DrawToBitmap(rendered, New Rectangle(System.Drawing.Point.Empty, rendered.Size))
-                    Dim outputPath = Path.Combine(layoutDirectory, $"process-rename-{width}.png")
-                    rendered.Save(outputPath, ImageFormat.Png)
-                    Console.WriteLine("LAYOUT: " & outputPath)
-                End Using
-                Dim actionable = Descendants(control).Where(Function(item) TypeOf item Is Button OrElse TypeOf item Is TextBox OrElse TypeOf item Is ComboBox)
-                check(actionable.All(Function(item) Fits(control, item)), $"Executable rename controls fit the {width}-pixel panel")
-                check(Not Descendants(control).OfType(Of Button)().Single(Function(item) item.Text = "Launch prepared EXE").Enabled,
-                      "Launch remains unavailable until an executable is prepared")
-            End Using
-        Next
-        check(NativeMethods.GetForegroundWindow() = foreground, "Executable rename layout checks never change foreground focus")
-    End Sub
-
-    Private Function Descendants(parent As Control) As IEnumerable(Of Control)
-        Return parent.Controls.Cast(Of Control)().SelectMany(Function(item) {item}.Concat(Descendants(item)))
-    End Function
-
-    Private Sub LayoutTree(parent As Control)
-        parent.PerformLayout()
-        For Each child As Control In parent.Controls
-            LayoutTree(child)
-        Next
-        parent.PerformLayout()
-    End Sub
-
-    Private Function Fits(root As Control, item As Control) As Boolean
-        Dim bounds = item.Bounds
-        Dim parent = item.Parent
-        While parent IsNot Nothing AndAlso parent IsNot root
-            bounds.Offset(parent.Location)
-            parent = parent.Parent
-        End While
-        Return parent Is root AndAlso root.ClientRectangle.Contains(bounds)
-    End Function
-
     Public Sub Run(check As Action(Of Boolean, String))
         Dim directoryPath = Path.Combine(Path.GetTempPath(), "NeoBot.Rename.Tests-" & Guid.NewGuid().ToString("N"))
         Directory.CreateDirectory(directoryPath)

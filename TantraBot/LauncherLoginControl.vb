@@ -12,12 +12,13 @@ Public NotInheritable Class LauncherLoginControl
         Public Saved As Boolean
         Public Username As TextBox
         Public Password As TextBox
+        Public ProcessName As TextBox
         Public Status As Label
         Public Unreadable As String
     End Class
 
     Private ReadOnly _rows As New SortedDictionary(Of Long, AccountRow)
-    Private ReadOnly _table As New TableLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .ColumnCount = 4}
+    Private ReadOnly _table As New TableLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .ColumnCount = 5}
     Private ReadOnly _path As New TextBox With {.ReadOnly = True, .Width = 330, .AccessibleName = "HTLauncher executable"}
     Private ReadOnly _nextSlot As New NumericUpDown With {.Minimum = 1, .Maximum = Integer.MaxValue, .Value = 4, .Width = 80}
     Private ReadOnly _notice As New Label With {.AutoSize = True, .Tag = "muted"}
@@ -34,7 +35,7 @@ Public NotInheritable Class LauncherLoginControl
         AutoScroll = True
         Dim layout As New TableLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .ColumnCount = 1, .Padding = New Padding(10)}
         layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
-        layout.Controls.Add(New Label With {.Text = "Save your accounts, then check the window numbers you want to launch together.",
+        layout.Controls.Add(New Label With {.Text = "Save your accounts, then select the windows to launch. Leave Process name blank for HTLauncher-1, HTLauncher-2, and so on.",
             .MaximumSize = New Size(620, 0), .AutoSize = True, .Tag = "muted"})
         Dim launcherRow As New FlowLayoutPanel With {.AutoSize = True, .Dock = DockStyle.Fill}
         Dim browse As New ModernButton With {.Text = "Choose HTLauncher.exe", .AutoSize = True}
@@ -55,10 +56,11 @@ Public NotInheritable Class LauncherLoginControl
         layout.Controls.Add(_showCredentials)
         AddHandler _path.TextChanged, Sub() UpdateLaunchButtons()
         _table.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-        _table.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 50))
-        _table.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 50))
+        _table.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 33))
+        _table.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 33))
+        _table.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 34))
         _table.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-        For Each heading In {"Window", "Username", "Password", "Status"}
+        For Each heading In {"Window", "Username", "Password", "Process name", "Status"}
             _table.Controls.Add(New Label With {.Text = heading, .AutoSize = True, .Tag = "muted"})
         Next
         layout.Controls.Add(_table)
@@ -110,13 +112,15 @@ Public NotInheritable Class LauncherLoginControl
             .Include = New CheckBox With {.AutoSize = True, .Text = slot.ToString(), .AccessibleName = $"Select account {slot}"},
             .Username = New TextBox With {.Dock = DockStyle.Fill, .UseSystemPasswordChar = Not _showCredentials.Checked, .AccessibleName = $"Window {slot} username"},
             .Password = New TextBox With {.Dock = DockStyle.Fill, .UseSystemPasswordChar = Not _showCredentials.Checked, .AccessibleName = $"Window {slot} password"},
-            .Status = New Label With {.AutoSize = True, .Tag = "muted", .Text = "Empty"}}
+            .ProcessName = New TextBox With {.Dock = DockStyle.Fill, .PlaceholderText = $"HTLauncher-{slot}", .MaxLength = 255, .AccessibleName = $"Process name for account {slot}"},
+            .Status = New Label With {.AutoSize = True, .MaximumSize = New Size(160, 0), .Tag = "muted", .Text = "Empty"}}
         Dim index = _rows.Count + 1
         _rows.Add(slot, row)
         _table.Controls.Add(row.Include, 0, index)
         _table.Controls.Add(row.Username, 1, index)
         _table.Controls.Add(row.Password, 2, index)
-        _table.Controls.Add(row.Status, 3, index)
+        _table.Controls.Add(row.ProcessName, 3, index)
+        _table.Controls.Add(row.Status, 4, index)
         AddHandler row.Include.CheckedChanged, Sub() UpdateLaunchButtons()
         Dim edited As EventHandler = Sub()
                                          row.Saved = False
@@ -125,6 +129,7 @@ Public NotInheritable Class LauncherLoginControl
                                      End Sub
         AddHandler row.Username.TextChanged, edited
         AddHandler row.Password.TextChanged, edited
+        AddHandler row.ProcessName.TextChanged, edited
         UiTheme.Apply(_table)
         Return row
     End Function
@@ -147,6 +152,7 @@ Public NotInheritable Class LauncherLoginControl
         For Each item In settings.LauncherAccounts.OrderBy(Function(entry) entry.Key)
             If item.Key < 1 OrElse item.Key > Integer.MaxValue Then Continue For
             Dim row = AddRow(item.Key)
+            row.ProcessName.Text = settings.LauncherProcessNames.GetValueOrDefault(item.Key, "")
             Try
                 Dim account = LauncherAccount.Unprotect(item.Value)
                 row.Username.Text = account.Username
@@ -164,8 +170,10 @@ Public NotInheritable Class LauncherLoginControl
         UpdateLaunchButtons()
     End Sub
 
-    Public Function TryReadAccounts(ByRef accounts As Dictionary(Of Long, String), ByRef executable As String) As Boolean
+    Public Function TryReadAccounts(ByRef accounts As Dictionary(Of Long, String), ByRef executable As String,
+                                    ByRef names As Dictionary(Of Long, String)) As Boolean
         accounts = New Dictionary(Of Long, String)
+        names = New Dictionary(Of Long, String)
         executable = _path.Text
         For Each entry In _rows
             Dim row = entry.Value
@@ -191,6 +199,17 @@ Public NotInheritable Class LauncherLoginControl
             SetNotice("Choose the HTLauncher.exe that opens your game.")
             Return False
         End If
+        For Each slot In accounts.Keys
+            Dim name = _rows(slot).ProcessName.Text.Trim()
+            If name.Length = 0 Then Continue For
+            Try
+                Dim destination = ProcessRenameService.LauncherPath(executable, slot, name)
+                names(slot) = Path.GetFileName(destination)
+            Catch ex As Exception When TypeOf ex Is ArgumentException OrElse TypeOf ex Is IOException
+                SetNotice($"Window {slot}: {ex.Message}")
+                Return False
+            End Try
+        Next
         Return True
     End Function
 

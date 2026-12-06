@@ -15,6 +15,7 @@ using namespace winrt::Windows::Graphics::DirectX;
 using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
 
 namespace {
+constexpr int maxPoints = 405; // Five rule slots plus up to four 100-point bars.
 struct Capture {
     HWND hwnd{};
     DWORD pid{};
@@ -55,14 +56,14 @@ struct Capture {
         session = pool.CreateCaptureSession(item);
         if (auto options = session.try_as<IGraphicsCaptureSession2>()) options.IsCursorCaptureEnabled(false);
         D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = 8; desc.Height = desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Width = maxPoints + 6; desc.Height = desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
         desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         desc.Usage = D3D11_USAGE_STAGING; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         check_hresult(gpu->CreateTexture2D(&desc, nullptr, staging.put()));
         session.StartCapture();
     }
-    bool read(SIZE logicalSize, POINT hp, POINT mp, int* colors) {
-        if (!available()) return false;
+    bool read(SIZE logicalSize, const POINT* points, int count, int* colors) {
+        if (!available() || count < 1 || count > maxPoints) return false;
         auto frame = pool.TryGetNextFrame();
         if (!frame) return false;
         if (auto newer = pool.TryGetNextFrame()) frame = std::move(newer);
@@ -102,9 +103,8 @@ struct Capture {
             D3D11_BOX box{sx, sy, 0, sx + 1, sy + 1, 1};
             context->CopySubresourceRegion(staging.get(), 0, slot, 0, 0, texture.get(), 0, &box);
         };
-        std::array<POINT, 2> points{hp, mp};
-        std::array<bool, 2> valid{};
-        for (int i = 0; i < 2; ++i) {
+        std::array<bool, maxPoints> valid{};
+        for (int i = 0; i < count; ++i) {
             auto p = points[i];
             if (p.x < 0 || p.y < 0 || p.x >= logicalSize.cx || p.y >= logicalSize.cy) continue;
             valid[i] = true;
@@ -114,20 +114,20 @@ struct Capture {
         // Capture-blocked games can return black textures. Sample six other
         // client points before interpreting two black bars as depleted.
         for (int i = 0; i < 6; ++i)
-            copy(i + 2, (client.right - 1) * (1 + i % 3 * 3) / 8,
+            copy(i + count, (client.right - 1) * (1 + i % 3 * 3) / 8,
                         (client.bottom - 1) * (1 + i / 3 * 4) / 8);
         D3D11_MAPPED_SUBRESOURCE mapped{};
         check_hresult(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
-        std::array<DWORD, 8> pixels{};
-        memcpy(pixels.data(), mapped.pData, sizeof(pixels));
+        std::array<DWORD, maxPoints + 6> pixels{};
+        memcpy(pixels.data(), mapped.pData, (count + 6) * sizeof(DWORD));
         context->Unmap(staging.get(), 0);
         bool readable = false;
-        for (int i = 0; i < 8; ++i) {
-            if (i < 2 && !valid[i]) continue;
+        for (int i = 0; i < count + 6; ++i) {
+            if (i < count && !valid[i]) continue;
             if ((pixels[i] >> 24) && (pixels[i] & 0xffffff)) readable = true;
         }
         if (!readable || !available()) return false;
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < count; ++i)
             if (valid[i] && (pixels[i] >> 24)) colors[i] = pixels[i] & 0xffffff;
         return true;
     }
@@ -144,10 +144,10 @@ extern "C" __declspec(dllexport) HRESULT OpenWindowPixels(HWND hwnd, DWORD pid, 
         return S_OK;
     } catch (...) { return to_hresult(); }
 }
-extern "C" __declspec(dllexport) HRESULT ReadWindowPixels(Capture* capture, SIZE size, POINT hp, POINT mp, int* colors) noexcept {
+extern "C" __declspec(dllexport) HRESULT ReadWindowSampleBatch(Capture* capture, SIZE size, const POINT* points, int count, int* colors) noexcept {
     auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HRESULT result;
-    try { result = capture->read(size, hp, mp, colors) ? S_OK : S_FALSE; }
+    try { result = capture->read(size, points, count, colors) ? S_OK : S_FALSE; }
     catch (...) { result = to_hresult(); }
     if (previous) SetThreadDpiAwarenessContext(previous);
     return result;

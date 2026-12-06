@@ -19,6 +19,7 @@ Friend Module GameTabChecks
     Public Sub Run(check As Action(Of Boolean, String), render As Boolean)
         Dim directory = IO.Directory.CreateTempSubdirectory("NeoBotTabs-")
         Try
+            CheckBackup(directory.FullName, check)
             Using one As New Receiver, two As New Receiver, replacement As New Receiver, root As New SimpleKeyPresserForm
                 Dim formType = root.GetType()
                 formType.GetField("_settingsPath", Members).SetValue(root, Path.Combine(directory.FullName, "settings.json"))
@@ -27,11 +28,15 @@ Friend Module GameTabChecks
                 Dim tabHandle = tabs.Handle
                 Dim first = Launcher(1, one.Handle)
                 Dim second = Launcher(2, two.Handle)
+                Configure(root, "E")
+                formType.GetMethod("SaveSettings", Members).Invoke(root, Nothing)
                 Sync(root, second, first)
                 check(tabs.TabPages.Cast(Of TabPage)().Select(Function(p) p.Text).SequenceEqual({"General", "1", "2"}),
                       "Two numbered windows create matching tabs in numeric order")
                 Dim game1 = DirectCast(tabs.TabPages(1).Tag, SimpleKeyPresserForm)
                 Dim game2 = DirectCast(tabs.TabPages(2).Tag, SimpleKeyPresserForm)
+                check(Not DirectCast(formType.GetField("_settings", Members).GetValue(game1), KeyPresserSettings).Rules.Any(Function(r) r.Enabled),
+                      "A new game does not copy General repeat keys before an explicit match")
                 If render Then
                     Using host As New UserControl With {.Size = New Drawing.Size(960, 840)}
                         host.Controls.Add(tabs)
@@ -48,7 +53,57 @@ Friend Module GameTabChecks
                     End Using
                 End If
                 Configure(game1, "1")
+                Dim generalStart = DirectCast(formType.GetField("_start", Members).GetValue(root), Button)
+                Dim generalStop = DirectCast(formType.GetField("_stop", Members).GetValue(root), Button)
+                Dim running = formType.GetField("_running", Members)
+                Dim clickButton As Action(Of Button) = Sub(button) GetType(Button).GetMethod("OnClick", Members).Invoke(button, {EventArgs.Empty})
+                clickButton(generalStart)
+                Dim firstSchedule = formType.GetField("_schedule", Members).GetValue(game1)
+                check(generalStart.Enabled AndAlso generalStop.Enabled AndAlso CBool(running.GetValue(game1)) AndAlso
+                      Not CBool(running.GetValue(game2)) AndAlso Not CBool(running.GetValue(root)) AndAlso
+                      DirectCast(formType.GetField("_status", Members).GetValue(root), Label).Text.Contains("Check 2"),
+                      "General Start runs the configured account and identifies the unconfigured account")
                 Configure(game2, "2")
+                clickButton(generalStart)
+                check(Not generalStart.Enabled AndAlso generalStop.Enabled AndAlso CBool(running.GetValue(game2)) AndAlso
+                      formType.GetField("_schedule", Members).GetValue(game1) Is firstSchedule AndAlso
+                      WaitFor(Function() one.Received.Contains(CInt(Keys.D1)) AndAlso two.Received.Contains(CInt(Keys.D2))),
+                      "General Start runs the remaining account with its own keys and preserves the first account's timers")
+                clickButton(DirectCast(formType.GetField("_stop", Members).GetValue(game2), Button))
+                check(generalStart.Enabled AndAlso generalStop.Enabled AndAlso CBool(running.GetValue(game1)) AndAlso Not CBool(running.GetValue(game2)),
+                      "A numbered Stop affects only that game and updates the General controls")
+                clickButton(generalStart)
+                clickButton(generalStop)
+                check(generalStart.Enabled AndAlso Not generalStop.Enabled AndAlso Not CBool(running.GetValue(game1)) AndAlso
+                      Not CBool(running.GetValue(game2)), "General Stop stops all running accounts")
+                Application.DoEvents()
+                one.Received.Clear()
+                two.Received.Clear()
+                Dim nickname = DirectCast(formType.GetField("_nickname", Members).GetValue(game2), TextBox)
+                nickname.Text = "Mage"
+                check(tabs.TabPages(2).Text = "2 · Mage" AndAlso tabs.TabPages(1).Text = "1",
+                    "A nickname updates only the chosen account tab")
+                one.ClientSize = New Drawing.Size(213, 127)
+                two.ClientSize = New Drawing.Size(319, 159)
+                Dim firstSize = one.Size, secondSize = two.Size
+                For Each across In {False, True}
+                    Dim start As New Drawing.Point(-20000, -20000)
+                    one.Location = start
+                    two.Location = start
+                    formType.GetMethod("TileGames", Members).Invoke(root, {across})
+                    Dim monitors = If(across, Screen.AllScreens.OrderByDescending(Function(s) s.Primary).ThenBy(Function(s) s.Bounds.Left).ToArray(),
+                                      {Screen.FromControl(root)})
+                    check(monitors(0).WorkingArea.Contains(one.Bounds) AndAlso monitors(1 Mod monitors.Length).WorkingArea.Contains(two.Bounds) AndAlso
+                          Not one.Bounds.IntersectsWith(two.Bounds) AndAlso one.Size = firstSize AndAlso two.Size = secondSize AndAlso
+                          one.ClientSize = New Drawing.Size(213, 127) AndAlso two.ClientSize = New Drawing.Size(319, 159),
+                          $"Tiling moves both windows to their assigned monitor and preserves their outer and client sizes (across={across})")
+                Next
+                Dim bounds = New Drawing.Rectangle(-1920, 40, 1919, 1033)
+                Dim cells = DirectCast(formType.GetMethod("GridBounds", BindingFlags.Static Or BindingFlags.NonPublic).
+                    Invoke(Nothing, New Object() {bounds, 5}), Drawing.Rectangle())
+                check(cells.Length = 5 AndAlso cells.All(Function(cell) bounds.Contains(cell)) AndAlso
+                    cells.All(Function(a) cells.All(Function(b) a = b OrElse Not a.IntersectsWith(b))),
+                    "Grid cells fit a second monitor with a negative origin and odd dimensions")
                 tabs.SelectedIndex = 1
                 formType.GetMethod("StartPressing", Members).Invoke(game1, Nothing)
                 tabs.SelectedIndex = 2
@@ -57,6 +112,21 @@ Friend Module GameTabChecks
                 check(WaitFor(Function() one.Received.Count >= 2 AndAlso two.Received.Count >= 2) AndAlso
                       one.Received.All(Function(key) key = CInt(Keys.D1)) AndAlso two.Received.All(Function(key) key = CInt(Keys.D2)),
                       "Both games receive only their own scheduled keys while a different tab is selected")
+                Dim dashboard = DirectCast(formType.GetField("_accountList", Members).GetValue(root), ListView)
+                Dim originalPage = dashboard.Parent
+                Using preview As New UserControl
+                    preview.Controls.Add(dashboard)
+                    preview.CreateControl()
+                    formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
+                    check(dashboard.Items.Count = 2 AndAlso dashboard.Items("2").Text = "2 · Mage" AndAlso
+                        dashboard.Items("1").SubItems(1).Text = "Running", "The account dashboard shows each running game and its nickname")
+                    check(dashboard.Items.Cast(Of ListViewItem)().All(Function(row) row.SubItems.Count = 9 AndAlso
+                          Long.Parse(row.SubItems(5).Text) > 0 AndAlso row.SubItems(2).Text = "OFF") AndAlso
+                          DirectCast(formType.GetField("_accountSummary", Members).GetValue(root), Label).Text.Contains("2 running"),
+                          "The dashboard totals both running bots and shows each bot's own key deliveries and recovery state")
+                    originalPage.Controls.Add(dashboard)
+                    dashboard.BringToFront()
+                End Using
                 tabs.SelectedIndex = 1
                 check(formType.GetMethod("HotkeyController", Members).Invoke(root, Nothing) Is game1, "Toggle hotkey resolves to the selected numbered tab")
                 formType.GetMethod("StopPressing", Members).Invoke(game1, {"Stopped."})
@@ -72,6 +142,8 @@ Friend Module GameTabChecks
                       replacement.Received.Count = 0, "A reused tab number gets a fresh, stopped controller")
                 Dim slotSettings = DirectCast(formType.GetField("_settings", Members).GetValue(reopened), KeyPresserSettings)
                 check(slotSettings.Rules.Where(Function(rule) rule.Enabled).Single().Key = "2", "Reopening window 2 restores its own saved key settings")
+                check(tabs.TabPages(2).Text = "2 · Mage" AndAlso slotSettings.Nickname = "Mage",
+                    "A replacement game reloads its saved account nickname")
                 formType.GetMethod("StartPressing", Members).Invoke(reopened, Nothing)
                 check(WaitFor(Function() replacement.Received.Count > 0) AndAlso replacement.Received.All(Function(key) key = CInt(Keys.D2)),
                       "Starting the reused tab sends keys to the replacement HWND")
@@ -80,12 +152,194 @@ Friend Module GameTabChecks
                 formType.GetMethod("WndProc", Members).Invoke(root, New Object() {stopAll})
                 check(Not CBool(formType.GetField("_running", Members).GetValue(game1)) AndAlso
                       Not CBool(formType.GetField("_running", Members).GetValue(reopened)), "F10 stops both active sessions")
+                Dim match = formType.GetMethod("MatchRepeatKeys", Members)
+                Dim gamePath = CStr(formType.GetField("_settingsPath", Members).GetValue(game1))
+                Dim otherPath = CStr(formType.GetField("_settingsPath", Members).GetValue(reopened))
+                formType.GetMethod("StartPressing", Members).Invoke(game1, Nothing)
+                match.Invoke(root, New Object() {"E", New SimpleKeyPresserForm() {game1}})
+                check(WaitFor(Function() one.Received.Contains(CInt(Keys.E))) AndAlso
+                      KeyPresserSettings.Load(gamePath).Rules.Where(Function(r) r.Enabled).Select(Function(r) r.Key).SequenceEqual({"1", "E"}) AndAlso
+                      KeyPresserSettings.Load(otherPath).Rules.Where(Function(r) r.Enabled).Single().Key = "2",
+                      "Matching one key updates a running game and saves only the selected tab and key")
+                match.Invoke(root, New Object() {Nothing, New SimpleKeyPresserForm() {game1, reopened}})
+                Dim copied = KeyPresserSettings.Load(otherPath)
+                check(copied.Nickname = "Mage" AndAlso copied.Rules.Where(Function(r) r.Enabled).Single().Key = "E" AndAlso
+                      copied.Rules.Single(Function(r) r.Key = "E").IntervalSeconds = 0.1D AndAlso
+                      KeyPresserSettings.Load(gamePath).Rules.Where(Function(r) r.Enabled).Single().Key = "E",
+                      "Matching all keys copies enabled and disabled rules to each selected tab and preserves its profile")
+                Configure(root, "F")
+                check(Not copied.Rules.Single(Function(r) r.Key = "F").Enabled AndAlso
+                      Not DirectCast(formType.GetField("_settings", Members).GetValue(game1), KeyPresserSettings).Rules.Single(Function(r) r.Key = "F").Enabled,
+                      "Later General edits do not propagate to matched tabs")
+                CheckRecoveryMatch(root, game1, reopened, check)
+                Using third As New Receiver
+                    Sync(root, first, Launcher(2, replacement.Handle), Launcher(3, third.Handle))
+                    Configure(reopened, "7")
+                    Dim editors = DirectCast(formType.GetField("_keyTable", Members).GetValue(reopened), TableLayoutPanel)
+                    Dim idleInterval = editors.Controls.OfType(Of NumericUpDown)().Single(Function(c) c.AccessibleName = "Interval for 5 in seconds")
+                    idleInterval.Value = 71.5D
+                    Dim alert = DirectCast(formType.GetField("_disconnectWatch", Members).GetValue(reopened), PixelWatchControl)
+                    alert.LoadRule(New PixelTriggerRule With {.Enabled = True, .HasPoint = True, .UsePixelCoordinates = True,
+                        .PixelX = 51, .PixelY = 19, .Red = 198, .Green = 37, .Blue = 165, .Tolerance = 11})
+                    Dim buttons = ModernUiChecks.Descendants(reopened).OfType(Of Button)().Where(Function(b) b.Text = "Match to tabs…").ToArray()
+                    For pass = 0 To buttons.Length
+                        Dim combined = pass = buttons.Length
+                        Dim button = buttons(Math.Min(pass, buttons.Length - 1))
+                        If combined Then
+                            Dim sectionCopy = KeyPresserSettings.Load(gamePath)
+                            check(sectionCopy.DisconnectPixel.Enabled AndAlso sectionCopy.DisconnectPixel.PixelX = 51 AndAlso
+                                  sectionCopy.Rules.Single(Function(r) r.Key = "5").IntervalSeconds = 71.5D,
+                                  "Section defaults include the reconnect sample and the interval of an unchecked repeat key")
+                            alert.SetSampledPixel(New Drawing.Point(53, 20), Drawing.Color.FromArgb(205, 35, 163))
+                            idleInterval.Value = 72.5D
+                        End If
+                        Dim isRepeat = button.AccessibleName = "Match repeat keys to tabs"
+                        reopened.BeginInvoke(New Action(Sub()
+                            Dim dialog = Application.OpenForms.Cast(Of Form)().Single(Function(f) f.Modal)
+                            Try
+                                Dim controls = ModernUiChecks.Descendants(dialog)
+                                Dim targets = controls.OfType(Of CheckedListBox)().Single()
+                                check(dialog.Text.EndsWith("2 · Mage") AndAlso targets.Items.Cast(Of String)().SequenceEqual({"1", "3"}),
+                                      "Numbered match dialog names its source and lists the other two games")
+                                targets.SetItemChecked(1, False)
+                                Dim choices = controls.OfType(Of ComboBox)().Single()
+                                check(CStr(choices.SelectedItem) = If(isRepeat, "All 13 keys", "All recovery and alert settings"),
+                                      "Match defaults to every setting in the source section")
+                                If combined Then choices.SelectedItem = "All repeat keys, recovery and alerts"
+                                controls.OfType(Of Button)().Single(Function(b) b.Text = "Match now").PerformClick()
+                            Finally
+                                If dialog.DialogResult = DialogResult.None Then dialog.DialogResult = DialogResult.Cancel
+                            End Try
+                        End Sub))
+                        GetType(Button).GetMethod("OnClick", Members).Invoke(button, {EventArgs.Empty})
+                    Next
+                    Dim peer = KeyPresserSettings.Load(gamePath)
+                    Dim other = KeyPresserSettings.Load(Path.Combine(directory.FullName, "games", "3.json"))
+                    check(peer.Rules.Single(Function(r) r.Key = "7").Enabled AndAlso peer.ManaPixel.Bar IsNot Nothing AndAlso
+                          peer.ManaPixel.Bar.ReserveBelow = 30 AndAlso
+                          Not other.Rules.Single(Function(r) r.Key = "7").Enabled AndAlso other.ManaPixel.Bar Is Nothing,
+                          "Both match buttons copy from tab 2 to selected tab 1 and leave unchecked tab 3 alone")
+                    check(peer.DisconnectPixel.Enabled AndAlso peer.DisconnectPixel.UsePixelCoordinates AndAlso
+                          peer.DisconnectPixel.PixelX = 53 AndAlso peer.DisconnectPixel.PixelY = 20 AndAlso
+                          peer.DisconnectPixel.ReferenceColor() = Drawing.Color.FromArgb(205, 35, 163) AndAlso peer.DisconnectPixel.Tolerance = 11 AndAlso
+                          peer.HealthPixel.Key = "R" AndAlso peer.HealthPixel.CooldownSeconds = 6.5D AndAlso peer.CriticalPixel.Key = "8" AndAlso
+                          peer.ExpPixel.Bar.FillArgb = Drawing.Color.Gold.ToArgb() AndAlso Not peer.Rules.Single(Function(r) r.Key = "5").Enabled AndAlso
+                          peer.Rules.Single(Function(r) r.Key = "5").IntervalSeconds = 72.5D AndAlso Not other.DisconnectPixel.Enabled,
+                          "One combined match copies updated reconnect settings, all bar rules and disabled repeat intervals")
+                    Dim previousProfile = File.ReadAllText(gamePath)
+                    idleInterval.Value = 99D
+                    alert.SetSampledPixel(New Drawing.Point(8191, 20), Drawing.Color.Magenta)
+                    formType.GetMethod("MatchAllSettings", Members).Invoke(reopened, New Object() {New SimpleKeyPresserForm() {game1}})
+                    check(File.ReadAllText(gamePath) = previousProfile,
+                          "An invalid reconnect point skips the entire combined match, including changed repeat timers")
+                End Using
                 Sync(root, first)
                 check(tabs.TabCount = 2 AndAlso tabs.TabPages(1).Tag Is game1 AndAlso reopened.IsDisposed, "Closing one game removes only its tab")
                 Sync(root)
             End Using
         Finally
             directory.Delete(recursive:=True)
+        End Try
+    End Sub
+
+    Private Sub CheckRecoveryMatch(root As SimpleKeyPresserForm, running As SimpleKeyPresserForm,
+                                   stopped As SimpleKeyPresserForm, check As Action(Of Boolean, String))
+        Dim t = root.GetType()
+        Dim flags = t.GetNestedType("RecoveryRules", BindingFlags.NonPublic)
+        Dim match = t.GetMethod("MatchRecoveryRules", Members)
+        Dim health = DirectCast(t.GetField("_healthWatch", Members).GetValue(root), PixelWatchControl)
+        Dim mana = DirectCast(t.GetField("_manaWatch", Members).GetValue(root), PixelWatchControl)
+        Dim critical = DirectCast(t.GetField("_criticalWatch", Members).GetValue(root), PixelWatchControl)
+        Dim hp As New PixelTriggerRule With {.Enabled = True, .HasPoint = True, .UsePixelCoordinates = True,
+            .PixelX = 12, .PixelY = 18, .Red = 213, .Green = 34, .Blue = 45, .Tolerance = 8, .CooldownSeconds = 6.5D, .Key = "R"}
+        health.LoadRule(hp)
+        Dim mp As New PixelTriggerRule With {.Enabled = True, .HasPoint = True, .RelativeX = 0.25, .RelativeY = 0.5,
+            .Blue = 207, .Tolerance = 14, .CooldownSeconds = 4D, .Key = "E"}
+        mana.LoadRule(mp)
+        Dim runningPath = CStr(t.GetField("_settingsPath", Members).GetValue(running))
+        Dim stoppedPath = CStr(t.GetField("_settingsPath", Members).GetValue(stopped))
+        match.Invoke(root, New Object() {[Enum].Parse(flags, "Mana"), "Mana", New SimpleKeyPresserForm() {running}})
+        Dim saved = KeyPresserSettings.Load(runningPath)
+        check(saved.ManaPixel.Enabled AndAlso saved.ManaPixel.HasPoint AndAlso Not saved.ManaPixel.UsePixelCoordinates AndAlso
+              saved.ManaPixel.RelativeX = 0.25 AndAlso saved.ManaPixel.RelativeY = 0.5 AndAlso saved.ManaPixel.Blue = 207 AndAlso
+              saved.ManaPixel.Key = "E" AndAlso saved.ManaPixel.CooldownSeconds = 4D AndAlso saved.ManaPixel.Tolerance = 14 AndAlso
+              Not saved.HealthPixel.Enabled AndAlso Not KeyPresserSettings.Load(stoppedPath).ManaPixel.Enabled,
+              "Matching only mana copies its full relative calibration to only the selected game")
+        Dim schedule = DirectCast(t.GetField("_schedule", Members).GetValue(running), KeyPressSchedule)
+        check(schedule.NextDueKey(Long.MaxValue) Is Nothing AndAlso CBool(t.GetField("_running", Members).GetValue(running)) AndAlso
+              t.GetField("_backgroundCapture", Members).GetValue(running) IsNot Nothing,
+              "Live match starts pixel capture and reserves the mana key from the repeat schedule")
+        hp.PixelX = 8191
+        health.LoadRule(hp)
+        match.Invoke(root, New Object() {[Enum].Parse(flags, "Health, Mana"), "Health and mana", New SimpleKeyPresserForm() {stopped}})
+        check(Not KeyPresserSettings.Load(stoppedPath).ManaPixel.Enabled, "An out-of-bounds health match skips the entire destination update")
+        hp.PixelX = 12
+        health.LoadRule(hp)
+        critical.LoadRule(New PixelTriggerRule With {.Enabled = True, .HasPoint = True, .Red = 198, .Key = "8", .CooldownSeconds = 7D})
+        match.Invoke(root, New Object() {[Enum].Parse(flags, "Health, Mana, Critical"), "All recovery rules", New SimpleKeyPresserForm() {running, stopped}})
+        For Each path In {runningPath, stoppedPath}
+            saved = KeyPresserSettings.Load(path)
+            check(saved.HealthPixel.Enabled AndAlso saved.HealthPixel.UsePixelCoordinates AndAlso saved.HealthPixel.PixelX = 12 AndAlso
+                  saved.HealthPixel.PixelY = 18 AndAlso saved.HealthPixel.ReferenceColor() = hp.ReferenceColor() AndAlso
+                  saved.HealthPixel.Key = "R" AndAlso saved.HealthPixel.CooldownSeconds = 6.5D AndAlso saved.HealthPixel.Tolerance = 8 AndAlso
+                  saved.CriticalPixel.Red = 198 AndAlso saved.CriticalPixel.CooldownSeconds = 7D AndAlso
+                  saved.ManaPixel.Enabled AndAlso Not saved.DisconnectPixel.Enabled AndAlso saved.Rules.Single(Function(r) r.Key = "E").Enabled,
+                  "Matching all recovery rules persists the absolute sample and preserves unrelated rules")
+        Next
+        hp.Key = "1"
+        health.LoadRule(hp)
+        Dim targetWatch = DirectCast(t.GetField("_healthWatch", Members).GetValue(running), PixelWatchControl)
+        check(targetWatch.ReadRule().Key = "R", "Later edits in General do not propagate to a matched recovery rule")
+        mp.Bar = New BarCalibration With {.StartX = 4, .StartY = 7, .EndX = 35, .EndY = 7,
+            .FullColors = Enumerable.Repeat(Drawing.Color.Blue.ToArgb(), 100).ToArray(), .StartBelow = 20, .RecoverTo = 45,
+            .ReserveBelow = 30, .OffensiveKeys = {"F"}}
+        mana.LoadRule(mp)
+        Dim experience = DirectCast(t.GetField("_expWatch", Members).GetValue(root), PixelWatchControl)
+        Using picture As New Drawing.Bitmap(128, 64)
+            picture.SetPixel(6, 12, Drawing.Color.Gold)
+            experience.SetBar(New Drawing.Rectangle(3, 10, 100, 5), New Drawing.Point(6, 12), picture)
+        End Using
+        match.Invoke(root, New Object() {[Enum].Parse(flags, "Mana, Experience"), "Mana and EXP", New SimpleKeyPresserForm() {stopped}})
+        Dim matched = KeyPresserSettings.Load(stoppedPath)
+        Dim backupPath = IO.Path.Combine(IO.Path.GetDirectoryName(stoppedPath), "bar-backup.json")
+        ProfileBackup.Export(backupPath, matched)
+        Dim restored As New KeyPresserSettings
+        ProfileBackup.Restore(backupPath, restored)
+        Dim bar = restored.ManaPixel.Bar
+        check(Not restored.ExpPixel.Enabled AndAlso restored.ExpPixel.Bar IsNot Nothing AndAlso
+              restored.ExpPixel.Bar.SampleY.GetValueOrDefault() = 12 AndAlso restored.ExpPixel.Bar.FillArgb = Drawing.Color.Gold.ToArgb() AndAlso
+              restored.ExpPixel.Bar.StartX = 3 AndAlso restored.ExpPixel.Bar.EndX = 102,
+              "EXP area, row and sampled color transfer between tabs and survive backup and restore")
+        check(bar IsNot Nothing AndAlso bar.StartBelow = 20 AndAlso bar.RecoverTo = 45 AndAlso bar.ReserveBelow = 30 AndAlso
+              bar.EndX = 35 AndAlso bar.FullColors.SequenceEqual(mp.Bar.FullColors) AndAlso bar.OffensiveKeys.SequenceEqual({"F"}),
+              "Match, export and restore preserve percentage calibration, recovery thresholds and reserve selections")
+    End Sub
+
+    Private Sub CheckBackup(directory As String, check As Action(Of Boolean, String))
+        Dim path = IO.Path.Combine(directory, "profile.json")
+        Dim source As New KeyPresserSettings With {.Nickname = "Healer", .LoginLauncherPath = "local-path"}
+        source.LauncherAccounts(1) = "fake-account-data"
+        source.CriticalPixel.Enabled = True
+        source.CriticalPixel.HasPoint = True
+        source.CriticalPixel.UsePixelCoordinates = True
+        source.CriticalPixel.PixelX = 52
+        source.Rules(0).IntervalSeconds = 3.5D
+        ProfileBackup.Export(path, source)
+        Dim json = File.ReadAllText(path)
+        check(Not json.Contains("LauncherAccounts") AndAlso Not json.Contains("local-path") AndAlso Not json.Contains("fake-account-data"),
+            "Portable profiles exclude credential storage and machine-specific launcher paths")
+        Dim target As New KeyPresserSettings With {.LoginLauncherPath = "destination-path"}
+        target.LauncherAccounts(8) = "keep"
+        ProfileBackup.Restore(path, target)
+        check(target.Nickname = "Healer" AndAlso target.CriticalPixel.PixelX = 52 AndAlso target.CriticalPixel.Enabled AndAlso
+            target.Rules(0).IntervalSeconds = 3.5D AndAlso target.LauncherAccounts(8) = "keep" AndAlso target.LoginLauncherPath = "destination-path",
+            "Profile restore transfers pixel and key settings and preserves destination login data")
+        File.WriteAllText(path, "{}")
+        Try
+            ProfileBackup.Restore(path, target)
+            check(False, "Incomplete backup is rejected")
+        Catch ex As System.Text.Json.JsonException
+            check(target.Nickname = "Healer", "Incomplete backup is rejected before changing profile settings")
         End Try
     End Sub
 

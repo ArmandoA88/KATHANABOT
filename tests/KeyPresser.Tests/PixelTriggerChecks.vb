@@ -1,5 +1,7 @@
 Imports System.Drawing
 Imports System.IO
+Imports System.Reflection
+Imports System.Windows.Forms
 Imports TantraBot
 
 Friend Module PixelTriggerChecks
@@ -115,6 +117,26 @@ Friend Module PixelTriggerChecks
         check(Not PixelPickerForm.TryMapImagePoint(New Size(10, 10), New Size(10, 10), New Point(-1, 0), pixel) AndAlso
               Not PixelPickerForm.TryMapImagePoint(New Size(10, 10), New Size(10, 10), New Point(10, 0), pixel),
               "Picker rejects clicks outside viewport boundaries")
+        Using source As New Bitmap(100, 50), picker As New PixelPickerForm(source, "EXP area", markBar:=True),
+              host As New UserControl With {.Size = New Size(200, 200)}
+            Dim preview = ModernUiChecks.Descendants(picker).OfType(Of PictureBox)().Single()
+            host.Controls.Add(preview)
+            host.CreateControl()
+            Const flags As BindingFlags = BindingFlags.Instance Or BindingFlags.NonPublic
+            Dim mouse As Action(Of String, Integer, Integer) = Sub(eventName, x, y)
+                GetType(Control).GetMethod(eventName, flags).Invoke(preview, {New MouseEventArgs(MouseButtons.Left, 1, x, y, 0)})
+            End Sub
+            mouse("OnMouseDown", 179, 101)
+            mouse("OnMouseMove", 20, 90)
+            mouse("OnMouseUp", 20, 90)
+            Dim area = DirectCast(GetType(PixelPickerForm).GetField("BarArea", flags).GetValue(picker), Rectangle)
+            check(area = New Rectangle(10, 20, 80, 6) AndAlso picker.DialogResult = DialogResult.None,
+                  $"A reverse drag captures the inclusive bar area and waits for a fill sample ({area}, preview {preview.ClientSize})")
+            mouse("OnMouseDown", 25, 94)
+            check(picker.DialogResult = DialogResult.OK AndAlso
+                  DirectCast(GetType(PixelPickerForm).GetField("FillPoint", flags).GetValue(picker), Point) = New Point(12, 22),
+                  "Clicking a filled pixel inside the selected area chooses its source row and color")
+        End Using
     End Sub
 
     Private Function ConfiguredRule(reference As Color) As PixelTriggerRule

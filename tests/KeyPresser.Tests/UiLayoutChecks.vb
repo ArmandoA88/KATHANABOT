@@ -6,7 +6,6 @@ Imports TantraBot
 
 Friend Module UiLayoutChecks
     Public Sub Run(check As Action(Of Boolean, String))
-        ProcessRenameChecks.Render(check)
         Dim originalForeground = NativeMethods.GetForegroundWindow()
         Dim outputDirectory = Path.Combine(AppContext.BaseDirectory, "layout")
         Directory.CreateDirectory(outputDirectory)

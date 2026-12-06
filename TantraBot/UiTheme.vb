@@ -154,8 +154,8 @@ Public Class ModernTabControl
         DrawMode = TabDrawMode.OwnerDrawFixed
         Appearance = TabAppearance.FlatButtons
         SizeMode = TabSizeMode.Normal
-        ItemSize = New Size(130, 38)
-        Padding = New System.Drawing.Point(14, 8)
+        ItemSize = New Size(130, 30)
+        Padding = New System.Drawing.Point(10, 4)
         SetStyle(ControlStyles.UserPaint Or ControlStyles.AllPaintingInWmPaint Or ControlStyles.OptimizedDoubleBuffer, True)
     End Sub
 

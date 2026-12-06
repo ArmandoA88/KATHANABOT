@@ -20,6 +20,10 @@ Friend Module Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware)
         Application.EnableVisualStyles()
         Application.SetCompatibleTextRenderingDefault(False)
+        If args.Contains("--named-game-probe") Then
+            LauncherNumberChecks.RunNamedProbe()
+            Return
+        End If
         If args.Contains("--launcher-window-probe") Then
             If args.Contains("--defer-window") Then
                 Console.WriteLine("waiting")

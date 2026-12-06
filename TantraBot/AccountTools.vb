@@ -1,0 +1,357 @@
+Imports System.IO
+Imports System.Runtime.InteropServices
+Imports System.Text.Json
+
+Partial Public Class SimpleKeyPresserForm
+    Private ReadOnly _nickname As New TextBox With {.Width = 225, .MaxLength = 32, .AccessibleName = "Profile nickname"}
+    Private ReadOnly _restoreProfile As New ModernButton With {.AutoSize = True, .Text = "Restore profile…"}
+    Private _accountList As ListView
+    Private _accountSummary As Label
+    Private ReadOnly _knownNicknames As New Dictionary(Of Long, String)
+
+    Private Function PixelRules() As PixelTriggerRule()
+        Return {_settings.CriticalPixel, _settings.HealthPixel, _settings.ManaPixel, _settings.DisconnectPixel, _settings.ExpPixel}
+    End Function
+
+    Private Function RequiresWindowCapture() As Boolean
+        Return PixelRules().Any(Function(rule) rule.NeedsSample() AndAlso (_settings.BackgroundMode OrElse rule.Bar IsNot Nothing))
+    End Function
+
+    Private Function ReservedKeys(now As Long) As String()
+        Dim bar = _settings.ManaPixel.Bar
+        If bar Is Nothing OrElse bar.ReserveBelow = 0 Then Return Nothing
+        If Not _manaPercent.HasValue OrElse now - _barsReadAt > BarReadingLifetimeMs OrElse _manaPercent.Value < bar.ReserveBelow Then Return bar.OffensiveKeys
+        Return Nothing
+    End Function
+
+    Private Sub ProcessCapturedFrame(result As PixelCaptureResult, now As Long)
+        For Each watch In {_criticalWatch, _healthWatch, _manaWatch, _disconnectWatch, _expWatch}
+            watch.SetTargetSize(result.ClientSize)
+        Next
+        UpdateDisconnect(result.Samples(3), result.Errors(3))
+        _healthPercent = result.Percentages(1)
+        _manaPercent = result.Percentages(2)
+        _expPercent = result.Percentages(4)
+        If _settings.ExpPixel.Bar IsNot Nothing Then _expWatch.SetRuntimeStatus(If(_expPercent.HasValue, $"{_expPercent}%", If(result.Errors(4), "Waiting for EXP bar.")))
+        _barsReadAt = now
+        Dim critical = RecoveryDue(_settings.CriticalPixel, _criticalState, _criticalWatch, result.Samples(0), now, result.Errors(0), result.Percentages(0))
+        Dim low = RecoveryDue(_settings.HealthPixel, _healthState, _healthWatch, result.Samples(1), now, result.Errors(1), _healthPercent)
+        _manaPending = RecoveryDue(_settings.ManaPixel, _manaState, _manaWatch, result.Samples(2), now, result.Errors(2), _manaPercent)
+        Dim heal As PixelTriggerRule = Nothing
+        If critical Then
+            heal = _settings.CriticalPixel
+        ElseIf low AndAlso (_criticalState.ChangedSamples < 3 OrElse _settings.HealthPixel.Key <> _settings.CriticalPixel.Key) Then
+            ' A different normal heal can run during the emergency key's cooldown.
+            ' If both rules use one key, keep the critical cooldown while critical.
+            heal = _settings.HealthPixel
+        End If
+        If heal IsNot Nothing Then
+            If Not SendRecovery(heal, True) Then Return
+            If heal.Key = _settings.ManaPixel.Key Then _manaPending = False
+        End If
+    End Sub
+
+    Private Sub UpdateDisconnect(sample As Color?, reason As String)
+        Dim rule = _settings.DisconnectPixel
+        If Not rule.Enabled Then Return
+        If Not sample.HasValue Then
+            _disconnectMatches = 0
+            _disconnectMisses = 0
+            _disconnectWatch.SetRuntimeStatus(If(reason, "Waiting for a readable frame."))
+            Return
+        End If
+        If PixelTriggerState.ColorsMatch(sample.Value, rule.ReferenceColor(), rule.Tolerance) Then
+            _disconnectMatches = Math.Min(3, _disconnectMatches + 1)
+            _disconnectMisses = 0
+            If _disconnectMatches = 3 Then SetDisconnectAlert(True)
+        Else
+            _disconnectMatches = 0
+            _disconnectMisses = Math.Min(3, _disconnectMisses + 1)
+            If _disconnectMisses = 3 Then SetDisconnectAlert(False)
+        End If
+        _disconnectWatch.SetRuntimeStatus(If(_disconnectActive, "Disconnect screen detected", "Watching for disconnect cue"))
+    End Sub
+
+    Private Sub SetDisconnectAlert(active As Boolean)
+        If _disconnectActive = active Then Return
+        _disconnectActive = active
+        UpdateProfileCaption()
+        Dim owner = If(_workspace, Me)
+        owner.UpdateReconnectTitle()
+        If active Then System.Media.SystemSounds.Exclamation.Play()
+        UpdateDashboard()
+    End Sub
+
+    Private Sub UpdateReconnectTitle()
+        Dim names = _sessions.Values.Where(Function(game) game._disconnectActive).Select(Function(game) game.AccountLabel()).ToList()
+        If _disconnectActive Then names.Insert(0, AccountLabel())
+        Text = If(names.Count = 0, "NeoBot - Keys, Health and Mana", "Reconnect · " & String.Join(", ", names) & " | NeoBot")
+    End Sub
+
+    Private Function AccountLabel() As String
+        Dim number = If(_boundLauncher Is Nothing, "General", _boundLauncher?.Number.ToString())
+        Return If(_nickname.Text.Trim().Length = 0, number, number & " · " & _nickname.Text.Trim())
+    End Function
+
+    Private Sub UpdateProfileCaption()
+        Dim page = TryCast(Parent, TabPage)
+        If _boundLauncher Is Nothing Then page = _gameTabs?.TabPages(0)
+        If page IsNot Nothing Then page.Text = AccountLabel() & If(_disconnectActive, " · Reconnect", "")
+        If _workspace IsNot Nothing Then _workspace._knownNicknames(_boundLauncher.Number) = _nickname.Text.Trim()
+    End Sub
+
+    Private Sub LoadProfileControls()
+        Dim loading = _loadingUi
+        _loadingUi = True
+        Try
+            _nickname.Text = _settings.Nickname
+            _criticalWatch.LoadRule(_settings.CriticalPixel)
+            _healthWatch.LoadRule(_settings.HealthPixel)
+            _manaWatch.LoadRule(_settings.ManaPixel)
+            _expWatch.LoadRule(_settings.ExpPixel)
+            _disconnectWatch.LoadRule(_settings.DisconnectPixel)
+            For Each rule In _settings.Rules
+                _rows(rule.Key).Interval.Value = rule.IntervalSeconds
+                _rows(rule.Key).EnabledBox.Checked = rule.Enabled
+            Next
+            UpdateProfileCaption()
+        Finally
+            _loadingUi = loading
+        End Try
+    End Sub
+
+    Private Function BuildProfileTab() As TabPage
+        Dim page As New TabPage("Profile")
+        Dim layout As New FlowLayoutPanel With {.Dock = DockStyle.Fill, .FlowDirection = FlowDirection.TopDown,
+            .AutoScroll = True, .WrapContents = False, .Padding = New Padding(12)}
+        Dim save As New ModernButton With {.Text = "Save profile", .AutoSize = True}
+        Dim export As New ModernButton With {.Text = "Export profile…", .AutoSize = True}
+        Dim actions As New FlowLayoutPanel With {.AutoSize = True}
+        actions.Controls.AddRange({save, export, _restoreProfile})
+        layout.Controls.Add(New Label With {.Text = If(_boundLauncher Is Nothing, "General profile nickname",
+            $"Nickname for account {_boundLauncher?.Number}"), .AutoSize = True})
+        layout.Controls.Add(_nickname)
+        layout.Controls.Add(actions)
+        layout.Controls.Add(New Label With {.Text = "Backups include this profile’s nickname, keys, timers and pixel rules. Login details stay on this PC.",
+            .MaximumSize = New Size(490, 0), .AutoSize = True})
+        Dim labels As New TableLayoutPanel With {.ColumnCount = 2, .AutoSize = True, .Margin = New Padding(0, 10, 0, 0)}
+        labels.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+        labels.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 225))
+        labels.Controls.Add(New Label With {.Text = "Widget label when stopped", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 0)
+        labels.Controls.Add(_offText, 1, 0)
+        labels.Controls.Add(New Label With {.Text = "Widget label when running", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 1)
+        labels.Controls.Add(_onText, 1, 1)
+        layout.Controls.Add(labels)
+        AddHandler _nickname.TextChanged, Sub()
+                                              If _loadingUi Then Return
+                                              UpdateProfileCaption()
+                                              QueueSettingsSave()
+                                          End Sub
+        AddHandler save.Click, Sub()
+                                   If SaveSettings() Then _status.Text = AccountLabel() & " profile saved."
+                               End Sub
+        AddHandler export.Click, Sub() TransferProfile(False)
+        AddHandler _restoreProfile.Click, Sub() TransferProfile(True)
+        page.Controls.Add(layout)
+        Return page
+    End Function
+
+    Private Sub TransferProfile(restore As Boolean)
+        If restore AndAlso (_running OrElse _pickingPixel) Then Return
+        Dim picker As FileDialog
+        If restore Then
+            picker = New OpenFileDialog With {.Title = "Restore settings into " & AccountLabel()}
+        Else
+            picker = New SaveFileDialog With {.FileName = "NeoBot-profile-" & If(_boundLauncher?.Number.ToString(), "general") & ".json"}
+        End If
+        Using picker
+            picker.Filter = "NeoBot profile (*.json)|*.json"
+            If picker.ShowDialog(If(_workspace, Me)) <> DialogResult.OK OrElse IsDisposed Then Return
+            Try
+                If restore Then
+                    If _running OrElse _pickingPixel Then Return
+                    ProfileBackup.Restore(picker.FileName, _settings)
+                    LoadProfileControls()
+                    If SaveSettings() Then _status.Text = AccountLabel() & " profile restored."
+                Else
+                    CaptureSettings()
+                    ProfileBackup.Export(picker.FileName, _settings)
+                    _status.Text = AccountLabel() & " profile exported."
+                End If
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is InvalidDataException OrElse
+                TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is JsonException
+                _status.Text = "Profile transfer failed. " & ex.Message
+            End Try
+        End Using
+    End Sub
+
+    Private Function BuildDashboardTab() As TabPage
+        Dim page As New TabPage("Dashboard")
+        _accountList = New ListView With {.Dock = DockStyle.Fill, .View = View.Details, .FullRowSelect = True, .ShowItemToolTips = True,
+            .MultiSelect = False, .AccessibleName = "Account dashboard", .BackColor = UiTheme.Canvas, .ForeColor = UiTheme.Text}
+        Dim columns As (Title As String, Width As Integer)() = {
+            ("Account", 128), ("Status", 79), ("Health", 69), ("Mana", 69), ("EXP", 53),
+            ("Sent", 59), ("Runtime", 69), ("Last heal", 89), ("Last mana", 89)}
+        For Each column In columns
+            _accountList.Columns.Add(column.Title, column.Width)
+        Next
+        _accountSummary = New Label With {.Text = "No game windows open", .AutoSize = True, .Dock = DockStyle.Top,
+            .AccessibleName = "Bot totals", .Padding = New Padding(8, 5, 0, 4), .Tag = "accent"}
+        Dim actions As New FlowLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True}
+        Dim grid As New ModernButton With {.Text = "Tile on this monitor", .AutoSize = True}
+        Dim split As New ModernButton With {.Text = "Tile across monitors", .AutoSize = True}
+        actions.Controls.AddRange({grid, split})
+        AddHandler grid.Click, Sub() TileGames(False)
+        AddHandler split.Click, Sub() TileGames(True)
+        AddHandler page.VisibleChanged, Sub()
+                                            If page.Visible Then RefreshAccountDashboard()
+                                        End Sub
+        AddHandler _accountList.ItemActivate, Sub()
+                                                  If _accountList.SelectedItems.Count = 0 Then Return
+                                                  Dim slot = CLng(_accountList.SelectedItems(0).Tag)
+                                                  If _sessions.ContainsKey(slot) Then _gameTabs.SelectedTab = DirectCast(_sessions(slot).Parent, TabPage)
+                                              End Sub
+        page.Controls.Add(_accountList)
+        page.Controls.Add(actions)
+        page.Controls.Add(_accountSummary)
+        Return page
+    End Function
+
+    Private Shared Sub SetDashboardBar(cell As ListViewItem.ListViewSubItem, rule As PixelTriggerRule, percent As Integer?)
+        Dim label = "—"
+        Dim ink = UiTheme.Muted
+        If rule IsNot Nothing Then
+            If rule.Bar Is Nothing Then
+                label = If(rule.Enabled, "Mark bar", "OFF")
+            ElseIf percent.HasValue Then
+                Dim level = percent.Value
+                label = $"{level}%"
+                ink = If(level > 50, Color.FromArgb(74, 222, 128),
+                         If(level >= 10, Color.FromArgb(250, 204, 21), Color.FromArgb(255, 102, 102)))
+            End If
+        End If
+        If cell.Text <> label Then cell.Text = label
+        If cell.ForeColor <> ink Then cell.ForeColor = ink
+    End Sub
+
+    Private Sub RefreshAccountDashboard()
+        If _accountList Is Nothing OrElse Not _accountList.Visible Then Return
+        Dim slots As New SortedSet(Of Long)(_sessions.Keys)
+        slots.UnionWith(_settings.LauncherAccounts.Keys)
+        slots.UnionWith(_knownNicknames.Keys)
+        ' Launcher slots start at one. Include General when it controls a manual target.
+        Dim manual = _running OrElse TypeOf _targets.SelectedItem Is WindowChoice
+        If manual Then slots.Add(0)
+        For Each row In _accountList.Items.Cast(Of ListViewItem)().ToArray()
+            If Not slots.Contains(CLng(row.Tag)) Then _accountList.Items.Remove(row)
+        Next
+        Dim runningCount = 0, reconnectCount = 0
+        For Each slot In slots
+            Dim id = slot.ToString()
+            Dim game As SimpleKeyPresserForm = Nothing
+            Dim caption = id
+            Dim status = "Closed"
+            Dim heal = "—", mana = "—", sent = "—", elapsed = "—"
+            If slot = 0 Then
+                game = Me
+            Else
+                _sessions.TryGetValue(slot, game)
+            End If
+            If game IsNot Nothing Then
+                Dim info = game.BuildWidgetInfo()
+                caption = game.AccountLabel()
+                status = If(game._disconnectActive, "Reconnect", If(_loginWindows.ContainsKey(slot), "Logging in",
+                    If(game._running, If(game._wasReady, "Running", "Waiting"), If(info.Activity = "ERROR", "Error", "Stopped"))))
+                If status = "Running" Then runningCount += 1
+                If game._disconnectActive Then reconnectCount += 1
+                sent = info.SentCount.ToString("N0")
+                elapsed = FloatingToggleForm.FormatElapsed(info.Elapsed)
+                If game._lastHeal.HasValue Then heal = game._lastHeal.Value.ToString("T")
+                If game._lastMana.HasValue Then mana = game._lastMana.Value.ToString("T")
+            Else
+                If Not _knownNicknames.ContainsKey(slot) OrElse _knownNicknames(slot) Is Nothing Then
+                    Dim path = IO.Path.Combine(IO.Path.GetDirectoryName(_settingsPath), "games", id & ".json")
+                    Try
+                        _knownNicknames(slot) = KeyPresserSettings.Load(path).Nickname
+                    Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is JsonException
+                        _knownNicknames(slot) = ""
+                    End Try
+                End If
+                If _knownNicknames(slot) <> "" Then caption &= " · " & _knownNicknames(slot)
+            End If
+            Dim row = _accountList.Items(id)
+            Dim values = {caption, status, "", "", "", sent, elapsed, heal, mana}
+            If row Is Nothing Then
+                row = New ListViewItem(values) With {.Name = id, .Tag = slot, .UseItemStyleForSubItems = False}
+                _accountList.Items.Insert(slots.TakeWhile(Function(n) n < slot).Count(), row)
+            Else
+                For i = 0 To values.Length - 1
+                    If i >= 2 AndAlso i <= 4 Then Continue For
+                    If row.SubItems(i).Text <> values(i) Then row.SubItems(i).Text = values(i)
+                Next
+            End If
+            row.ForeColor = UiTheme.Text
+            row.SubItems(1).ForeColor = If(status = "Reconnect" OrElse status = "Error", UiTheme.Warning, UiTheme.Text)
+            Dim fresh = game IsNot Nothing AndAlso game._running AndAlso game._clock.ElapsedMilliseconds - game._barsReadAt <= BarReadingLifetimeMs
+            SetDashboardBar(row.SubItems(2), game?._settings.HealthPixel, If(fresh, game._healthPercent, CType(Nothing, Integer?)))
+            SetDashboardBar(row.SubItems(3), game?._settings.ManaPixel, If(fresh, game._manaPercent, CType(Nothing, Integer?)))
+            SetDashboardBar(row.SubItems(4), game?._settings.ExpPixel, If(fresh, game._expPercent, CType(Nothing, Integer?)))
+            row.ToolTipText = If(row.SubItems(2).Text = "Mark bar" OrElse row.SubItems(3).Text = "Mark bar",
+                "In Auto heal / mana, choose Mark bar area…, drag across the whole bar and click its filled color.", "")
+        Next
+        Dim openCount = _sessions.Count + If(manual, 1, 0)
+        _accountSummary.Text = If(openCount = 0, "No game windows open",
+            $"{openCount} open    ·    {runningCount} running    ·    {reconnectCount} reconnect alerts")
+    End Sub
+
+    Friend Shared Function GridBounds(area As Rectangle, count As Integer) As Rectangle()
+        If count <= 0 Then Return Array.Empty(Of Rectangle)()
+        Dim cols = CInt(Math.Ceiling(Math.Sqrt(count)))
+        Dim rows = CInt(Math.Ceiling(count / CDbl(cols)))
+        Dim cells(count - 1) As Rectangle
+        For index = 0 To count - 1
+            Dim col = index Mod cols, row = index \ cols
+            Dim x = area.Left + col * area.Width \ cols
+            Dim y = area.Top + row * area.Height \ rows
+            cells(index) = Rectangle.FromLTRB(x, y, area.Left + (col + 1) * area.Width \ cols, area.Top + (row + 1) * area.Height \ rows)
+        Next
+        Return cells
+    End Function
+
+    Private Sub TileGames(across As Boolean)
+        Const SWP_NOSIZE As UInteger = &H1UI
+        Const SWP_NOZORDER As UInteger = &H4UI
+        Const SWP_NOACTIVATE As UInteger = &H10UI
+        Const SWP_ASYNCWINDOWPOS As UInteger = &H4000UI
+        Dim monitors = If(across, Screen.AllScreens.OrderByDescending(Function(s) s.Primary).ThenBy(Function(s) s.Bounds.Left).ToArray(),
+                          {Screen.FromControl(Me)})
+        Dim games = _sessions.Values.Select(Function(g) g._boundLauncher).
+            Where(Function(g) KeyPresserInput.IsValidTarget(g.Handle, g.Pid) AndAlso
+                  Not NativeMethods.IsIconic(g.Handle) AndAlso Not IsZoomed(g.Handle)).ToArray()
+        Dim moved As Integer
+        For m = 0 To monitors.Length - 1
+            Dim monitorIndex = m
+            Dim group = games.Where(Function(g, i) i Mod monitors.Length = monitorIndex).ToArray()
+            Dim area = monitors(m).WorkingArea
+            Dim cells = GridBounds(area, group.Length)
+            For i = 0 To group.Length - 1
+                Dim game = group(i), cell = cells(i)
+                Dim bounds As NativeMethods.RECT
+                If Not NativeMethods.GetWindowRect(game.Handle, bounds) Then Continue For
+                Dim x = Math.Clamp(cell.Left, area.Left, Math.Max(area.Left, area.Right - (bounds.Right - bounds.Left)))
+                Dim y = Math.Clamp(cell.Top, area.Top, Math.Max(area.Top, area.Bottom - (bounds.Bottom - bounds.Top)))
+                If SetWindowPos(game.Handle, IntPtr.Zero, x, y, 0, 0,
+                                SWP_NOSIZE Or SWP_NOZORDER Or SWP_NOACTIVATE Or SWP_ASYNCWINDOWPOS) Then moved += 1
+            Next
+        Next
+        _status.Text = $"Arranged {moved} of {_sessions.Count} game windows at their current sizes."
+    End Sub
+
+    <DllImport("user32.dll")>
+    Private Shared Function IsZoomed(hwnd As IntPtr) As Boolean
+    End Function
+    <DllImport("user32.dll")>
+    Private Shared Function SetWindowPos(hwnd As IntPtr, after As IntPtr, x As Integer, y As Integer,
+                                         width As Integer, height As Integer, flags As UInteger) As Boolean
+    End Function
+End Class

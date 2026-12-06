@@ -1,6 +1,79 @@
 Imports System.Drawing
 Imports System.Linq
 
+Public Class BarCalibration
+    Public Const SampleCount As Integer = 100
+    Public Property StartX As Integer
+    Public Property StartY As Integer
+    Public Property EndX As Integer
+    Public Property EndY As Integer
+    Public Property FullColors As Integer()
+    ' Present on rectangular selections. Older profiles store a directed line and its full-color samples.
+    Public Property SampleY As Integer?
+    Public Property FillArgb As Integer
+    Public Property StartBelow As Integer = 40
+    Public Property RecoverTo As Integer = 65
+    Public Property ReserveBelow As Integer
+    Public Property OffensiveKeys As String() = Array.Empty(Of String)()
+
+    Public Function Copy() As BarCalibration
+        Dim result = DirectCast(MemberwiseClone(), BarCalibration)
+        result.FullColors = FullColors?.ToArray()
+        result.OffensiveKeys = If(OffensiveKeys, Array.Empty(Of String)()).ToArray()
+        Return result
+    End Function
+
+    Public Function Fits(size As Size) As Boolean
+        Dim bounds As New Rectangle(Drawing.Point.Empty, size)
+        If SampleY.HasValue Then
+            Return bounds.Contains(StartX, StartY) AndAlso bounds.Contains(EndX, EndY) AndAlso
+                EndX - CLng(StartX) >= 2 AndAlso SampleY.Value >= StartY AndAlso SampleY.Value <= EndY
+        End If
+        Return bounds.Contains(StartX, StartY) AndAlso bounds.Contains(EndX, EndY) AndAlso
+            Math.Max(Math.Abs(CLng(EndX) - StartX), Math.Abs(CLng(EndY) - StartY)) >= 2 AndAlso FullColors?.Length = SampleCount
+    End Function
+
+    Public Function PointAt(index As Integer) As Drawing.Point
+        If SampleY.HasValue Then
+            Return New Drawing.Point(StartX + CInt(Math.Floor((index + 0.5) * (EndX - StartX + 1) / SampleCount)), SampleY.Value)
+        End If
+        Dim fraction = (index + 0.5) / SampleCount
+        Return New Drawing.Point(CInt(Math.Round(StartX + (EndX - StartX) * fraction)),
+                                 CInt(Math.Round(StartY + (EndY - StartY) * fraction)))
+    End Function
+
+    Public Function Estimate(samples As Color?(), offset As Integer, tolerance As Integer) As Integer?
+        If SampleY.HasValue Then
+            Dim filled = Color.FromArgb(FillArgb)
+            Dim count As Integer
+            For i = offset To offset + SampleCount - 1
+                If Not samples(i).HasValue Then Return Nothing
+                If PixelTriggerState.ColorsMatch(samples(i).Value, filled, tolerance) Then count += 1
+            Next
+            Return count
+        End If
+        ' Fit one filled section followed by one empty section. Isolated text or
+        ' highlights should not move the estimated edge across the entire bar.
+        Dim matches(SampleCount - 1) As Boolean
+        Dim errors As Integer
+        For i = 0 To SampleCount - 1
+            If Not samples(offset + i).HasValue Then Return Nothing
+            matches(i) = PixelTriggerState.ColorsMatch(samples(offset + i).Value, Color.FromArgb(FullColors(i)), tolerance)
+            If matches(i) Then errors += 1
+        Next
+        Dim bestErrors = errors, percent = 0
+        For i = 0 To SampleCount - 1
+            errors += If(matches(i), -1, 1)
+            If errors < bestErrors Then
+                bestErrors = errors
+                percent = i + 1
+            End If
+        Next
+        If bestErrors > 15 Then Return Nothing
+        Return percent
+    End Function
+End Class
+
 Public Class PixelTriggerRule
     Public Property Enabled As Boolean
     Public Property HasPoint As Boolean
@@ -15,9 +88,18 @@ Public Class PixelTriggerRule
     Public Property Tolerance As Integer = 45
     Public Property Key As String = "9"
     Public Property CooldownSeconds As Decimal = 2D
+    Public Property Bar As BarCalibration
+
+    Public Function NeedsSample() As Boolean
+        Return Enabled OrElse Bar IsNot Nothing
+    End Function
 
     Public Shared Function HealthDefault() As PixelTriggerRule
         Return New PixelTriggerRule With {.Red = 255, .Key = "9"}
+    End Function
+
+    Public Shared Function CriticalDefault() As PixelTriggerRule
+        Return New PixelTriggerRule With {.Red = 255, .Key = "8"}
     End Function
 
     Public Shared Function ManaDefault() As PixelTriggerRule
@@ -25,6 +107,17 @@ Public Class PixelTriggerRule
     End Function
 
     Public Sub Normalize(defaultRule As PixelTriggerRule)
+        If Bar IsNot Nothing Then
+            Bar.StartBelow = Math.Clamp(Bar.StartBelow, 1, 100)
+            Bar.RecoverTo = Math.Clamp(Bar.RecoverTo, Bar.StartBelow, 100)
+            Bar.ReserveBelow = Math.Clamp(Bar.ReserveBelow, 0, 100)
+            Bar.OffensiveKeys = KeyPresserSettings.SupportedKeys.Intersect(If(Bar.OffensiveKeys, Array.Empty(Of String)())).ToArray()
+            If Not Bar.Fits(New Size(8192, 8192)) Then
+                Bar = Nothing
+                Enabled = False
+                HasPoint = False
+            End If
+        End If
         If PixelX < 0 OrElse PixelX > 8191 OrElse PixelY < 0 OrElse PixelY > 8191 Then
             If UsePixelCoordinates Then HasPoint = False
             PixelX = 0
@@ -56,6 +149,11 @@ Public Class PixelTriggerRule
 
     Public Function TryResolvePoint(clientSize As Size, ByRef point As System.Drawing.Point) As Boolean
         point = System.Drawing.Point.Empty
+        If Bar IsNot Nothing Then
+            If Not Bar.Fits(clientSize) Then Return False
+            point = Bar.PointAt(0)
+            Return True
+        End If
         If clientSize.Width <= 0 OrElse clientSize.Height <= 0 Then Return False
         If UsePixelCoordinates Then
             If PixelX < 0 OrElse PixelY < 0 OrElse PixelX > 8191 OrElse PixelY > 8191 OrElse
@@ -72,15 +170,22 @@ Public Class PixelTriggerRule
 End Class
 
 Public Class PixelTriggerState
-    Private ReadOnly _rule As PixelTriggerRule
+    Private _rule As PixelTriggerRule
     Private _changedSamples As Integer
     Private _lastSent As Long?
     Private _cooldownSeconds As Decimal
+    Private _recovering As Boolean
 
     Public Sub New(rule As PixelTriggerRule)
+        Configure(rule)
+    End Sub
+
+    Public Sub Configure(rule As PixelTriggerRule)
         If rule Is Nothing Then Throw New ArgumentNullException(NameOf(rule))
         _rule = rule
         UpdateCooldown(rule.CooldownSeconds)
+        _recovering = False
+        ResetConfirmation()
     End Sub
 
     Public ReadOnly Property ChangedSamples As Integer
@@ -126,6 +231,22 @@ Public Class PixelTriggerState
     Public Sub RecordSent(nowMilliseconds As Long)
         _lastSent = nowMilliseconds
     End Sub
+
+    Public Function EvaluatePercent(percent As Integer?, now As Long) As Boolean
+        If Not _rule.Enabled OrElse Not percent.HasValue Then
+            ResetConfirmation()
+            Return False
+        End If
+        If percent.Value >= _rule.Bar.RecoverTo Then _recovering = False
+        If Not _recovering AndAlso percent.Value >= _rule.Bar.StartBelow Then
+            ResetConfirmation()
+            Return False
+        End If
+        _changedSamples = Math.Min(3, _changedSamples + 1)
+        If _changedSamples < 3 Then Return False
+        _recovering = True
+        Return Not _lastSent.HasValue OrElse now - _lastSent.Value >= CLng(_cooldownSeconds * 1000D)
+    End Function
 
     Public Sub ResetConfirmation()
         _changedSamples = 0

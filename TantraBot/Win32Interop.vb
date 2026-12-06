@@ -111,6 +111,10 @@ Public Module NativeMethods
     End Function
 
     <DllImport("user32.dll", SetLastError:=True)>
+    Public Function GetWindowRect(hwnd As IntPtr, ByRef rect As RECT) As Boolean
+    End Function
+
+    <DllImport("user32.dll", SetLastError:=True)>
     Public Function ClientToScreen(hWnd As IntPtr, ByRef lpPoint As POINT) As Boolean
     End Function
 

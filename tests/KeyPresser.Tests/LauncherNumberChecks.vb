@@ -133,6 +133,69 @@ Friend Module LauncherNumberChecks
         End Using
     End Sub
 
+    Public Sub RunNamedProbe()
+        Using probe As New ProbeWindow With {.StartPosition = FormStartPosition.Manual, .Location = New Point(-22000, -22000), .Text = "Starting"},
+              expiry As New System.Windows.Forms.Timer With {.Interval = 20000}
+            AddHandler expiry.Tick, Sub() probe.Close()
+            expiry.Start()
+            Application.Run(probe)
+        End Using
+    End Sub
+
+    Private Sub CheckNamedLaunch(source As String, check As Action(Of Boolean, String))
+        Dim originalName = Path.GetFileNameWithoutExtension(source)
+        Dim name = originalName & "-mage"
+        Dim destination = ProcessRenameService.LauncherPath(source, 7, name)
+        Dim paths As New Dictionary(Of Long, String) From {{7, destination}}
+        Dim scanner As New LauncherWindowNumbering
+        Dim pid As Integer
+        Try
+            check(Path.GetFileName(ProcessRenameService.LauncherPath(source, 7, "")) = "HTLauncher-7.exe",
+                "A blank process name defaults to the account number")
+            Dim started = scanner.Scan(CancellationToken.None, originalName, launchSlots:={7L}, launcherPaths:=paths,
+                startInstance:=Function(slot)
+                                   Dim child = ProcessRenameService.StartLauncher(source, paths(slot), "--named-game-probe")
+                                   pid = child.Id
+                                   Return child
+                               End Function)
+            check(started.LaunchStatus(7) = "Starting", "Launcher login starts the prepared account executable")
+            Using child = Process.GetProcessById(pid)
+                Dim timeout = Stopwatch.StartNew()
+                Dim window As LauncherWindowNumbering.NumberedLauncher = Nothing
+                Do
+                    window = scanner.Scan(CancellationToken.None, originalName, assignNumbers:=False, launcherPaths:=paths).NewLaunchers.FirstOrDefault()
+                    If window IsNot Nothing Then Exit Do
+                    Thread.Sleep(80)
+                Loop While timeout.ElapsedMilliseconds < 8000
+                check(window IsNot Nothing AndAlso window.Number = 7 AndAlso window.Pid = pid AndAlso window.LaunchedPath = destination AndAlso
+                    child.ProcessName = name AndAlso Caption(child) = "7", "The Windows process name, numbered tab and login executable match the selected account")
+                Dim reopened = New LauncherWindowNumbering().Scan(CancellationToken.None, originalName, launcherPaths:=paths, sourceExecutable:=source)
+                check(reopened.OpenWindows.Any(Function(w) w.Number = 7 AndAlso w.Pid = pid AndAlso w.ProcessName = name),
+                      "A fresh scanner rediscovers a renamed game by its configured executable path")
+            End Using
+        Finally
+            If pid <> 0 Then
+                Using child = Process.GetProcessById(pid)
+                    child.CloseMainWindow()
+                    If Not child.WaitForExit(3000) Then child.Kill()
+                    child.WaitForExit()
+                End Using
+            End If
+            If File.Exists(destination) Then File.Delete(destination)
+        End Try
+        File.WriteAllText(destination, "unrelated")
+        Try
+            Try
+                ProcessRenameService.StartLauncher(source, destination)
+                check(False, "A different executable cannot be launched as an account")
+            Catch ex As IOException
+                check(File.ReadAllText(destination) = "unrelated", "An existing file with different content is preserved and rejected")
+            End Try
+        Finally
+            File.Delete(destination)
+        End Try
+    End Sub
+
     Public Sub Run(check As Action(Of Boolean, String))
         CheckLoginControls(check)
         CheckNativePasswordEntry(check)
@@ -141,6 +204,7 @@ Friend Module LauncherNumberChecks
         Dim executable = ProcessRenameService.PrepareExecutable(host, name, ExecutableRenameMode.CreateCopy)
         Dim children As New List(Of Process)
         Try
+            CheckNamedLaunch(executable, check)
             Dim scanner As New LauncherWindowNumbering()
             Dim first = StartProbe(executable, children)
             Dim second = StartProbe(executable, children)
@@ -217,8 +281,8 @@ Friend Module LauncherNumberChecks
             check(Caption(fresh) = "1" AndAlso Caption(replacement) = "2" AndAlso Caption(third) = "3" AndAlso Caption(fourth) = "4",
                   "Restarting preserves numbered windows and reuses the lowest available number")
             Dim batchChildren As New List(Of Process)
-            Dim launch As Func(Of Process) =
-                Function()
+            Dim launch As Func(Of Long, Process) =
+                Function(slot)
                     Dim child = StartProbe(executable, children, deferWindow:=True)
                     batchChildren.Add(child)
                     Return Process.GetProcessById(child.Id)
@@ -239,7 +303,7 @@ Friend Module LauncherNumberChecks
                       "Out-of-order batch window keeps its selected account and tab even with automatic numbering off")
             Next
             Dim failure = restarted.Scan(CancellationToken.None, name, launchSlots:={8L},
-                startInstance:=Function() As Process
+                startInstance:=Function(slot) As Process
                                    Throw New System.ComponentModel.Win32Exception()
                                End Function)
             check(failure.LaunchStatus(8) = "Launch failed", "A failed start reports the affected slot")
@@ -305,6 +369,24 @@ Friend Module LauncherNumberChecks
             check(selected.SequenceEqual({3L}), "Launch selected uses only checked saved accounts")
             controls.OfType(Of Button)().Single(Function(button) button.Text = "Launch all saved").PerformClick()
             check(selected.SequenceEqual({1L, 3L}), "Launch all uses all saved accounts and skips empty rows")
+            Dim directory = IO.Directory.CreateTempSubdirectory("NeoBot-launcher-names-")
+            Try
+                Dim source = Path.Combine(directory.FullName, "HTLauncher.exe")
+                File.WriteAllText(source, "launcher fixture")
+                controls.OfType(Of TextBox)().Single(Function(box) box.AccessibleName = "HTLauncher executable").Text = source
+                Dim nameBox = controls.OfType(Of TextBox)().Single(Function(box) box.AccessibleName = "Process name for account 3")
+                nameBox.Text = "Mage"
+                Dim accounts As Dictionary(Of Long, String) = Nothing
+                Dim names As Dictionary(Of Long, String) = Nothing
+                Dim savedPath As String = Nothing
+                check(panel.TryReadAccounts(accounts, savedPath, names) AndAlso names.Count = 1 AndAlso names(3) = "Mage.exe" AndAlso
+                    LauncherAccount.Unprotect(accounts(3)).Username = "demo3", "A custom process name saves with its account and blank names keep numbered defaults")
+                nameBox.Text = "..\another"
+                check(Not panel.TryReadAccounts(accounts, savedPath, names), "A process name cannot address another directory")
+            Finally
+                File.Delete(Path.Combine(directory.FullName, "HTLauncher.exe"))
+                directory.Delete()
+            End Try
         End Using
     End Sub
 

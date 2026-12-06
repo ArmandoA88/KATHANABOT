@@ -6,7 +6,7 @@ A small Windows app that repeats the number-row keys **1–0** and **E, R, F**, 
 
 Each numbered HTLauncher window gets its own tab in NeoBot. Open **1**, **2**, or the matching number to set that game’s keys, health and mana pixels, timing, and floating button. Each tab has its own Start and Stop. Switching tabs keeps running games active. Closing a game removes its tab. A replacement with the same number restores that slot’s settings and starts stopped.
 
-**General** contains launcher logins, numbering, appearance, and a manual target selector for other windows. Ctrl+Shift and F8 toggle the foreground game, or the selected tab when you are using NeoBot. F10 stops all running games and cancels pending logins.
+**General** contains launcher logins, numbering, and a manual target selector for other windows. Ctrl+Shift and F8 toggle the foreground game, or the selected tab when you are using NeoBot. F10 stops all running games and cancels pending logins.
 
 On **Launcher login**, confirm the path to your game’s HTLauncher.exe, enter each account beside its window number, and click **Save accounts** before opening the launchers. **Add window** adds another numbered slot. Each new game window waits until it responds to two consecutive readiness checks, then receives Space, its username, Tab, its password, Enter and Enter. NeoBot rechecks responsiveness before typing each field. Existing game sessions and empty slots are skipped. **Sequence sent** reports that Windows queued the input. The launcher must accept background keyboard messages. F10 cancels pending logins.
 
@@ -14,7 +14,7 @@ Windows encrypts saved account details for the current Windows user. Clear both 
 
 Both usernames and passwords are hidden when NeoBot opens. Toggle **Show usernames and passwords** on the Launcher login tab to reveal or hide them together. Check the window numbers you want and click **Launch selected**, or click **Launch all saved**. Save edited accounts first. NeoBot starts one game instance per available requested slot and skips slots already open or starting. Each new instance uses its selected window number and signs in when responsive, even if a different window finishes loading first.
 
-The interface uses dark navy cards, cyan controls, rose health indicators, blue mana indicators, green running/matching states, and amber waiting states. Open **Appearance** to change the accent with a `#RRGGBB` code or the color picker; the choice saves automatically. Calibrated pixels show both their hex code and RGB values.
+**Process name** on each launcher login row controls the executable listed in Task Manager’s **Details → Name** column. Leave it blank for `HTLauncher-1.exe`, `HTLauncher-2.exe`, and so on, or enter a name such as `Mage`. Save the account and launch it from NeoBot. NeoBot creates a copy beside the selected launcher and verifies it against the original before each launch. If another file or an older launcher copy already occupies the name, choose a new name. For games that require the original filename, enter `HTLauncher`. The game window and NeoBot tab still use the account number.
 
 1. Open the application you want to control.
 2. Run `NeoBot.exe` from the repository root. Open the matching game tab (or select a manual target on **General**) and enable the keys you want.
@@ -31,11 +31,7 @@ Keep the floating button away from your watched health/mana pixels so it does no
 
 You can edit active repeating-key intervals and health/mana cooldowns while the bot runs. Press Enter or leave a numeric field to commit typed values; arrow-button changes apply immediately. A changed repeating interval starts a full new delay for that key, while unchanged keys keep their schedules. A health/mana cooldown change keeps the last successful send time and current color confirmation.
 
-Open **Button text** to change the **Stopped / OFF** and **Running / ON** labels at any time. The selected state's label updates immediately, fits the resizable button, and saves automatically. Blank labels use the defaults. Live edits preserve the running state and sent counts. Stop the bot to change the target, enabled keys, input mode, or pixel calibration.
-
-Use **Rename process** for the executable names shown in Task Manager's **Details > Name** column. Select **Use selected process**, **Browse EXE...**, or **Use NeoBot**, enter a new name, then choose **Create renamed copy** or **Rename original EXE**. Both prepare the new EXE in the same folder, with no overwriting. Renaming the original requires the source app to be closed; copying also works for NeoBot's own executable. Select **Launch prepared EXE** when ready, then refresh the target list to select the new process.
-
-Existing running instances keep their current name until restarted. The Processes tab's friendly description may remain unchanged, and some game launchers require their original EXE filename. The tool never closes or renames a running process in memory.
+Open **Profile** to change the floating widget’s stopped and running labels. Changes apply immediately and save automatically. Blank labels use the defaults. Stop the bot to change the target, enabled keys, input mode, or pixel calibration.
 
 For automatic healing and mana, select **Auto heal / mana**:
 
@@ -58,7 +54,33 @@ Uncheck that option to use foreground `SendInput` mode. Start then brings the se
 
 Some games use raw input or DirectInput and ignore background key messages. This mode cannot force those games to accept them and never falls back to sending keys into whichever window you are using. Windows can block messages or input to applications running at a higher privilege level; run both apps at the same privilege level.
 
-Shared settings save to `%LOCALAPPDATA%\NeoimperioKeyPresser\settings.json`. Each numbered game saves its own configuration in `games\<number>.json` under that folder. A new slot starts with the saved general automation settings. Press Start on each game you want to run.
+From **General** or any numbered game tab, open **Repeat keys** and choose **Match to tabs…**. Pick one key or all 13, check the destination games, and click **Match now**. The dialog title identifies the source. This copies each chosen key’s checkbox and interval once and saves them in the selected profiles. Running games apply the change immediately. Each tab can then be edited independently.
+
+From the source tab, open **Auto heal / mana → Match to tabs…**. The default **All recovery and alert settings** copies health, mana, critical health, EXP and the reconnect alert. It includes enabled states, coordinates, sampled colors, tolerances, keys, cooldowns, marked bar areas, thresholds and mana reserves. To copy those settings and all 13 repeat keys together, select **All repeat keys, recovery and alerts** from either match dialog. Check the destination games and click **Match now**. An out-of-bounds sample skips that destination’s entire update and the status line identifies it. Fixed coordinates work best when the games use the same HUD layout.
+
+Shared settings save to `%LOCALAPPDATA%\NeoimperioKeyPresser\settings.json`. Each numbered game saves its own configuration in `games\<number>.json` under that folder. A new slot starts with repeat keys and recovery rules off. Existing slots reload their own saved rules. In **General**, **Start** starts all open numbered accounts that are ready, and **Stop** stops their bots. Each numbered tab’s buttons control that game individually. With no numbered accounts open, General’s buttons control its selected manual target.
+
+### Account profiles and dashboard
+
+Open a numbered game tab and choose **Profile** to give it a nickname such as `2 · Mage`. **Save profile** stores its current keys, intervals and pixel rules in that numbered slot. NeoBot reloads them when the window reopens. **Export profile** creates a portable JSON file for the selected slot. On another PC, open the destination game tab, stop it, and choose **Restore profile**. Launcher credentials and executable paths stay local.
+
+**General → Dashboard** opens by default. It shows how many games are open, running or need to reconnect. Each row shows the account’s status, health, mana, keys sent, runtime and last successful heal and mana use. Calibrated bars show percentages as readings arrive. Saved accounts appear as closed when their windows are closed. Double-click an open numbered account to visit its tab. **Tile on this monitor** arranges game windows on NeoBot’s monitor. **Tile across monitors** distributes them across available monitors. Both preserve each window’s current size and skip minimized or maximized games. Windows can overlap when space is limited.
+
+Health, Mana and EXP percentages are green above 50%, yellow from 10% through 50%, and red below 10%. A dash means no current reading is available. Use **Mark bar area…** in **Auto heal / mana** to calibrate the corresponding dashboard cell.
+
+In **General → Auto heal / mana**, the **Match to tabs…** button stays at the top while you scroll. Pick the recovery rules and destination tabs, then choose **Match now** to copy those settings once.
+
+### Critical healing and reconnect alerts
+
+**Percentage bars and mana reserve.** In **Auto heal / mana**, choose **Mark bar area…** for Health, Mana or Experience. Drag around the whole bar interior, including the empty portion. Click a pixel in the filled portion on a row clear of text and borders. NeoBot automatically spaces 100 sample points across that row and compares each point with the chosen color using the bar’s tolerance. Five matching points show 5%, and all 100 show 100%. The bar can be partly full during setup. EXP is display-only. Existing two-point calibrations continue to work. Mark a new area after moving or resizing the HUD. Picking a single pixel switches a health or mana rule back to single-pixel mode.
+
+Choose **Thresholds…** for health or **Thresholds / reserve…** for mana. With health set to **start below 40%** and **recover to 65%**, three confirmed low readings start the heal key. It follows its configured cooldown until a reading reaches 65%. Enable the recovery rule to send its key. A calibrated bar can also display its percentage with recovery disabled.
+
+In the mana settings, select which repeat keys spend mana and choose a reserve percentage. A reserve of **30%** pauses those keys below 30% and releases them at 30% or higher. They also wait while the mana reading is unavailable. Healing, mana recovery, and unselected repeat keys keep their usual rules. A reserve of **0** turns the pause off. Profile saves, backups, and **Match to tabs…** carry these settings with the corresponding bar.
+
+In **Auto heal / mana**, sample the normal health threshold on a filled bar. For **Critical health**, sample another point closer to the empty end and choose an emergency key. When both heals are due, the emergency key goes first. A different normal heal key can fire on its own cooldown between emergency attempts. If both use the same key, the critical cooldown governs it while critical health is confirmed. The status shows “queued” when NeoBot sends the key. Each heal gives the game 150 ms before mana or repeating keys are sent.
+
+For **Reconnect alert**, pick a distinctive pixel while the disconnect screen is visible and enable the rule. While that game’s bot is running, three consecutive matching samples sound an alert and identify the account in the dashboard, tab and NeoBot window title. Three readable nonmatching samples clear it.
 
 The original [project overview and vision](docs/project-overview.md) is available for context.
 

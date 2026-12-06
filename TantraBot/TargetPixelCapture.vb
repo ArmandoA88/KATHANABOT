@@ -233,7 +233,7 @@ Public NotInheritable Class TargetPixelCapture
             If seen.Count >= 4096 OrElse Not seen.Add(above) Then Return True
             If NativeMethods.IsWindowVisible(above) AndAlso Not NativeMethods.IsIconic(above) Then
                 Dim rect As NativeMethods.RECT
-                If Not PixelCaptureNative.GetWindowRect(above, rect) Then Return True
+                If Not NativeMethods.GetWindowRect(above, rect) Then Return True
                 If Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom).IntersectsWith(bounds) Then Return True
             End If
             above = PixelCaptureNative.GetWindow(above, 3UI)
@@ -266,8 +266,5 @@ Public NotInheritable Class TargetPixelCapture
         Public Shared Function GetWindow(hwnd As IntPtr, command As UInteger) As IntPtr
         End Function
 
-        <DllImport("user32.dll", SetLastError:=True)>
-        Public Shared Function GetWindowRect(hwnd As IntPtr, ByRef rect As NativeMethods.RECT) As Boolean
-        End Function
     End Class
 End Class

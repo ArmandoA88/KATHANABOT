@@ -21,6 +21,8 @@
     <Compile Include="Program.vb" />
     <Compile Include="SimpleKeyPresserForm.vb" />
     <Compile Include="GameWindowTabs.vb" />
+    <Compile Include="AccountTools.vb" />
+    <Compile Include="ProfileBackup.vb" />
     <Compile Include="CtrlShiftShortcut.vb" />
     <Compile Include="KeyPresserSettings.vb" />
     <Compile Include="LauncherWindowNumbering.vb" />
@@ -37,7 +39,6 @@
     <Compile Include="FloatingToggleForm.vb" />
     <Compile Include="GameOverlayTarget.vb" />
     <Compile Include="ProcessRenameService.vb" />
-    <Compile Include="ProcessRenameControl.vb" />
     <Compile Include="UiTheme.vb" />
     <Compile Include="WidgetInfo.vb" />
   </ItemGroup>

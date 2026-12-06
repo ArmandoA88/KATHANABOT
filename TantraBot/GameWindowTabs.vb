@@ -37,7 +37,7 @@ Partial Public Class SimpleKeyPresserForm
                 .TopLevel = False, .FormBorderStyle = FormBorderStyle.None, .MinimumSize = Size.Empty, .Dock = DockStyle.Fill
             }
             game.LoadController()
-            Dim page As New TabPage(launcher.Number.ToString()) With {.Tag = game}
+            Dim page As New TabPage(game.AccountLabel()) With {.Tag = game}
             page.Controls.Add(game)
             Dim index = 1 + _sessions.Keys.TakeWhile(Function(slot) slot < launcher.Number).Count()
             _sessions.Add(launcher.Number, game)
@@ -49,8 +49,48 @@ Partial Public Class SimpleKeyPresserForm
                 (selectedGame Is Nothing AndAlso wasManualTarget) Then _gameTabs.SelectedTab = page
             changed = True
         Next
+        If changed Then UpdateRunButtons()
         Return changed
     End Function
+
+    Private Sub UpdateRunButtons()
+        If _sessions.Count = 0 Then
+            _accountRunScope.Visible = False
+            _start.Enabled = Not _running AndAlso Not _pickingPixel
+            _stop.Enabled = _running
+            Return
+        End If
+        Dim runningCount = _sessions.Values.Where(Function(game) game._running).Count()
+        _accountRunScope.Text = $"All accounts · {runningCount}/{_sessions.Count} running"
+        _accountRunScope.Visible = True
+        _start.Enabled = _sessions.Values.Any(Function(game) Not game._running AndAlso Not game._pickingPixel)
+        _stop.Enabled = runningCount > 0
+    End Sub
+
+    Private Sub RunFromGeneral(startAccounts As Boolean)
+        If _sessions.Count = 0 Then
+            If startAccounts Then
+                StartPressing()
+            Else
+                StopPressing("Stopped.")
+            End If
+            Return
+        End If
+
+        Dim skipped As New List(Of String)
+        For Each game In _sessions.Values
+            If startAccounts Then
+                If game._running Then Continue For
+                game.StartPressing()
+                If Not game._running Then skipped.Add(game.AccountLabel())
+            ElseIf game._running Then
+                game.StopPressing("Stopped from General.")
+            End If
+        Next
+        _status.Text = If(startAccounts, _accountRunScope.Text & ".", "Stopped all numbered accounts.")
+        If skipped.Count > 0 Then _status.Text &= " Check " & String.Join(", ", skipped) & " for details."
+        RefreshAccountDashboard()
+    End Sub
 
     Private Sub RemoveGameTab(slot As Long)
         Dim game = _sessions(slot)
@@ -61,6 +101,7 @@ Partial Public Class SimpleKeyPresserForm
         game.SaveSettings()
         _gameTabs.TabPages.Remove(page)
         page.Dispose()
+        UpdateReconnectTitle()
     End Sub
 
     Private Function HotkeyController() As SimpleKeyPresserForm
@@ -72,4 +113,208 @@ Partial Public Class SimpleKeyPresserForm
         If manual IsNot Nothing AndAlso KeyPresserInput.IsTargetForeground(manual.Handle, manual.ProcessId) Then Return Me
         Return If(TryCast(_gameTabs?.SelectedTab?.Tag, SimpleKeyPresserForm), Me)
     End Function
+
+    Private Sub ShowRepeatMatch()
+        Dim choices = {"All 13 keys"}.Concat(KeyPresserSettings.SupportedKeys).ToArray()
+        ShowMatchDialog("Match repeat keys from " & AccountLabel(), "Copy settings for", choices,
+            Sub(index, games) MatchRepeatKeys(If(index = 0, Nothing, choices(index)), games))
+    End Sub
+
+    Private Const AllSettingsChoice As String = "All repeat keys, recovery and alerts"
+
+    <Flags>
+    Private Enum RecoveryRules
+        None = 0
+        Health = 1
+        Mana = 2
+        Critical = 4
+        Experience = 8
+        Reconnect = 16
+        All = Health Or Mana Or Critical Or Experience Or Reconnect
+    End Enum
+
+    Private Sub ShowRecoveryMatch()
+        Dim choices As (Label As String, Rules As RecoveryRules)() = {
+            ("All recovery and alert settings", RecoveryRules.All),
+            ("Health and mana", RecoveryRules.Health Or RecoveryRules.Mana),
+            ("Health only", RecoveryRules.Health), ("Mana only", RecoveryRules.Mana),
+            ("Critical health only", RecoveryRules.Critical),
+            ("Health, mana and critical health", RecoveryRules.Health Or RecoveryRules.Mana Or RecoveryRules.Critical),
+            ("EXP only", RecoveryRules.Experience),
+            ("Health, mana and EXP", RecoveryRules.Health Or RecoveryRules.Mana Or RecoveryRules.Experience),
+            ("Reconnect alert only", RecoveryRules.Reconnect)}
+        ShowMatchDialog("Match recovery and alerts from " & AccountLabel(), "Copy settings for",
+            choices.Select(Function(item) item.Label).ToArray(),
+            Sub(index, games) MatchRecoveryRules(choices(index).Rules, choices(index).Label, games))
+    End Sub
+
+    Private Sub ShowMatchDialog(title As String, prompt As String, choices As String(),
+                                match As Action(Of Integer, SimpleKeyPresserForm()))
+        Dim owner = If(_workspace, Me)
+        Dim games = owner._sessions.Values.Where(Function(game) game IsNot Me).ToArray()
+        If games.Length = 0 Then
+            _status.Text = "Open another numbered game window to copy settings to."
+            Return
+        End If
+        Using dialog As New Form With {.Text = title, .StartPosition = FormStartPosition.CenterParent,
+            .FormBorderStyle = FormBorderStyle.FixedDialog, .MinimizeBox = False, .MaximizeBox = False,
+            .ShowInTaskbar = False, .Font = Font, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink}
+            Dim layout As New TableLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 1, .Padding = New Padding(12)}
+            Dim selection As New ModernComboBox With {.Width = 325, .DropDownStyle = ComboBoxStyle.DropDownList, .AccessibleName = prompt}
+            selection.Items.AddRange(choices)
+            selection.Items.Add(AllSettingsChoice)
+            selection.SelectedIndex = 0
+            Dim targets As New CheckedListBox With {.Width = 325, .Height = 140, .CheckOnClick = True, .AccessibleName = "Destination game tabs"}
+            For Each game In games
+                targets.Items.Add(game.AccountLabel(), True)
+            Next
+            Dim apply As New ModernButton With {.Text = "Match now", .Tag = "primary", .AutoSize = True, .DialogResult = DialogResult.OK}
+            Dim cancel As New ModernButton With {.Text = "Cancel", .AutoSize = True, .DialogResult = DialogResult.Cancel}
+            AddHandler targets.ItemCheck, Sub(sender, e)
+                                              Dim count = targets.CheckedItems.Count + If(e.NewValue = CheckState.Checked, 1, -1)
+                                              apply.Enabled = count > 0
+                                          End Sub
+            Dim buttons As New FlowLayoutPanel With {.AutoSize = True}
+            buttons.Controls.AddRange({apply, cancel})
+            layout.Controls.Add(New Label With {.Text = prompt, .AutoSize = True, .MaximumSize = New Size(325, 0)})
+            layout.Controls.Add(selection)
+            layout.Controls.Add(New Label With {.Text = "Apply once to these game tabs", .AutoSize = True})
+            layout.Controls.Add(targets)
+            layout.Controls.Add(buttons)
+            dialog.Controls.Add(layout)
+            dialog.CancelButton = cancel
+            UiTheme.Apply(dialog)
+            If dialog.ShowDialog(owner) <> DialogResult.OK Then Return
+            If IsDisposed OrElse (_boundLauncher IsNot Nothing AndAlso owner._sessions.GetValueOrDefault(_boundLauncher.Number) IsNot Me) Then
+                owner._status.Text = "The source game closed. No settings were copied."
+                Return
+            End If
+            Dim chosen = targets.CheckedIndices.Cast(Of Integer)().Select(Function(i) games(i)).ToArray()
+            If selection.SelectedIndex = choices.Length Then
+                MatchAllSettings(chosen)
+            Else
+                match(selection.SelectedIndex, chosen)
+            End If
+        End Using
+    End Sub
+
+    Private Sub MatchRepeatKeys(key As String, games As SimpleKeyPresserForm())
+        Dim keys = If(key Is Nothing, KeyPresserSettings.SupportedKeys.ToArray(), {key})
+        Dim repeats = ReadRepeatRules(keys)
+        MatchSelectedTabs(If(key Is Nothing, "all repeat keys", "key " & key), games,
+            Function(game) game.ApplyMatch(Me, RecoveryRules.None, repeats))
+    End Sub
+
+    Private Sub MatchAllSettings(games As SimpleKeyPresserForm())
+        Dim repeats = ReadRepeatRules(KeyPresserSettings.SupportedKeys)
+        MatchSelectedTabs(AllSettingsChoice, games, Function(game) game.ApplyMatch(Me, RecoveryRules.All, repeats))
+    End Sub
+
+    Private Sub MatchSelectedTabs(description As String, games As SimpleKeyPresserForm(), apply As Func(Of SimpleKeyPresserForm, String))
+        Dim owner = If(_workspace, Me)
+        Dim matched As New List(Of String)
+        Dim skipped As New List(Of String)
+        For Each game In games
+            Dim slot = game._boundLauncher.Number
+            If game Is Me OrElse owner._sessions.GetValueOrDefault(slot) IsNot game OrElse game._pickingPixel Then
+                skipped.Add($"{slot} (closed, replaced or busy)")
+            Else
+                Dim reason = apply(game)
+                If reason Is Nothing Then
+                    matched.Add(slot.ToString())
+                Else
+                    skipped.Add($"{slot} ({reason})")
+                End If
+            End If
+        Next
+        Dim result As New List(Of String)
+        If matched.Count > 0 Then result.Add($"Matched {description} to {String.Join(", ", matched)}.")
+        If skipped.Count > 0 Then result.Add("Skipped " & String.Join(", ", skipped) & ".")
+        _status.Text = String.Join(" ", result)
+    End Sub
+
+    Private Sub MatchRecoveryRules(selected As RecoveryRules, description As String, games As SimpleKeyPresserForm())
+        MatchSelectedTabs(description, games, Function(game) game.ApplyMatch(Me, selected, Array.Empty(Of KeyPresserRule)()))
+    End Sub
+
+    Private Function ApplyMatch(source As SimpleKeyPresserForm, selected As RecoveryRules, repeats As KeyPresserRule()) As String
+        Dim changes As New List(Of (Watch As PixelWatchControl, Rule As PixelTriggerRule, State As PixelTriggerState))
+        If selected.HasFlag(RecoveryRules.Health) Then changes.Add((_healthWatch, source._healthWatch.ReadRule(), _healthState))
+        If selected.HasFlag(RecoveryRules.Mana) Then changes.Add((_manaWatch, source._manaWatch.ReadRule(), _manaState))
+        If selected.HasFlag(RecoveryRules.Critical) Then changes.Add((_criticalWatch, source._criticalWatch.ReadRule(), _criticalState))
+        If selected.HasFlag(RecoveryRules.Experience) Then changes.Add((_expWatch, source._expWatch.ReadRule(), Nothing))
+        If selected.HasFlag(RecoveryRules.Reconnect) Then changes.Add((_disconnectWatch, source._disconnectWatch.ReadRule(), Nothing))
+
+        Dim size As Size
+        If changes.Count > 0 Then
+            Dim client As NativeMethods.RECT
+            If Not KeyPresserInput.IsValidTarget(_boundLauncher.Handle, _boundLauncher.Pid) OrElse
+                Not NativeMethods.GetClientRect(_boundLauncher.Handle, client) Then Return "window unavailable"
+            size = New Size(client.Right - client.Left, client.Bottom - client.Top)
+        End If
+        For Each change In changes
+            Dim point As System.Drawing.Point
+            If change.Rule.NeedsSample() AndAlso Not change.Rule.HasPoint Then Return $"sample {change.Watch.Text} in {source.AccountLabel()} first"
+            If change.Rule.HasPoint AndAlso Not change.Rule.TryResolvePoint(size, point) Then Return $"{change.Watch.Text} pixel outside game"
+        Next
+
+        Dim previous = changes.Select(Function(change) change.Watch.ReadRule()).ToArray()
+        Dim previousRepeats = ReadRepeatRules(repeats.Select(Function(rule) rule.Key))
+        For Each change In changes
+            change.Watch.SetTargetSize(size)
+            change.Watch.LoadRule(change.Rule)
+        Next
+        SetRepeatRows(repeats)
+        If Not SaveSettings() Then
+            For i = 0 To changes.Count - 1
+                changes(i).Watch.LoadRule(previous(i))
+            Next
+            SetRepeatRows(previousRepeats)
+            CaptureSettings()
+            Return "save failed"
+        End If
+        If _running AndAlso changes.Count > 0 Then
+            _pixelGeneration += 1
+            _nextPixelCaptureAt = 0
+            _manaPending = False
+            If selected.HasFlag(RecoveryRules.Health) Then _healthPercent = Nothing
+            If selected.HasFlag(RecoveryRules.Mana) Then _manaPercent = Nothing
+            If selected.HasFlag(RecoveryRules.Experience) Then _expPercent = Nothing
+            If selected.HasFlag(RecoveryRules.Reconnect) Then
+                _disconnectMatches = 0
+                _disconnectMisses = 0
+                SetDisconnectAlert(False)
+            End If
+            For Each change In changes
+                change.State?.Configure(change.Rule)
+                change.Watch.SetRuntimeStatus(If(change.Rule.NeedsSample(), "Waiting for a fresh sample.", "Off"))
+            Next
+            If Not RequiresWindowCapture() Then
+                ReleaseBackgroundCapture()
+            ElseIf _backgroundCapture Is Nothing Then
+                _backgroundCapture = New BackgroundPixelCapture(_target.Handle, _target.ProcessId)
+            End If
+        End If
+        If _running Then _schedule.UpdateRules(_settings.EffectiveRepeatRules(), _clock.ElapsedMilliseconds)
+        UpdateDashboard()
+        Return Nothing
+    End Function
+
+    Private Function ReadRepeatRules(keys As IEnumerable(Of String)) As KeyPresserRule()
+        Return keys.Select(Function(key) New KeyPresserRule With {
+            .Key = key, .Enabled = _rows(key).EnabledBox.Checked, .IntervalSeconds = _rows(key).Interval.Value}).ToArray()
+    End Function
+
+    Private Sub SetRepeatRows(source As KeyPresserRule())
+        _applyingLiveTimings = True
+        Try
+            For Each template In source
+                Dim row = _rows(template.Key)
+                row.Interval.Value = template.IntervalSeconds
+                row.EnabledBox.Checked = template.Enabled
+            Next
+        Finally
+            _applyingLiveTimings = False
+        End Try
+    End Sub
 End Class

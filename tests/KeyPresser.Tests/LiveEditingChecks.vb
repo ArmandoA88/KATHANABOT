@@ -11,6 +11,7 @@ Friend Module LiveEditingChecks
         CheckLabels(check)
         CheckLabelSettings(check)
         CheckLiveControls(check)
+        CheckIntervalWheel(check)
     End Sub
 
     Private Sub CheckLabelSettings(check As Action(Of Boolean, String))
@@ -198,6 +199,32 @@ Friend Module LiveEditingChecks
             check(Not cooldown.Enabled, "Default locked pixel controls also lock the cooldown")
             watch.SetEditingEnabled(True)
             check(cooldown.Enabled AndAlso controls.OfType(Of ComboBox)().Single().Enabled, "Stopped pixel controls restore cooldown and key editing")
+        End Using
+    End Sub
+
+    Private Sub CheckIntervalWheel(check As Action(Of Boolean, String))
+        Using form As New SimpleKeyPresserForm()
+            Dim controls = Descendants(form).ToList()
+            Dim editors = controls.OfType(Of NumericUpDown)().Where(Function(c) If(c.AccessibleName, "").StartsWith("Interval for ")).ToList()
+            Dim wheelEdits = 0
+            Dim intentionalEdits = True
+            For Each editor In editors
+                Dim key = KeyPresserSettings.SupportedKeys.Single(Function(k) editor.AccessibleName = $"Interval for {k} in seconds")
+                controls.OfType(Of CheckBox)().Single(Function(c) c.AccessibleName = $"Enable {key}").Checked = True
+                editor.Text = 36.5D.ToString()
+                editor.UpButton()
+                intentionalEdits = intentionalEdits AndAlso editor.Value = 37D
+                editor.DownButton()
+                intentionalEdits = intentionalEdits AndAlso editor.Value = 36.5D
+                AddHandler editor.ValueChanged, Sub() wheelEdits += 1
+                For Each target In editor.Controls.Cast(Of Control)().Prepend(editor)
+                    For Each delta In {120, -120, 240, -240}
+                        NativeMethods.SendMessage(target.Handle, &H20A, New IntPtr(delta << 16), IntPtr.Zero)
+                    Next
+                Next
+            Next
+            check(editors.Count = 13 AndAlso wheelEdits = 0, "Mouse wheel messages over all repeat editors, text fields and spinner buttons never change intervals")
+            check(intentionalEdits, "Typing and up/down adjustments still set every repeat interval")
         End Using
     End Sub
 

@@ -25,13 +25,23 @@ Public Class PixelWatchControl
     Private _loading As Boolean
     Private _selectedPoint As PointF
     Private _referenceColor As Color
+    Private _bar As BarCalibration
+    Private ReadOnly _barActions As FlowLayoutPanel
+    Private ReadOnly _barSettings As ModernButton
+    Private ReadOnly _manaBar As Boolean
+    Private ReadOnly _displayOnly As Boolean
+    Public Event BarPickRequested As EventHandler
+    Public Event BarSettingsChanged As EventHandler
 
     Public Event PickRequested As EventHandler
     Public Event SampleRequested As EventHandler
     Public Event TimingChanged As EventHandler
 
-    Public Sub New(caption As String, defaultKey As String, referenceColor As Color)
+    Public Sub New(caption As String, defaultKey As String, referenceColor As Color, Optional alertOnly As Boolean = False,
+                   Optional allowBar As Boolean = False, Optional manaBar As Boolean = False, Optional displayOnly As Boolean = False)
         Text = caption
+        _manaBar = manaBar
+        _displayOnly = displayOnly
         SectionAccent = If(caption.StartsWith("Mana", StringComparison.OrdinalIgnoreCase), UiTheme.Mana, UiTheme.Health)
         Height = 330
         MinimumSize = New Size(420, 330)
@@ -62,14 +72,14 @@ Public Class PixelWatchControl
         layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
         layout.Controls.Add(New Label With {
             .Text = "X/Y: pixels inside the target; (0, 0) = top-left." & Environment.NewLine &
-                    "Pick a filled threshold point, or enter X/Y and Sample color.",
+                    If(alertOnly, "Pick a distinctive color on the disconnect screen.", "Pick a filled threshold point, or enter X/Y and Sample color."),
             .AutoSize = True, .Dock = DockStyle.Fill, .Margin = New Padding(3, 0, 3, 5)
         }, 0, 0)
 
+        _enabled.Margin = New Padding(3, 7, 18, 3)
         Dim actions As New FlowLayoutPanel With {
             .Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = False, .Margin = New Padding(0)
         }
-        _enabled.Margin = New Padding(3, 7, 18, 3)
         actions.Controls.Add(_enabled)
         actions.Controls.Add(_pick)
         layout.Controls.Add(actions, 0, 1)
@@ -98,15 +108,51 @@ Public Class PixelWatchControl
         Dim options As New FlowLayoutPanel With {
             .Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = False, .Margin = New Padding(0)
         }
-        options.Controls.Add(OptionLabel("Key"))
+        If Not alertOnly Then options.Controls.Add(OptionLabel("Key"))
+        _key.Visible = Not alertOnly
         options.Controls.Add(_key)
         options.Controls.Add(OptionLabel("Tolerance"))
         options.Controls.Add(_tolerance)
-        options.Controls.Add(OptionLabel("Cooldown (s)"))
+        If Not alertOnly Then options.Controls.Add(OptionLabel("Cooldown (s)"))
+        _cooldown.Visible = Not alertOnly
         options.Controls.Add(_cooldown)
         layout.Controls.Add(options, 0, 5)
+        If displayOnly Then
+            SectionAccent = UiTheme.Success
+            DirectCast(layout.GetControlFromPosition(0, 0), Label).Text = "Mark the experience bar to show its percentage on the dashboard."
+            actions.Visible = False
+            coordinates.Visible = False
+            _coordinateStatus.Visible = False
+            For Each item As Control In options.Controls
+                item.Visible = item Is _tolerance OrElse item.Text = "Tolerance"
+            Next
+            MinimumSize = New Size(420, 155)
+            Height = MinimumSize.Height
+        End If
         _runtimeStatus.Margin = New Padding(3, 5, 3, 0)
-        layout.Controls.Add(_runtimeStatus, 0, 6)
+        If allowBar Then
+            Height += 46
+            MinimumSize = New Size(420, Height)
+            layout.RowCount = 8
+            layout.RowStyles(6).SizeType = SizeType.AutoSize
+            layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
+            _barActions = New FlowLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True}
+            Dim mark As New ModernButton With {.Text = "Mark bar area…", .AutoSize = True}
+            _barSettings = New ModernButton With {.Text = If(displayOnly, "Clear area", If(manaBar, "Thresholds / reserve…", "Thresholds…")), .AutoSize = True, .Enabled = False}
+            AddHandler mark.Click, Sub() RaiseEvent BarPickRequested(Me, EventArgs.Empty)
+            AddHandler _barSettings.Click, Sub()
+                If displayOnly Then
+                    LoadRule(New PixelTriggerRule())
+                    SetRuntimeStatus("Stopped")
+                    RaiseEvent BarSettingsChanged(Me, EventArgs.Empty)
+                Else
+                    EditBarSettings()
+                End If
+            End Sub
+            _barActions.Controls.AddRange({mark, _barSettings})
+            layout.Controls.Add(_barActions, 0, 6)
+        End If
+        layout.Controls.Add(_runtimeStatus, 0, layout.RowCount - 1)
         Controls.Add(layout)
         AddHandler _pick.Click, Sub() RaiseEvent PickRequested(Me, EventArgs.Empty)
         AddHandler _sample.Click, Sub() RaiseEvent SampleRequested(Me, EventArgs.Empty)
@@ -130,6 +176,7 @@ Public Class PixelWatchControl
         _loading = True
         Try
             _enabled.Checked = rule.Enabled
+            _bar = rule.Bar?.Copy()
             _hasPoint = rule.HasPoint
             _usePixelCoordinates = rule.UsePixelCoordinates
             _selectedPoint = New PointF(CSng(Math.Clamp(rule.RelativeX, 0.0, 1.0)), CSng(Math.Clamp(rule.RelativeY, 0.0, 1.0)))
@@ -152,7 +199,8 @@ Public Class PixelWatchControl
         Dim x = CInt(_pixelX.Value)
         Dim y = CInt(_pixelY.Value)
         Return New PixelTriggerRule With {
-            .Enabled = _enabled.Checked,
+            .Enabled = Not _displayOnly AndAlso _enabled.Checked,
+            .Bar = _bar?.Copy(),
             .HasPoint = _hasPoint,
             .UsePixelCoordinates = _usePixelCoordinates,
             .PixelX = x,
@@ -170,6 +218,7 @@ Public Class PixelWatchControl
 
     Public Sub SetPickedPixel(point As PointF, color As Color)
         ValidateNormalizedPoint(point)
+        _bar = Nothing
         _selectedPoint = point
         _usePixelCoordinates = False
         _referenceColor = Color.FromArgb(color.R, color.G, color.B)
@@ -197,6 +246,7 @@ Public Class PixelWatchControl
             Throw New ArgumentOutOfRangeException(NameOf(pixel), "The pixel coordinates must be from 0 to 8191.")
         End If
         SetCoordinateValues(pixel.X, pixel.Y)
+        _bar = Nothing
         _usePixelCoordinates = True
         _referenceColor = Color.FromArgb(color.R, color.G, color.B)
         _hasPoint = True
@@ -248,6 +298,7 @@ Public Class PixelWatchControl
 
     Private Sub CoordinatesChanged(sender As Object, e As EventArgs)
         If _updatingCoordinates Then Return
+        _bar = Nothing
         _usePixelCoordinates = True
         _hasPoint = False
         UpdatePickedDisplay()
@@ -255,10 +306,14 @@ Public Class PixelWatchControl
     End Sub
 
     Private Sub UpdatePickedDisplay()
+        If _barSettings IsNot Nothing Then _barSettings.Enabled = _bar IsNot Nothing
         _swatch.BackColor = _referenceColor
         _pointLabel.Text = If(_hasPoint,
             $"{UiTheme.ToHex(_referenceColor)}   RGB {_referenceColor.R}, {_referenceColor.G}, {_referenceColor.B}",
             "No sampled color for these coordinates")
+        If _bar IsNot Nothing Then _pointLabel.Text = $"Bar ({_bar.StartX},{_bar.StartY}) to ({_bar.EndX},{_bar.EndY}) · {_bar.StartBelow}% → {_bar.RecoverTo}%"
+        If _displayOnly AndAlso _bar Is Nothing Then _pointLabel.Text = "No EXP area selected"
+        If _bar IsNot Nothing AndAlso _bar.SampleY.HasValue Then _pointLabel.Text = $"Area ({_bar.StartX},{_bar.StartY})–({_bar.EndX},{_bar.EndY}) · row {_bar.SampleY} · {UiTheme.ToHex(_referenceColor)}"
         If _targetSize.Width <= 0 OrElse _targetSize.Height <= 0 Then
             _coordinateStatus.Text = If(_usePixelCoordinates,
                 "Target size unavailable. Choose a target before sampling.",
@@ -287,6 +342,7 @@ Public Class PixelWatchControl
     End Property
 
     Public Sub SetEditingEnabled(enabled As Boolean, Optional allowLiveTiming As Boolean = False)
+        If _barActions IsNot Nothing Then _barActions.Enabled = enabled
         _enabled.Enabled = enabled
         _pick.Enabled = enabled
         _sample.Enabled = enabled
@@ -295,5 +351,66 @@ Public Class PixelWatchControl
         _key.Enabled = enabled
         _tolerance.Enabled = enabled
         _cooldown.Enabled = enabled OrElse allowLiveTiming
+    End Sub
+
+    Public Sub SetBar(area As Rectangle, fill As Drawing.Point, preview As Bitmap)
+        Dim bar = If(_bar?.Copy(), New BarCalibration With {
+            .StartBelow = If(_manaBar, 25, 40), .RecoverTo = If(_manaBar, 50, 65)})
+        bar.StartX = area.Left
+        bar.StartY = area.Top
+        bar.EndX = area.Right - 1
+        bar.EndY = area.Bottom - 1
+        bar.SampleY = fill.Y
+        bar.FullColors = Nothing
+        If Not area.Contains(fill) OrElse Not bar.Fits(preview.Size) Then Throw New ArgumentException("Choose a filled pixel inside the selected bar area.")
+        Dim color = preview.GetPixel(fill.X, fill.Y)
+        bar.FillArgb = color.ToArgb()
+        SetTargetSize(preview.Size)
+        SetSampledPixel(fill, color)
+        _bar = bar
+        UpdatePickedDisplay()
+        SetRuntimeStatus("Percentage mode ready.")
+    End Sub
+
+    Private Sub EditBarSettings()
+        If _bar Is Nothing Then Return
+        Using dialog As New Form With {.Text = Text & " thresholds", .StartPosition = FormStartPosition.CenterParent,
+            .FormBorderStyle = FormBorderStyle.FixedDialog, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            .Font = Font, .ShowInTaskbar = False, .MinimizeBox = False, .MaximizeBox = False}
+            Dim panel As New TableLayoutPanel With {.AutoSize = True, .ColumnCount = 2, .Dock = DockStyle.Fill, .Padding = New Padding(12)}
+            Dim low As New NumericUpDown With {.Minimum = 1, .Maximum = 100, .Value = _bar.StartBelow}
+            Dim target As New NumericUpDown With {.Minimum = low.Value, .Maximum = 100, .Value = _bar.RecoverTo}
+            AddHandler low.ValueChanged, Sub() target.Minimum = low.Value
+            panel.Controls.Add(OptionLabel("Start below (%)"), 0, 0)
+            panel.Controls.Add(low, 1, 0)
+            panel.Controls.Add(OptionLabel("Recover to (%)"), 0, 1)
+            panel.Controls.Add(target, 1, 1)
+            Using reserve As New NumericUpDown With {.Maximum = 100, .Value = _bar.ReserveBelow},
+                  skills As New CheckedListBox With {.CheckOnClick = True, .Height = 112}
+                If _manaBar Then
+                    panel.Controls.Add(OptionLabel("Reserve below (%, 0 = off)"), 0, 2)
+                    panel.Controls.Add(reserve, 1, 2)
+                    panel.Controls.Add(OptionLabel("Pause these repeat keys"), 0, 3)
+                    panel.Controls.Add(skills, 1, 3)
+                    For Each key In KeyPresserSettings.SupportedKeys
+                        skills.Items.Add(key, _bar.OffensiveKeys.Contains(key))
+                    Next
+                End If
+                Dim save As New ModernButton With {.Text = "Apply", .DialogResult = DialogResult.OK, .AutoSize = True}
+                Dim cancel As New ModernButton With {.Text = "Cancel", .DialogResult = DialogResult.Cancel, .AutoSize = True}
+                panel.Controls.Add(save, 0, 4)
+                panel.Controls.Add(cancel, 1, 4)
+                dialog.Controls.Add(panel)
+                dialog.CancelButton = cancel
+                UiTheme.Apply(dialog)
+                If dialog.ShowDialog(Me) <> DialogResult.OK OrElse IsDisposed Then Return
+                _bar.StartBelow = CInt(low.Value)
+                _bar.RecoverTo = CInt(target.Value)
+                _bar.ReserveBelow = CInt(reserve.Value)
+                _bar.OffensiveKeys = skills.CheckedItems.Cast(Of String)().ToArray()
+                UpdatePickedDisplay()
+                RaiseEvent BarSettingsChanged(Me, EventArgs.Empty)
+            End Using
+        End Using
     End Sub
 End Class

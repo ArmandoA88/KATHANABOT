@@ -1,6 +1,7 @@
 Imports System.Diagnostics
 Imports System.IO
 Imports System.Linq
+Imports System.Security.Cryptography
 
 Public Enum ExecutableRenameMode
     CreateCopy
@@ -10,6 +11,37 @@ End Enum
 Public NotInheritable Class ProcessRenameService
     Private Sub New()
     End Sub
+
+    Public Shared Function LauncherPath(source As String, slot As Long, processName As String) As String
+        Dim name = If(String.IsNullOrWhiteSpace(processName), $"HTLauncher-{slot}", processName.Trim())
+        If String.Equals(name, Path.GetFileName(source), StringComparison.OrdinalIgnoreCase) OrElse
+            String.Equals(name, Path.GetFileNameWithoutExtension(source), StringComparison.OrdinalIgnoreCase) Then Return Path.GetFullPath(source)
+        Return GetDestinationPath(source, name)
+    End Function
+
+    Public Shared Function StartLauncher(source As String, destination As String, Optional arguments As String = "") As Process
+        source = GetExecutablePath(source)
+        If Not String.Equals(Path.GetDirectoryName(destination), Path.GetDirectoryName(source), StringComparison.OrdinalIgnoreCase) Then
+            Throw New ArgumentException("The launcher copy must be in the game folder.")
+        End If
+        Using original = File.OpenRead(source)
+            If Not File.Exists(destination) Then
+                PrepareExecutable(source, Path.GetFileName(destination), ExecutableRenameMode.CreateCopy)
+            End If
+            Using image = File.OpenRead(destination)
+                If Not String.Equals(source, destination, StringComparison.OrdinalIgnoreCase) AndAlso
+                    Not SameImage(original, image) Then
+                    Throw New IOException("Process name already used by a different file. Choose a new name.")
+                End If
+                Return Process.Start(New ProcessStartInfo(destination, arguments) With {
+                    .WorkingDirectory = Path.GetDirectoryName(source), .UseShellExecute = False, .CreateNoWindow = True})
+            End Using
+        End Using
+    End Function
+
+    Friend Shared Function SameImage(original As Stream, image As Stream) As Boolean
+        Return original.Length = image.Length AndAlso SHA256.HashData(original).SequenceEqual(SHA256.HashData(image))
+    End Function
 
     Public Shared Function GetDestinationPath(sourcePath As String, newName As String) As String
         Dim source = GetExecutablePath(sourcePath)

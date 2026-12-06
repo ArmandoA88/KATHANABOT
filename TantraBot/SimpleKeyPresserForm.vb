@@ -26,12 +26,21 @@ Partial Public Class SimpleKeyPresserForm
         Public Property PressCount As Long
     End Class
 
+    Private NotInheritable Class RepeatIntervalEditor
+        Inherits NumericUpDown
+
+        Protected Overrides Sub OnMouseWheel(e As MouseEventArgs)
+            ' Consume scrolling before NumericUpDown can step the interval.
+            Dim wheel = TryCast(e, HandledMouseEventArgs)
+            If wheel IsNot Nothing Then wheel.Handled = True
+        End Sub
+    End Class
+
     Private Class PixelCaptureResult
+        Public Percentages(4) As Integer?
         Public Property Generation As Integer
-        Public Property HealthColor As Color?
-        Public Property ManaColor As Color?
-        Public Property HealthError As String
-        Public Property ManaError As String
+        Public Samples(4) As Color?
+        Public Errors(4) As String
         Public Property ClientSize As Size
         Public Property ErrorMessage As String
     End Class
@@ -65,26 +74,40 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _settingsSaveTimer As New System.Windows.Forms.Timer With {.Interval = 500}
     Private ReadOnly _rows As New Dictionary(Of String, KeyControls)
     Private ReadOnly _targets As New ModernComboBox With {.Dock = DockStyle.Fill, .DropDownStyle = ComboBoxStyle.DropDownList}
-    Private ReadOnly _refresh As New ModernButton With {.Text = "Refresh", .Width = 100, .Height = 34, .Anchor = AnchorStyles.Top Or AnchorStyles.Right}
+    Private ReadOnly _refresh As New ModernButton With {.Text = "Refresh", .AutoSize = True, .Anchor = AnchorStyles.Right}
     Private ReadOnly _background As New CheckBox With {.Text = "Send keys in the background", .AutoSize = True, .Checked = True}
-    Private Const NumberLaunchersLabel As String = "Auto-number HTLauncher windows (every second)"
+    Private Const NumberLaunchersLabel As String = "Auto-number HTLauncher windows"
     Private ReadOnly _numberLaunchers As New CheckBox With {.Text = NumberLaunchersLabel, .AutoSize = True, .Checked = True}
     Private ReadOnly _showFloating As New CheckBox With {.Text = "Show on/off button on the game", .AutoSize = True, .Checked = True}
     Private ReadOnly _offText As New TextBox With {.Dock = DockStyle.Fill, .MaxLength = 80, .Text = FloatingToggleForm.DefaultOffLabel, .AccessibleName = "Stopped button text"}
     Private ReadOnly _onText As New TextBox With {.Dock = DockStyle.Fill, .MaxLength = 80, .Text = FloatingToggleForm.DefaultOnLabel, .AccessibleName = "Running button text"}
-    Private ReadOnly _accentHex As New TextBox With {.Text = UiTheme.DefaultAccentHex, .MaxLength = 7, .Width = 115, .AccessibleName = "Accent color hex code"}
-    Private ReadOnly _accentStatus As New Label With {.Text = "Use a six-digit color such as #38BDF8.", .AutoSize = True, .Tag = "muted"}
     Private ReadOnly _runBadge As New Label With {.Text = "READY", .AutoSize = True, .Padding = New Padding(10, 5, 10, 5), .Font = New Font("Segoe UI", 9, FontStyle.Bold)}
     Private ReadOnly _summary As New Label With {.Text = "0 sent  /  0 keys  /  00:00", .AutoSize = True, .Tag = "muted", .Font = New Font("Consolas", 10)}
-    Private ReadOnly _modeHelp As New Label With {.AutoSize = True, .MaximumSize = New Size(610, 0)}
+    Private ReadOnly _optionTips As New ToolTip()
     Private ReadOnly _start As New ModernButton With {.Text = "Start", .AutoSize = True, .Width = 120}
     Private ReadOnly _stop As New ModernButton With {.Text = "Stop", .AutoSize = True, .Width = 120, .Enabled = False}
+    Private ReadOnly _accountRunScope As New Label With {.AutoSize = True, .Anchor = AnchorStyles.Left, .Tag = "muted", .Visible = False}
     Private ReadOnly _status As New Label With {.AutoSize = True, .Dock = DockStyle.Fill, .Text = "Ready. Choose a window and enable at least one key."}
     Private ReadOnly _hotkeyStatus As New Label With {.AutoSize = True, .Dock = DockStyle.Fill, .ForeColor = SystemColors.GrayText}
     Private ReadOnly _keyTable As New TableLayoutPanel
-    Private ReadOnly _healthWatch As New PixelWatchControl("Health / red bar", "9", Color.Red)
-    Private ReadOnly _manaWatch As New PixelWatchControl("Mana / blue bar", "0", Color.Blue)
-    Private ReadOnly _processRename As ProcessRenameControl
+    Private ReadOnly _healthWatch As New PixelWatchControl("Health / red bar", "9", Color.Red, allowBar:=True)
+    Private ReadOnly _manaWatch As New PixelWatchControl("Mana / blue bar", "0", Color.Blue, allowBar:=True, manaBar:=True)
+    Private _healthPercent As Integer?
+    Private ReadOnly _expWatch As New PixelWatchControl("Experience / EXP", "9", Color.Gold, allowBar:=True, displayOnly:=True)
+    Private _expPercent As Integer?
+    Private _manaPercent As Integer?
+    Private _barsReadAt As Long
+    Private Const BarReadingLifetimeMs As Long = 1500
+    Private ReadOnly _criticalWatch As New PixelWatchControl("Critical health", "8", Color.Red)
+    Private ReadOnly _disconnectWatch As New PixelWatchControl("Reconnect alert", "9", Color.White, alertOnly:=True)
+    Private _criticalState As PixelTriggerState
+    Private _deferUntil As Long
+    Private _manaPending As Boolean
+    Private _disconnectMatches As Integer
+    Private _disconnectMisses As Integer
+    Private _disconnectActive As Boolean
+    Private _lastHeal As DateTime?
+    Private _lastMana As DateTime?
     Private _settings As New KeyPresserSettings
     Private _schedule As KeyPressSchedule
     Private _target As WindowChoice
@@ -117,7 +140,6 @@ Partial Public Class SimpleKeyPresserForm
         _boundLauncher = launcher
         If workspace Is Nothing Then
             _launcherLogin = New LauncherLoginControl
-            _processRename = New ProcessRenameControl
         Else
             _loginWindows = workspace._loginWindows
             _settingsPath = Path.Combine(Path.GetDirectoryName(workspace._settingsPath), "games", launcher.Number.ToString() & ".json")
@@ -130,8 +152,13 @@ Partial Public Class SimpleKeyPresserForm
         MinimumSize = New Size(760, 640)
         StartPosition = FormStartPosition.CenterScreen
         BuildUi()
-        AddHandler _start.Click, Sub() StartPressing()
-        AddHandler _stop.Click, Sub() StopPressing("Stopped.")
+        If _workspace Is Nothing Then
+            AddHandler _start.Click, Sub() RunFromGeneral(True)
+            AddHandler _stop.Click, Sub() RunFromGeneral(False)
+        Else
+            AddHandler _start.Click, Sub() StartPressing()
+            AddHandler _stop.Click, Sub() StopPressing("Stopped.")
+        End If
         AddHandler _refresh.Click, Sub() RefreshWindows()
         AddHandler _timer.Tick, AddressOf OnTimerTick
         AddHandler _overlayTimer.Tick, Sub() UpdateFloatingVisibility()
@@ -153,10 +180,13 @@ Partial Public Class SimpleKeyPresserForm
             End Sub
         AddHandler _offText.TextChanged, Sub() ApplyButtonLabels()
         AddHandler _onText.TextChanged, Sub() ApplyButtonLabels()
-        AddHandler _accentHex.TextChanged, Sub() ApplyAccentColor()
         AddHandler _healthWatch.TimingChanged, Sub() ApplyLiveTimings()
         AddHandler _manaWatch.TimingChanged, Sub() ApplyLiveTimings()
-        If _processRename IsNot Nothing Then AddHandler _processRename.UseSelectedProcessRequested, AddressOf UseSelectedExecutable
+        AddHandler _criticalWatch.TimingChanged, Sub() ApplyLiveTimings()
+        For Each watch In {_criticalWatch, _disconnectWatch}
+            AddHandler watch.PickRequested, Async Sub() Await PickPixelAsync(watch, watch.Text)
+            AddHandler watch.SampleRequested, Async Sub() Await PickPixelAsync(watch, watch.Text, sampleCoordinates:=True)
+        Next
         AddHandler _background.CheckedChanged, Sub() UpdateModeHelp()
         AddHandler _showFloating.CheckedChanged,
             Sub()
@@ -165,6 +195,10 @@ Partial Public Class SimpleKeyPresserForm
                 SaveSettings()
             End Sub
         AddHandler _healthWatch.PickRequested, Async Sub() Await PickPixelAsync(_healthWatch, "Health / red bar")
+        For Each watch In {_healthWatch, _manaWatch, _expWatch}
+            AddHandler watch.BarPickRequested, Async Sub() Await PickPixelAsync(watch, watch.Text, markBar:=True)
+            AddHandler watch.BarSettingsChanged, Sub() SaveSettings()
+        Next
         AddHandler _manaWatch.PickRequested, Async Sub() Await PickPixelAsync(_manaWatch, "Mana / blue bar")
         AddHandler _healthWatch.SampleRequested, Async Sub() Await PickPixelAsync(_healthWatch, "Health / red bar", sampleCoordinates:=True)
         AddHandler _manaWatch.SampleRequested, Async Sub() Await PickPixelAsync(_manaWatch, "Mana / blue bar", sampleCoordinates:=True)
@@ -179,213 +213,171 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub BuildUi()
         Dim layout As New TableLayoutPanel With {
-            .Dock = DockStyle.Fill, .Padding = New Padding(20), .ColumnCount = 1, .RowCount = 8, .Tag = "canvas"
+            .Dock = DockStyle.Fill, .Padding = New Padding(8, 4, 8, 6), .ColumnCount = 1, .RowCount = 6, .Tag = "canvas"
         }
         layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
-        For index = 0 To 7
-            layout.RowStyles.Add(New RowStyle(If(index = 4, SizeType.Percent, SizeType.AutoSize), If(index = 4, 100, 0)))
+        For index = 0 To 5
+            layout.RowStyles.Add(New RowStyle(If(index = 2, SizeType.Percent, SizeType.AutoSize), If(index = 2, 100, 0)))
         Next
-        Dim header As New FlowLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .Margin = New Padding(0, 0, 0, 4)}
+        Dim header As New TableLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .Margin = Padding.Empty,
+            .ColumnCount = 6, .RowCount = 1}
+        For index = 0 To 5
+            header.ColumnStyles.Add(New ColumnStyle(If(index = 3, SizeType.Percent, SizeType.AutoSize), If(index = 3, 100, 0)))
+        Next
         header.Controls.Add(New Label With {
-            .Text = If(_boundLauncher Is Nothing, "NeoBot", $"Game {_boundLauncher?.Number}"), .Font = New Font("Segoe UI", 24, FontStyle.Bold),
-            .AutoSize = True, .Margin = New Padding(0, 0, 10, 2)
-        })
-        _runBadge.Margin = New Padding(10, 10, 10, 0)
-        _summary.Margin = New Padding(14, 16, 0, 0)
-        header.Controls.AddRange({_runBadge, _summary})
+            .Text = If(_boundLauncher Is Nothing, "NeoBot", $"Game {_boundLauncher?.Number}"), .Font = New Font("Segoe UI", 15, FontStyle.Bold),
+            .AutoSize = True, .Anchor = AnchorStyles.Left, .Margin = New Padding(0, 0, 8, 0)
+        }, 0, 0)
+        _runBadge.Anchor = AnchorStyles.Left
+        _summary.Anchor = AnchorStyles.Left
+        _summary.Margin = New Padding(6, 0, 12, 0)
+        header.Controls.Add(_runBadge, 1, 0)
+        header.Controls.Add(_summary, 2, 0)
         layout.Controls.Add(header, 0, 0)
-        layout.Controls.Add(New Label With {
-            .Text = If(_boundLauncher Is Nothing, "Manual target and shared settings", $"HTLauncher · PID {_boundLauncher?.Pid}"),
-            .AutoSize = True, .Tag = "muted", .Margin = New Padding(0, 0, 0, 16)
-        }, 0, 1)
-        Dim windowRow As New TableLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 2, .RowCount = 1, .Padding = New Padding(10), .Tag = "card", .Margin = New Padding(0, 0, 0, 10)}
-        windowRow.RowStyles.Add(New RowStyle(SizeType.AutoSize))
-        windowRow.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
-        windowRow.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
         _targets.AccessibleName = "Target window"
         _targets.DropDownWidth = 800
-        windowRow.Controls.Add(_targets, 0, 0)
-        windowRow.Controls.Add(_refresh, 1, 0)
-        layout.Controls.Add(windowRow, 0, 2)
+        _targets.Dock = DockStyle.None
+        _targets.Anchor = AnchorStyles.Left Or AnchorStyles.Right
+        header.Controls.Add(_targets, 3, 0)
+        header.Controls.Add(_refresh, 4, 0)
+        _targets.Visible = _workspace Is Nothing
+        _refresh.Visible = _workspace Is Nothing
+        If _boundLauncher IsNot Nothing Then
+            header.Controls.Add(New Label With {.Text = $"HTLauncher · PID {_boundLauncher.Pid}", .Tag = "muted",
+                .AutoSize = True, .Anchor = AnchorStyles.Right}, 5, 0)
+        End If
         Dim modePanel As New FlowLayoutPanel With {
-            .Dock = DockStyle.Fill, .AutoSize = True, .FlowDirection = FlowDirection.TopDown,
-            .WrapContents = False, .Tag = "card", .Padding = New Padding(10), .Margin = New Padding(0, 0, 0, 14)
+            .Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = True, .Tag = "card",
+            .Padding = New Padding(4, 0, 4, 0), .Margin = New Padding(0, 0, 0, 3)
         }
         modePanel.Controls.Add(_background)
-        modePanel.Controls.Add(_modeHelp)
         modePanel.Controls.Add(_showFloating)
         modePanel.Controls.Add(_numberLaunchers)
+        _optionTips.SetToolTip(_numberLaunchers, "Check every second and assign each new game the lowest available number.")
         _numberLaunchers.Visible = _workspace Is Nothing
-        windowRow.Visible = _workspace Is Nothing
-        layout.Controls.Add(modePanel, 0, 3)
+        layout.Controls.Add(modePanel, 0, 1)
 
-        Dim keyScroll As New Panel With {.Dock = DockStyle.Fill, .AutoScroll = True, .Margin = New Padding(0, 0, 0, 8)}
+        ' Fill each group downwards: 1–5, 6–0, then E/R/F.
+        Const keysPerGroup = 5
         _keyTable.Dock = DockStyle.Top
         _keyTable.AutoSize = True
-        _keyTable.ColumnCount = 4
-        _keyTable.RowCount = KeyPresserSettings.SupportedKeys.Count + 1
-        _keyTable.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 70))
-        _keyTable.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 70))
-        _keyTable.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
-        _keyTable.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 90))
-        Dim headings = {"Key", "Use", "Every (seconds)", "Sent"}
-        For column = 0 To headings.Length - 1
-            _keyTable.Controls.Add(New Label With {
-                .Text = headings(column), .AutoSize = True, .Font = New Font(Font, FontStyle.Bold),
-                .Margin = New Padding(8, 10, 8, 12), .Tag = "muted"
-            }, column, 0)
+        _keyTable.AutoSizeMode = AutoSizeMode.GrowAndShrink
+        _keyTable.Padding = New Padding(4)
+        _keyTable.RowCount = keysPerGroup + 1
+        _keyTable.ColumnCount = 9
+        Dim headings = {"Key", "Every (s)", "Sent"}
+        Dim widths = {24.0F, 46.0F, 30.0F}
+        For group = 0 To 2
+            For column = 0 To headings.Length - 1
+                _keyTable.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, widths(column)))
+                _keyTable.Controls.Add(New Label With {
+                    .Text = headings(column), .AutoSize = True, .Font = New Font(Font, FontStyle.Bold),
+                    .Margin = New Padding(6, 1, 2, 2), .Tag = "muted"
+                }, group * 3 + column, 0)
+            Next
         Next
-        Dim rowIndex = 1
-        For Each key In KeyPresserSettings.SupportedKeys
+        For row = 0 To keysPerGroup
+            _keyTable.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+        Next
+        For index = 0 To KeyPresserSettings.SupportedKeys.Count - 1
+            Dim key = KeyPresserSettings.SupportedKeys(index)
+            Dim column = (index \ keysPerGroup) * 3
+            Dim row = (index Mod keysPerGroup) + 1
             Dim controls As New KeyControls With {
-                .EnabledBox = New CheckBox With {.AutoSize = True, .AccessibleName = $"Enable {key}", .Anchor = AnchorStyles.Left},
-                .Interval = New NumericUpDown With {
+                .EnabledBox = New CheckBox With {.Text = key, .AutoSize = True, .AccessibleName = $"Enable {key}",
+                    .Margin = New Padding(6, 1, 1, 1), .Anchor = AnchorStyles.Left},
+                .Interval = New RepeatIntervalEditor With {
                     .Minimum = 0.1D, .Maximum = 86400D, .DecimalPlaces = 1, .Increment = 0.5D,
-                    .Value = 3D, .Width = 160, .Margin = New Padding(8, 5, 8, 5), .Enabled = False, .AccessibleName = $"Interval for {key} in seconds"
+                    .Value = 3D, .Dock = DockStyle.Fill, .Margin = New Padding(6, 1, 4, 1), .Enabled = False, .AccessibleName = $"Interval for {key} in seconds"
                 },
-                .CountLabel = New Label With {.Text = "0", .AutoSize = True, .Anchor = AnchorStyles.Left, .Tag = "accent", .Font = New Font("Consolas", 11)}
+                .CountLabel = New Label With {.Text = "0", .AutoSize = False, .AutoEllipsis = True, .Dock = DockStyle.Fill,
+                    .TextAlign = ContentAlignment.MiddleLeft, .Margin = New Padding(6, 1, 2, 1), .Tag = "accent"}
             }
             AddHandler controls.EnabledBox.CheckedChanged, Sub() controls.Interval.Enabled = controls.EnabledBox.Checked
             AddHandler controls.Interval.ValueChanged, Sub() ApplyLiveTimings()
             _rows.Add(key, controls)
-            _keyTable.RowStyles.Add(New RowStyle(SizeType.AutoSize))
-            _keyTable.Controls.Add(New Label With {
-                .Text = key, .Font = New Font("Consolas", 11, FontStyle.Bold), .Width = 44, .Height = 30,
-                .AutoSize = False, .TextAlign = ContentAlignment.MiddleCenter, .Anchor = AnchorStyles.Left, .Tag = "keycap", .Margin = New Padding(8, 5, 8, 5)
-            }, 0, rowIndex)
-            _keyTable.Controls.Add(controls.EnabledBox, 1, rowIndex)
-            _keyTable.Controls.Add(controls.Interval, 2, rowIndex)
-            _keyTable.Controls.Add(controls.CountLabel, 3, rowIndex)
-            rowIndex += 1
+            _keyTable.Controls.Add(controls.EnabledBox, column, row)
+            _keyTable.Controls.Add(controls.Interval, column + 1, row)
+            _keyTable.Controls.Add(controls.CountLabel, column + 2, row)
         Next
-        keyScroll.Controls.Add(_keyTable)
-        Dim featureTabs As New ModernTabControl With {.Dock = DockStyle.Fill, .Margin = New Padding(0, 0, 0, 10)}
+        Dim featureTabs As New ModernTabControl With {.Multiline = True, .Dock = DockStyle.Fill, .Margin = New Padding(0, 0, 0, 10)}
+        If _workspace Is Nothing Then featureTabs.TabPages.Add(BuildDashboardTab())
         Dim repeatTab As New TabPage("Repeat keys")
-        repeatTab.Controls.Add(keyScroll)
-        repeatTab.Controls.Add(New Label With {
-            .Text = "Intervals stay editable while running. Press Enter or leave the field to apply typed times.",
-            .AutoSize = True, .Dock = DockStyle.Bottom, .Padding = New Padding(6), .Tag = "muted"
-        })
+        repeatTab.Controls.Add(_keyTable)
+        Dim repeatMatch As New ModernButton With {.Text = "Match to tabs…", .AutoSize = True, .Anchor = AnchorStyles.Left,
+            .AccessibleName = "Match repeat keys to tabs"}
+        _keyTable.Controls.Add(repeatMatch, 6, keysPerGroup)
+        _keyTable.SetColumnSpan(repeatMatch, 3)
+        AddHandler repeatMatch.Click, Sub() ShowRepeatMatch()
         Dim pixelTab As New TabPage("Auto heal / mana")
         Dim pixelScroll As New Panel With {.Dock = DockStyle.Fill, .AutoScroll = True}
         Dim pixelLayout As New FlowLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .WrapContents = True, .Padding = New Padding(8)}
         _healthWatch.Margin = New Padding(3, 3, 7, 8)
         _manaWatch.Margin = New Padding(3, 3, 7, 8)
-        pixelLayout.Controls.AddRange({_healthWatch, _manaWatch})
+        pixelLayout.Controls.AddRange({_healthWatch, _manaWatch, _criticalWatch, _disconnectWatch, _expWatch})
         Dim pixelHelp As New Label With {
-            .Text = "Pick each pixel while its bar is filled. Three changed samples trigger the chosen key; it repeats at the cooldown while low. Auto keys are excluded from Repeat keys.",
+            .Text = "For percentages, mark the entire bar area and click its filled color. For a single-pixel rule, pick a filled threshold point. Place the critical point nearer the empty end than the low-health point.",
             .AutoSize = True, .MaximumSize = New Size(820, 0), .Tag = "muted", .Margin = New Padding(3, 8, 3, 8)
         }
         pixelLayout.Controls.Add(pixelHelp)
         pixelLayout.SetFlowBreak(_manaWatch, True)
+        pixelLayout.SetFlowBreak(_disconnectWatch, True)
+        pixelLayout.SetFlowBreak(_expWatch, True)
         AddHandler pixelScroll.SizeChanged,
             Sub()
                 Dim available = Math.Max(440, pixelScroll.ClientSize.Width - 24)
                 Dim cardWidth = If(available >= 860, (available - 24) \ 2, available - 12)
                 _healthWatch.Width = cardWidth
                 _manaWatch.Width = cardWidth
+                _criticalWatch.Width = cardWidth
+                _disconnectWatch.Width = cardWidth
+                _expWatch.Width = cardWidth
                 pixelHelp.MaximumSize = New Size(available - 12, 0)
             End Sub
         pixelScroll.Controls.Add(pixelLayout)
         pixelTab.Controls.Add(pixelScroll)
+        Dim toolbar As New FlowLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .WrapContents = False,
+            .Padding = New Padding(8, 2, 8, 0)}
+        Dim recoveryMatch As New ModernButton With {.Text = "Match to tabs…", .AutoSize = True, .Tag = "primary",
+            .AccessibleName = "Match heal and mana to tabs"}
+        AddHandler recoveryMatch.Click, Sub() ShowRecoveryMatch()
+        toolbar.Controls.Add(recoveryMatch)
+        pixelTab.Controls.Add(toolbar)
         featureTabs.TabPages.AddRange({repeatTab, pixelTab})
-        Dim buttonTextTab As New TabPage("Button text")
-        Dim textLayout As New TableLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .ColumnCount = 2, .Padding = New Padding(10)}
-        textLayout.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-        textLayout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
-        textLayout.Controls.Add(New Label With {.Text = "Stopped / OFF", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 0)
-        textLayout.Controls.Add(_offText, 1, 0)
-        textLayout.Controls.Add(New Label With {.Text = "Running / ON", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 1)
-        textLayout.Controls.Add(_onText, 1, 1)
-        Dim textHelp As New Label With {
-            .Text = "Edit either label while the bot runs. Changes apply immediately and save automatically. Blank labels use the defaults.",
-            .AutoSize = True, .MaximumSize = New Size(560, 0), .Margin = New Padding(3, 10, 3, 3)
-        }
-        textLayout.Controls.Add(textHelp, 0, 2)
-        textLayout.SetColumnSpan(textHelp, 2)
-        buttonTextTab.Controls.Add(textLayout)
-        featureTabs.TabPages.Add(buttonTextTab)
+        featureTabs.TabPages.Add(BuildProfileTab())
         If _workspace Is Nothing Then
-            Dim processTab As New TabPage("Rename process")
-            processTab.Controls.Add(_processRename)
-            featureTabs.TabPages.Add(processTab)
-            featureTabs.TabPages.Add(BuildAppearanceTab())
             Dim loginTab As New TabPage("Launcher login")
             loginTab.Controls.Add(_launcherLogin)
             featureTabs.TabPages.Add(loginTab)
         End If
-        layout.Controls.Add(featureTabs, 0, 4)
+        layout.Controls.Add(featureTabs, 0, 2)
         Dim buttons As New FlowLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .Tag = "card", .Padding = New Padding(8), .Margin = New Padding(0, 0, 0, 10)}
         _start.Tag = "primary"
         _stop.Tag = "danger"
-        buttons.Controls.AddRange({_start, _stop})
-        layout.Controls.Add(buttons, 0, 5)
+        buttons.Controls.AddRange({_start, _stop, _accountRunScope})
+        layout.Controls.Add(buttons, 0, 3)
         _status.MaximumSize = New Size(610, 0)
-        layout.Controls.Add(_status, 0, 6)
+        layout.Controls.Add(_status, 0, 4)
         _hotkeyStatus.Text = "Ctrl+Shift or F8 toggles the active game or selected tab. F10 stops all games."
         _hotkeyStatus.MaximumSize = New Size(610, 0)
         _hotkeyStatus.Margin = New Padding(0, 8, 0, 0)
         _hotkeyStatus.Tag = "muted"
-        layout.Controls.Add(_hotkeyStatus, 0, 7)
+        layout.Controls.Add(_hotkeyStatus, 0, 5)
         Controls.Add(layout)
     End Sub
 
-    Private Function BuildAppearanceTab() As TabPage
-        Dim tab As New TabPage("Appearance")
-        Dim layout As New FlowLayoutPanel With {.Dock = DockStyle.Fill, .AutoScroll = True, .FlowDirection = FlowDirection.TopDown, .WrapContents = False, .Padding = New Padding(16)}
-        layout.Controls.Add(New Label With {.Text = "Make it yours", .Font = New Font(Font.FontFamily, 16, FontStyle.Bold), .AutoSize = True, .Margin = New Padding(3, 3, 3, 12)})
-        layout.Controls.Add(New Label With {.Text = "Accent color · #RRGGBB", .AutoSize = True, .Tag = "muted"})
-        Dim row As New FlowLayoutPanel With {.AutoSize = True}
-        row.Controls.Add(_accentHex)
-        Dim pick As New ModernButton With {.Text = "Choose color...", .AutoSize = True}
-        AddHandler pick.Click,
-            Sub()
-                Using chooser As New ColorDialog With {.Color = UiTheme.Accent, .FullOpen = True}
-                    If chooser.ShowDialog(Me) = DialogResult.OK Then _accentHex.Text = UiTheme.ToHex(chooser.Color)
-                End Using
-            End Sub
-        row.Controls.Add(pick)
-        layout.Controls.Add(row)
-        layout.Controls.Add(_accentStatus)
-        layout.Controls.Add(New Label With {.Text = "Color guide", .Font = New Font(Font, FontStyle.Bold), .AutoSize = True, .Margin = New Padding(3, 24, 3, 8)})
-        For Each item In {("Running / ready", UiTheme.Success), ("Waiting / paused", UiTheme.Warning), ("Health / heal", UiTheme.Health), ("Mana / recovery", UiTheme.Mana)}
-            Dim legend As New FlowLayoutPanel With {.AutoSize = True, .Margin = New Padding(3, 3, 3, 7)}
-            legend.Controls.Add(New Panel With {.Width = 24, .Height = 20, .BackColor = item.Item2, .Tag = "color-swatch"})
-            legend.Controls.Add(New Label With {.Text = item.Item1 & "   " & UiTheme.ToHex(item.Item2), .AutoSize = True, .Margin = New Padding(8, 1, 3, 3)})
-            layout.Controls.Add(legend)
-        Next
-        layout.Controls.Add(New Label With {.Text = "The game widget shows extra details as you resize it. Drag its header to move it and its lower-right corner to resize.", .AutoSize = True, .MaximumSize = New Size(600, 0), .Tag = "muted", .Margin = New Padding(3, 20, 3, 3)})
-        tab.Controls.Add(layout)
-        Return tab
-    End Function
-
     Private Sub ApplyModernTheme()
         UiTheme.Apply(Me)
-        _modeHelp.ForeColor = UiTheme.Muted
         UpdateDashboard()
         _floatingToggle?.Invalidate()
     End Sub
 
-    Private Sub ApplyAccentColor()
-        If _loadingUi OrElse IsDisposed OrElse Disposing Then Return
-        Dim color As Color
-        If Not UiTheme.TryParseHex(_accentHex.Text, color) Then
-            _accentStatus.Text = "Enter a complete hex color, for example #38BDF8."
-            _accentStatus.ForeColor = UiTheme.Warning
-            Return
-        End If
-        _settings.AccentColorHex = UiTheme.ToHex(color)
-        UiTheme.SetAccent(color)
-        ApplyModernTheme()
-        _accentStatus.Text = _settings.AccentColorHex & " applied · saved automatically"
-        _accentStatus.ForeColor = UiTheme.Success
-        QueueSettingsSave()
-    End Sub
-
     Private Sub UpdateModeHelp()
-        _modeHelp.Text = If(_background.Checked,
+        Dim help = If(_background.Checked,
             "Keep using other windows while keys go to the selected target. Some games ignore background key messages.",
             "Start brings the target to the front. Switching windows or holding Ctrl, Alt, Shift, or Win pauses the timers.")
+        _optionTips.SetToolTip(_background, help)
+        _background.AccessibleDescription = help
     End Sub
 
     Protected Overrides Sub OnLoad(e As EventArgs)
@@ -406,6 +398,22 @@ Partial Public Class SimpleKeyPresserForm
             Dim source = _settingsPath
             If _workspace IsNot Nothing AndAlso Not File.Exists(source) Then source = _workspace._settingsPath
             _settings = KeyPresserSettings.Load(source)
+            If source <> _settingsPath Then
+                _settings.Nickname = ""
+                _settings.Rules = KeyPresserSettings.CreateDefaultRules()
+                _settings.HealthPixel = PixelTriggerRule.HealthDefault()
+                _settings.ManaPixel = PixelTriggerRule.ManaDefault()
+                _settings.CriticalPixel = PixelTriggerRule.CriticalDefault()
+            End If
+            If _workspace Is Nothing Then
+                Dim folder = Path.Combine(Path.GetDirectoryName(_settingsPath), "games")
+                If Directory.Exists(folder) Then
+                    For Each file In Directory.EnumerateFiles(folder, "*.json")
+                        Dim slot As Long
+                        If Long.TryParse(Path.GetFileNameWithoutExtension(file), slot) AndAlso slot > 0 Then _knownNicknames(slot) = Nothing
+                    Next
+                End If
+            End If
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is System.Text.Json.JsonException
             _status.Text = "Saved settings could not be loaded. Using defaults."
         End Try
@@ -415,26 +423,21 @@ Partial Public Class SimpleKeyPresserForm
             _launcherLogin.LoadAccounts(_settings)
         Else
             _settings.LauncherAccounts.Clear()
+            _settings.LauncherProcessNames.Clear()
             _settings.LoginLauncherPath = ""
             _settings.AccentColorHex = _workspace._settings.AccentColorHex
         End If
         _showFloating.Checked = _settings.FloatingButtonVisible
         _offText.Text = _settings.FloatingButtonOffText
         _onText.Text = _settings.FloatingButtonOnText
-        _accentHex.Text = _settings.AccentColorHex
         Dim accent As Color
         If UiTheme.TryParseHex(_settings.AccentColorHex, accent) Then UiTheme.SetAccent(accent)
-        _healthWatch.LoadRule(_settings.HealthPixel)
-        _manaWatch.LoadRule(_settings.ManaPixel)
-        For Each rule In _settings.Rules
-            _rows(rule.Key).Interval.Value = rule.IntervalSeconds
-            _rows(rule.Key).EnabledBox.Checked = rule.Enabled
-        Next
+        LoadProfileControls()
         If _boundLauncher Is Nothing Then
             RefreshWindows()
         Else
             _targets.Items.Add(New WindowChoice With {.Handle = _boundLauncher.Handle, .ProcessId = _boundLauncher.Pid,
-                .ProcessName = "HTLauncher", .Title = _boundLauncher.Number.ToString()})
+                .ProcessName = If(_boundLauncher.ProcessName, "HTLauncher"), .Title = _boundLauncher.Number.ToString()})
             _targets.SelectedIndex = 0
             _status.Text = $"Ready for game {_boundLauncher.Number}."
         End If
@@ -493,13 +496,27 @@ Partial Public Class SimpleKeyPresserForm
         Try
             Dim numbering = _numberLaunchers.Checked
             Dim executable = _settings.LoginLauncherPath
+            Dim paths As New Dictionary(Of Long, String)
+            If File.Exists(executable) Then
+                For Each slot In _settings.LauncherAccounts.Keys
+                    Try
+                        paths(slot) = ProcessRenameService.LauncherPath(executable, slot, _settings.LauncherProcessNames.GetValueOrDefault(slot))
+                    Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is UnauthorizedAccessException
+                        ' Keep other accounts usable if a saved name is invalid.
+                    End Try
+                Next
+            End If
             Dim result = Await Task.Run(Function() _launcherNumbers.Scan(token, assignNumbers:=numbering, launchSlots:=slots,
-                startInstance:=Function() Process.Start(New ProcessStartInfo(executable) With {
-                    .UseShellExecute = False, .WorkingDirectory = Path.GetDirectoryName(executable)})))
+                launcherPaths:=paths, sourceExecutable:=executable, startInstance:=Function(slot)
+                    Dim path As String = Nothing
+                    If Not paths.TryGetValue(slot, path) Then Throw New IOException("Check the launcher path and process name.")
+                    Return ProcessRenameService.StartLauncher(executable, path)
+                End Function))
             If token.IsCancellationRequested OrElse IsDisposed OrElse Disposing Then Return
             _numberLaunchers.Text = If(result.FailedCount = 0, NumberLaunchersLabel,
                 NumberLaunchersLabel & " — could not rename a window")
             If SyncGameTabs(result.OpenWindows) OrElse result.WindowsChanged Then RefreshWindows()
+            RefreshAccountDashboard()
             For Each entry In result.LaunchStatus
                 _launcherLogin.SetSlotStatus(entry.Key, entry.Value)
             Next
@@ -525,7 +542,7 @@ Partial Public Class SimpleKeyPresserForm
         _loginWindows(launcher.Number) = launcher
         Try
             _launcherLogin.SetSlotStatus(launcher.Number, "Waiting for game")
-            Dim sent = Await LauncherLogin.SendAsync(launcher, _settings.LoginLauncherPath, encrypted, token)
+            Dim sent = Await LauncherLogin.SendAsync(launcher, If(launcher.LaunchedPath, _settings.LoginLauncherPath), encrypted, token)
             If Not IsDisposed AndAlso Not token.IsCancellationRequested AndAlso _loginWindows.GetValueOrDefault(launcher.Number) Is launcher Then
                 _launcherLogin.SetSlotStatus(launcher.Number, If(sent, "Sequence sent", "Check launcher"))
             End If
@@ -538,10 +555,13 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub SaveLauncherAccounts()
         Dim accounts As Dictionary(Of Long, String) = Nothing
+        Dim names As Dictionary(Of Long, String) = Nothing
         Dim executable As String = Nothing
-        If Not _launcherLogin.TryReadAccounts(accounts, executable) Then Return
+        If Not _launcherLogin.TryReadAccounts(accounts, executable, names) Then Return
         Dim previous = _settings.LauncherAccounts
         Dim previousPath = _settings.LoginLauncherPath
+        Dim previousNames = _settings.LauncherProcessNames
+        _settings.LauncherProcessNames = names
         _settings.LauncherAccounts = accounts
         _settings.LoginLauncherPath = executable
         If SaveSettings() Then
@@ -550,6 +570,7 @@ Partial Public Class SimpleKeyPresserForm
         Else
             _settings.LauncherAccounts = previous
             _settings.LoginLauncherPath = previousPath
+            _settings.LauncherProcessNames = previousNames
             _launcherLogin.SetNotice("Could not save accounts. Check the settings folder and try again.")
         End If
     End Sub
@@ -598,6 +619,7 @@ Partial Public Class SimpleKeyPresserForm
     Private Function BuildWidgetInfo() As WidgetInfo
         Dim selected = If(_running, _target, TryCast(_targets.SelectedItem, WindowChoice))
         Dim keys As New HashSet(Of String)(_settings.EffectiveRepeatRules().Where(Function(rule) rule.Enabled).Select(Function(rule) rule.Key))
+        If _settings.CriticalPixel.Enabled Then keys.Add(_settings.CriticalPixel.Key)
         If _settings.HealthPixel.Enabled Then keys.Add(_settings.HealthPixel.Key)
         If _settings.ManaPixel.Enabled Then keys.Add(_settings.ManaPixel.Key)
         Dim activity = If(_running, "RUNNING", "READY")
@@ -607,7 +629,7 @@ Partial Public Class SimpleKeyPresserForm
         Return New WidgetInfo With {
             .TargetName = If(selected Is Nothing, "Choose a game", $"{selected.ProcessName} · {selected.ProcessId}"),
             .DeliveryMode = If(_settings.BackgroundMode, "BACKGROUND", "FOREGROUND"),
-            .Activity = activity,
+            .Activity = If(_disconnectActive, "RECONNECT", activity),
             .ActiveKeyCount = keys.Count,
             .SentCount = _rows.Values.Sum(Function(row) row.PressCount),
             .Elapsed = If(_running, TimeSpan.FromMilliseconds(Math.Max(0, _clock.ElapsedMilliseconds - _sessionStart)), _sessionElapsed),
@@ -617,10 +639,14 @@ Partial Public Class SimpleKeyPresserForm
     End Function
 
     Private Function PixelWidgetSummary(rule As PixelTriggerRule, watch As PixelWatchControl) As String
-        If Not rule.Enabled Then Return "OFF"
+        If Not rule.NeedsSample() Then Return "OFF"
         If Not rule.HasPoint Then Return "SETUP"
         If Not _running Then Return rule.Key & " · READY"
         Dim status = watch.RuntimeStatus
+        If rule.Bar IsNot Nothing Then
+            Dim separator = status.IndexOf("%"c)
+            If separator > 0 AndAlso Char.IsDigit(status(0)) Then Return status.Substring(0, separator + 1)
+        End If
         If status.StartsWith("Color matches", StringComparison.Ordinal) Then Return rule.Key & " · MATCH"
         If status.StartsWith("Color changed", StringComparison.Ordinal) Then Return rule.Key & If(status.Contains("confirming", StringComparison.Ordinal), " · CHECK", " · LOW")
         Return rule.Key & " · WAIT"
@@ -709,27 +735,6 @@ Partial Public Class SimpleKeyPresserForm
         If choices.Count = 0 Then _status.Text = "No target windows found. Open the target application, then Refresh."
     End Sub
 
-    Private Sub UseSelectedExecutable(sender As Object, e As EventArgs)
-        Dim selected = TryCast(_targets.SelectedItem, WindowChoice)
-        If selected Is Nothing OrElse Not KeyPresserInput.IsValidTarget(selected.Handle, selected.ProcessId) Then
-            _processRename.ShowStatus("Choose an available process in the target list, or Browse EXE.")
-            Return
-        End If
-        Try
-            Using targetProcess = Process.GetProcessById(selected.ProcessId)
-                Dim moduleInfo = targetProcess.MainModule
-                If moduleInfo Is Nothing Then
-                    _processRename.ShowStatus("Windows could not read that process's executable. Use Browse EXE.")
-                Else
-                    _processRename.SetSourceExecutable(moduleInfo.FileName)
-                End If
-            End Using
-        Catch ex As Exception When TypeOf ex Is ArgumentException OrElse TypeOf ex Is InvalidOperationException OrElse
-            TypeOf ex Is NotSupportedException OrElse TypeOf ex Is System.ComponentModel.Win32Exception
-            _processRename.ShowStatus("Could not read the executable: " & ex.Message & " Use Browse EXE.")
-        End Try
-    End Sub
-
     Private Sub UpdatePixelTargetSize()
         Dim selected = TryCast(_targets.SelectedItem, WindowChoice)
         Dim client As NativeMethods.RECT
@@ -740,6 +745,9 @@ Partial Public Class SimpleKeyPresserForm
         End If
         _healthWatch.SetTargetSize(clientSize)
         _manaWatch.SetTargetSize(clientSize)
+        _criticalWatch.SetTargetSize(clientSize)
+        _disconnectWatch.SetTargetSize(clientSize)
+        _expWatch.SetTargetSize(clientSize)
     End Sub
 
     Private Function IsPixelCaptureCurrent(selected As WindowChoice, capturedSize As Size) As Boolean
@@ -757,14 +765,13 @@ Partial Public Class SimpleKeyPresserForm
         _settings.FloatingButtonVisible = _showFloating.Checked
         _settings.FloatingButtonOffText = FloatingToggleForm.NormalizeLabel(_offText.Text, FloatingToggleForm.DefaultOffLabel)
         _settings.FloatingButtonOnText = FloatingToggleForm.NormalizeLabel(_onText.Text, FloatingToggleForm.DefaultOnLabel)
-        Dim accent As Color
-        If UiTheme.TryParseHex(_accentHex.Text, accent) Then _settings.AccentColorHex = UiTheme.ToHex(accent)
+        _settings.Nickname = _nickname.Text.Trim()
+        _settings.CriticalPixel = _criticalWatch.ReadRule()
+        _settings.DisconnectPixel = _disconnectWatch.ReadRule()
         _settings.HealthPixel = _healthWatch.ReadRule()
         _settings.ManaPixel = _manaWatch.ReadRule()
-        _settings.Rules = KeyPresserSettings.SupportedKeys.Select(
-            Function(key) New KeyPresserRule With {
-                .Key = key, .Enabled = _rows(key).EnabledBox.Checked, .IntervalSeconds = _rows(key).Interval.Value
-            }).ToList()
+        _settings.ExpPixel = _expWatch.ReadRule()
+        _settings.Rules = ReadRepeatRules(KeyPresserSettings.SupportedKeys).ToList()
         Dim selected = TryCast(_targets.SelectedItem, WindowChoice)
         If selected IsNot Nothing Then
             _settings.TargetProcessName = selected.ProcessName
@@ -812,10 +819,12 @@ Partial Public Class SimpleKeyPresserForm
             Dim manaCooldown = _manaWatch.ReadRule().CooldownSeconds
             _settings.HealthPixel.CooldownSeconds = healthCooldown
             _settings.ManaPixel.CooldownSeconds = manaCooldown
+            _settings.CriticalPixel.CooldownSeconds = _criticalWatch.ReadRule().CooldownSeconds
             If _running Then
                 _schedule.UpdateRules(_settings.EffectiveRepeatRules(), _clock.ElapsedMilliseconds)
                 _healthState.UpdateCooldown(healthCooldown)
                 _manaState.UpdateCooldown(manaCooldown)
+                _criticalState.UpdateCooldown(_settings.CriticalPixel.CooldownSeconds)
             End If
             QueueSettingsSave()
         Finally
@@ -831,12 +840,12 @@ Partial Public Class SimpleKeyPresserForm
             _status.Text = "Choose a target window first."
             Return
         End If
-        If Not _settings.Rules.Any(Function(rule) rule.Enabled) AndAlso Not _settings.HealthPixel.Enabled AndAlso Not _settings.ManaPixel.Enabled Then
-            _status.Text = "Enable at least one repeating key or a health / mana pixel check."
+        If Not _settings.Rules.Any(Function(rule) rule.Enabled) AndAlso Not PixelRules().Any(Function(rule) rule.NeedsSample()) Then
+            _status.Text = "Enable a key or pixel check, or mark a bar area to monitor."
             Return
         End If
-        For Each rule In {_settings.HealthPixel, _settings.ManaPixel}
-            If rule.Enabled AndAlso Not rule.HasPoint Then
+        For Each rule In PixelRules()
+            If rule.NeedsSample() AndAlso Not rule.HasPoint Then
                 _status.Text = "Pick a pixel, or enter X/Y and use Sample color, for each enabled check first."
                 Return
             End If
@@ -848,9 +857,9 @@ Partial Public Class SimpleKeyPresserForm
         Dim client As NativeMethods.RECT
         If NativeMethods.GetClientRect(selected.Handle, client) Then
             Dim clientSize As New Size(client.Right - client.Left, client.Bottom - client.Top)
-            For Each rule In {_settings.HealthPixel, _settings.ManaPixel}
+            For Each rule In PixelRules()
                 Dim point As System.Drawing.Point
-                If rule.Enabled AndAlso Not rule.TryResolvePoint(clientSize, point) Then
+                If rule.NeedsSample() AndAlso Not rule.TryResolvePoint(clientSize, point) Then
                     _status.Text = "A pixel coordinate is outside the game client. Correct X/Y and sample its color again."
                     Return
                 End If
@@ -858,12 +867,18 @@ Partial Public Class SimpleKeyPresserForm
         End If
         Dim saved = SaveSettings()
         _target = selected
-        If _settings.BackgroundMode AndAlso (_settings.HealthPixel.Enabled OrElse _settings.ManaPixel.Enabled) Then
+        If RequiresWindowCapture() Then
             _backgroundCapture = New BackgroundPixelCapture(selected.Handle, selected.ProcessId)
         End If
         _schedule = New KeyPressSchedule(_settings.EffectiveRepeatRules(), _clock.ElapsedMilliseconds)
         _healthState = New PixelTriggerState(_settings.HealthPixel)
         _manaState = New PixelTriggerState(_settings.ManaPixel)
+        _criticalState = New PixelTriggerState(_settings.CriticalPixel)
+        _manaPending = False
+        _healthPercent = Nothing
+        _manaPercent = Nothing
+        _expPercent = Nothing
+        _deferUntil = 0
         _pixelGeneration += 1
         _nextPixelCaptureAt = 0
         For Each row In _rows.Values
@@ -895,6 +910,12 @@ Partial Public Class SimpleKeyPresserForm
         _pixelGeneration += 1
         _healthWatch.SetRuntimeStatus("Stopped")
         _manaWatch.SetRuntimeStatus("Stopped")
+        _criticalWatch.SetRuntimeStatus("Stopped")
+        _disconnectWatch.SetRuntimeStatus("Stopped")
+        _expWatch.SetRuntimeStatus("Stopped")
+        _disconnectMatches = 0
+        _disconnectMisses = 0
+        SetDisconnectAlert(False)
         SetEditingEnabled(True)
         _status.Text = message
         SaveSettings()
@@ -908,6 +929,10 @@ Partial Public Class SimpleKeyPresserForm
         _background.Enabled = enabled
         _healthWatch.SetEditingEnabled(enabled, allowLiveTiming)
         _manaWatch.SetEditingEnabled(enabled, allowLiveTiming)
+        _criticalWatch.SetEditingEnabled(enabled, allowLiveTiming)
+        _disconnectWatch.SetEditingEnabled(enabled)
+        _expWatch.SetEditingEnabled(enabled)
+        _restoreProfile.Enabled = enabled
         _keyTable.Enabled = enabled OrElse allowLiveTiming
         For Each row In _rows.Values
             row.EnabledBox.Enabled = enabled
@@ -915,8 +940,8 @@ Partial Public Class SimpleKeyPresserForm
         Next
         _offText.Enabled = Not _pickingPixel
         _onText.Enabled = Not _pickingPixel
-        _start.Enabled = enabled
-        _stop.Enabled = Not enabled
+        UpdateRunButtons()
+        _workspace?.UpdateRunButtons()
         UpdateFloatingState()
     End Sub
 
@@ -955,9 +980,14 @@ Partial Public Class SimpleKeyPresserForm
         End If
         CheckPixelTriggers(now)
         If Not _running OrElse Not _wasReady Then Return
+        If now < _deferUntil Then Return
+        If _manaPending Then
+            _manaPending = False
+            If Not SendRecovery(_settings.ManaPixel, False) Then Return
+        End If
         ' Each enabled key may fire once per tick, including keys with equal intervals.
         For index = 1 To KeyPresserSettings.SupportedKeys.Count
-            Dim key = _schedule.NextDueKey(now)
+            Dim key = _schedule.NextDueKey(now, ReservedKeys(now))
             If key Is Nothing Then Return
             If Not SendConfiguredKey(key) Then Return
             _schedule.RecordPress(key, _clock.ElapsedMilliseconds)
@@ -985,15 +1015,25 @@ Partial Public Class SimpleKeyPresserForm
     End Function
 
     Private Sub PausePixelChecks(message As String)
+        _expPercent = Nothing
+        If _settings.ExpPixel.Bar IsNot Nothing Then _expWatch.SetRuntimeStatus(message)
+        _healthPercent = Nothing
+        _manaPercent = Nothing
         _pixelGeneration += 1
         _healthState?.ResetConfirmation()
         _manaState?.ResetConfirmation()
-        If _settings.HealthPixel.Enabled Then _healthWatch.SetRuntimeStatus(message)
-        If _settings.ManaPixel.Enabled Then _manaWatch.SetRuntimeStatus(message)
+        _criticalState?.ResetConfirmation()
+        _manaPending = False
+        _disconnectMatches = 0
+        _disconnectMisses = 0
+        If _settings.CriticalPixel.Enabled Then _criticalWatch.SetRuntimeStatus(message)
+        If _settings.DisconnectPixel.Enabled Then _disconnectWatch.SetRuntimeStatus(message)
+        If _settings.HealthPixel.NeedsSample() Then _healthWatch.SetRuntimeStatus(message)
+        If _settings.ManaPixel.NeedsSample() Then _manaWatch.SetRuntimeStatus(message)
     End Sub
 
     Private Sub CheckPixelTriggers(now As Long)
-        If Not _settings.HealthPixel.Enabled AndAlso Not _settings.ManaPixel.Enabled Then Return
+        If Not PixelRules().Any(Function(rule) rule.NeedsSample()) Then Return
         If _previewCaptureTask IsNot Nothing Then
             If Not _previewCaptureTask.IsCompleted Then
                 PausePixelChecks("Pixel preview is still waiting for the target to respond.")
@@ -1025,11 +1065,7 @@ Partial Public Class SimpleKeyPresserForm
                     UpdatePixelTargetSize()
                     PausePixelChecks("Game size changed. Waiting for a fresh pixel capture.")
                 Else
-                    _healthWatch.SetTargetSize(result.ClientSize)
-                    _manaWatch.SetTargetSize(result.ClientSize)
-                    ProcessPixelSample(_settings.HealthPixel, _healthState, _healthWatch, result.HealthColor, now, result.HealthError)
-                    If Not _running OrElse Not _wasReady Then Return
-                    ProcessPixelSample(_settings.ManaPixel, _manaState, _manaWatch, result.ManaColor, now, result.ManaError)
+                    ProcessCapturedFrame(result, now)
                     If Not _running OrElse Not _wasReady Then Return
                 End If
             End If
@@ -1038,12 +1074,11 @@ Partial Public Class SimpleKeyPresserForm
         Dim targetHandle = _target.Handle
         Dim targetPid = _target.ProcessId
         Dim generation = _pixelGeneration
-        Dim healthRule = _settings.HealthPixel
-        Dim manaRule = _settings.ManaPixel
+        Dim rules = PixelRules()
         _pixelCaptureStarted = now
         _nextPixelCaptureAt = now + 200
         Dim capture = _backgroundCapture
-        _pixelCaptureTask = Task.Run(Function() CapturePixelSamples(targetHandle, targetPid, healthRule, manaRule, generation, capture))
+        _pixelCaptureTask = Task.Run(Function() CapturePixelSamples(targetHandle, targetPid, rules, generation, capture))
     End Sub
 
     Private Sub ReleaseBackgroundCapture()
@@ -1057,8 +1092,7 @@ Partial Public Class SimpleKeyPresserForm
         End If
     End Sub
 
-    Private Shared Function CapturePixelSamples(hwnd As IntPtr, pid As Integer, health As PixelTriggerRule,
-                                               mana As PixelTriggerRule, generation As Integer,
+    Private Shared Function CapturePixelSamples(hwnd As IntPtr, pid As Integer, rules As PixelTriggerRule(), generation As Integer,
                                                capture As BackgroundPixelCapture) As PixelCaptureResult
         Dim result As New PixelCaptureResult With {.Generation = generation}
         Dim client As NativeMethods.RECT
@@ -1067,24 +1101,39 @@ Partial Public Class SimpleKeyPresserForm
             Return result
         End If
         result.ClientSize = New Size(client.Right - client.Left, client.Bottom - client.Top)
-        If health.Enabled AndAlso health.HasPoint Then result.HealthColor = ReadTargetPixel(hwnd, pid, health, result.ClientSize, result.HealthError)
-        If mana.Enabled AndAlso mana.HasPoint Then result.ManaColor = ReadTargetPixel(hwnd, pid, mana, result.ClientSize, result.ManaError)
-        If capture Is Nothing OrElse NativeMethods.IsIconic(hwnd) OrElse Not NativeMethods.IsWindowVisible(hwnd) Then Return result
-        Dim hp, mp As System.Drawing.Point?
-        Dim point As System.Drawing.Point
-        If health.Enabled AndAlso health.HasPoint AndAlso Not result.HealthColor.HasValue AndAlso health.TryResolvePoint(result.ClientSize, point) Then hp = point
-        If mana.Enabled AndAlso mana.HasPoint AndAlso Not result.ManaColor.HasValue AndAlso mana.TryResolvePoint(result.ClientSize, point) Then mp = point
-        If hp.HasValue OrElse mp.HasValue Then
-            Dim healthSample, manaSample As Color?
-            Dim waiting = capture.Read(result.ClientSize, hp, mp, healthSample, manaSample)
-            If hp.HasValue Then
-                result.HealthColor = healthSample
-                result.HealthError = waiting
+        Dim points = Enumerable.Repeat(New System.Drawing.Point(-1, -1), rules.Length).ToList()
+        Dim offsets = Enumerable.Repeat(-1, rules.Length).ToArray()
+        For i = 0 To rules.Length - 1
+            Dim rule = rules(i)
+            If Not rule.NeedsSample() OrElse Not rule.HasPoint Then Continue For
+            If rule.Bar IsNot Nothing Then
+                If rule.Bar.Fits(result.ClientSize) Then
+                    offsets(i) = points.Count
+                    For j = 0 To BarCalibration.SampleCount - 1
+                        points.Add(rule.Bar.PointAt(j))
+                    Next
+                Else
+                    result.Errors(i) = "Bar outside game client. Mark the full bar again."
+                End If
+                Continue For
             End If
-            If mp.HasValue Then
-                result.ManaColor = manaSample
-                result.ManaError = waiting
-            End If
+            result.Samples(i) = ReadTargetPixel(hwnd, pid, rule, result.ClientSize, result.Errors(i))
+            Dim point As System.Drawing.Point
+            If Not result.Samples(i).HasValue AndAlso rule.TryResolvePoint(result.ClientSize, point) Then points(i) = point
+        Next
+        If capture IsNot Nothing AndAlso points.Any(Function(p) p.X >= 0) AndAlso
+            Not NativeMethods.IsIconic(hwnd) AndAlso NativeMethods.IsWindowVisible(hwnd) Then
+            Dim samples(points.Count - 1) As Color?
+            Dim waiting = capture.Read(result.ClientSize, points.ToArray(), samples)
+            For i = 0 To rules.Length - 1
+                If offsets(i) >= 0 Then
+                    result.Percentages(i) = rules(i).Bar.Estimate(samples, offsets(i), rules(i).Tolerance)
+                    If Not result.Percentages(i).HasValue Then result.Errors(i) = waiting
+                ElseIf points(i).X >= 0 Then
+                    result.Samples(i) = samples(i)
+                    result.Errors(i) = waiting
+                End If
+            Next
         End If
         Return result
     End Function
@@ -1106,9 +1155,18 @@ Partial Public Class SimpleKeyPresserForm
         Return color
     End Function
 
-    Private Sub ProcessPixelSample(rule As PixelTriggerRule, state As PixelTriggerState, control As PixelWatchControl,
-                                   sample As Color?, now As Long, Optional sampleError As String = Nothing)
-        If Not rule.Enabled Then Return
+    Private Function RecoveryDue(rule As PixelTriggerRule, state As PixelTriggerState, control As PixelWatchControl,
+                                   sample As Color?, now As Long, Optional sampleError As String = Nothing,
+                                   Optional percent As Integer? = Nothing) As Boolean
+        If rule.Bar IsNot Nothing AndAlso rule.NeedsSample() Then
+            Dim due = state.EvaluatePercent(percent, now)
+            Dim info = If(percent.HasValue, $"{percent.GetValueOrDefault()}%", If(sampleError, "Bar unreadable"))
+            If rule.Enabled AndAlso state.ChangedSamples >= 3 Then info &= $" · recovering to {rule.Bar.RecoverTo}%"
+            If control Is _manaWatch AndAlso ReservedKeys(now)?.Length > 0 Then info &= " · offensive keys paused"
+            control.SetRuntimeStatus(info)
+            Return due
+        End If
+        If Not rule.Enabled Then Return False
         Dim shouldSend = state.Evaluate(sample, now)
         If Not sample.HasValue Then
             control.SetRuntimeStatus(If(sampleError, "Pixel unavailable - waiting."))
@@ -1117,17 +1175,31 @@ Partial Public Class SimpleKeyPresserForm
         ElseIf state.ChangedSamples < 3 Then
             control.SetRuntimeStatus($"Color changed - confirming {state.ChangedSamples}/3.")
         Else
-            control.SetRuntimeStatus($"Color changed - key {rule.Key}, cooldown {rule.CooldownSeconds:0.0}s.")
+            control.SetRuntimeStatus("Color changed - low confirmed.")
         End If
-        If Not shouldSend OrElse Not SendConfiguredKey(rule.Key) Then Return
+        Return shouldSend
+    End Function
+
+    Private Function SendRecovery(rule As PixelTriggerRule, heal As Boolean) As Boolean
+        If Not SendConfiguredKey(rule.Key) Then Return False
+        Dim watch = If(heal, If(rule Is _settings.CriticalPixel, _criticalWatch, _healthWatch), _manaWatch)
+        watch.SetRuntimeStatus(watch.RuntimeStatus & $" · queued {rule.Key}")
+        If heal Then
+            _lastHeal = DateTime.Now
+            _deferUntil = _clock.ElapsedMilliseconds + 150
+        Else
+            _lastMana = DateTime.Now
+        End If
         Dim sentAt = _clock.ElapsedMilliseconds
         ' A shared heal/mana key is sent once and uses a shared last-send time.
         If _settings.HealthPixel.Key = rule.Key Then _healthState.RecordSent(sentAt)
         If _settings.ManaPixel.Key = rule.Key Then _manaState.RecordSent(sentAt)
-    End Sub
+        If _settings.CriticalPixel.Key = rule.Key Then _criticalState.RecordSent(sentAt)
+        Return True
+    End Function
 
     Private Async Function PickPixelAsync(control As PixelWatchControl, caption As String,
-                                          Optional sampleCoordinates As Boolean = False) As Task
+                                          Optional sampleCoordinates As Boolean = False, Optional markBar As Boolean = False) As Task
         If _running OrElse _pickingPixel Then Return
         Dim selected = TryCast(_targets.SelectedItem, WindowChoice)
         If selected Is Nothing Then
@@ -1143,6 +1215,7 @@ Partial Public Class SimpleKeyPresserForm
             Return
         End If
         Dim requestedRule = control.ReadRule()
+        If sampleCoordinates Then requestedRule.Bar = Nothing
         Dim sampled As System.Drawing.Point
         Dim currentClient As NativeMethods.RECT
         If sampleCoordinates AndAlso NativeMethods.GetClientRect(selected.Handle, currentClient) AndAlso
@@ -1152,7 +1225,6 @@ Partial Public Class SimpleKeyPresserForm
         End If
         _pickingPixel = True
         SetEditingEnabled(False)
-        _stop.Enabled = False
         _status.Text = If(sampleCoordinates, "Sampling the color at the entered X/Y...", "Capturing target preview...")
         Try
             ' Let the hidden floating control leave the composed screen before sampling.
@@ -1227,7 +1299,7 @@ Partial Public Class SimpleKeyPresserForm
                     Return
                 End If
                 control.SetTargetSize(result.Bitmap.Size)
-                Using picker As New PixelPickerForm(result.Bitmap, caption)
+                Using picker As New PixelPickerForm(result.Bitmap, caption, markBar)
                     Dim closePicker As EventHandler = Sub() picker.Close()
                     AddHandler Disposed, closePicker
                     Dim picked As DialogResult
@@ -1242,9 +1314,13 @@ Partial Public Class SimpleKeyPresserForm
                             _status.Text = "The game closed or changed size while picking. Select the pixel again."
                             Return
                         End If
-                        control.SetPickedPixel(picker.SelectedPoint, picker.SelectedColor, result.Bitmap.Size)
-                        SaveSettings()
-                        _status.Text = "Pixel saved. Enable the check and choose its key and cooldown."
+                        If markBar Then
+                            control.SetBar(picker.BarArea, picker.FillPoint, result.Bitmap)
+                        Else
+                            control.SetPickedPixel(picker.SelectedPoint, picker.SelectedColor, result.Bitmap.Size)
+                        End If
+                        If Not SaveSettings() Then Return
+                        _status.Text = If(markBar, "Bar area saved. Start the bot to see its percentage.", "Pixel saved. Enable the check and choose its key and cooldown.")
                     Else
                         _status.Text = "Pixel selection canceled."
                     End If
@@ -1311,6 +1387,7 @@ Partial Public Class SimpleKeyPresserForm
             _timer.Dispose()
             _overlayTimer.Dispose()
             _settingsSaveTimer.Dispose()
+            _optionTips.Dispose()
             _floatingToggle?.Dispose()
         End If
         MyBase.Dispose(disposing)

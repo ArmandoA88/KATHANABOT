@@ -17,6 +17,7 @@ Public Class KeyPresserSettings
     Public Property BackgroundMode As Boolean = True
     Public Property NumberLauncherWindows As Boolean = True
     Public Property LauncherAccounts As New Dictionary(Of Long, String)
+    Public Property LauncherProcessNames As New Dictionary(Of Long, String)
     Public Property LoginLauncherPath As String = ""
     Public Property AccentColorHex As String = UiTheme.DefaultAccentHex
     Public Property FloatingButtonVisible As Boolean = True
@@ -28,8 +29,12 @@ Public Class KeyPresserSettings
     Public Property FloatingButtonOffsetY As Integer?
     Public Property FloatingButtonWidth As Integer?
     Public Property FloatingButtonHeight As Integer?
+    Public Property Nickname As String = ""
+    Public Property CriticalPixel As PixelTriggerRule = PixelTriggerRule.CriticalDefault()
+    Public Property DisconnectPixel As PixelTriggerRule = New PixelTriggerRule()
     Public Property HealthPixel As PixelTriggerRule = PixelTriggerRule.HealthDefault()
     Public Property ManaPixel As PixelTriggerRule = PixelTriggerRule.ManaDefault()
+    Public Property ExpPixel As New PixelTriggerRule()
     Public Property Rules As List(Of KeyPresserRule) = CreateDefaultRules()
 
     Public Shared Function CreateDefaultRules() As List(Of KeyPresserRule)
@@ -38,6 +43,7 @@ Public Class KeyPresserSettings
 
     Public Function EffectiveRepeatRules() As IEnumerable(Of KeyPresserRule)
         Dim automaticKeys As New HashSet(Of String)(StringComparer.Ordinal)
+        If CriticalPixel.Enabled Then automaticKeys.Add(CriticalPixel.Key)
         If HealthPixel.Enabled Then automaticKeys.Add(HealthPixel.Key)
         If ManaPixel.Enabled Then automaticKeys.Add(ManaPixel.Key)
         Return Rules.Where(Function(rule) Not automaticKeys.Contains(rule.Key))
@@ -45,6 +51,14 @@ Public Class KeyPresserSettings
 
     Public Sub Normalize()
         If LauncherAccounts Is Nothing Then LauncherAccounts = New Dictionary(Of Long, String)
+        If LauncherProcessNames Is Nothing Then LauncherProcessNames = New Dictionary(Of Long, String)
+        Nickname = If(Nickname, "").Trim()
+        If Nickname.Length > 32 Then Nickname = Nickname.Substring(0, 32)
+        If CriticalPixel Is Nothing Then CriticalPixel = PixelTriggerRule.CriticalDefault()
+        If DisconnectPixel Is Nothing Then DisconnectPixel = New PixelTriggerRule()
+        DisconnectPixel.Bar = Nothing
+        CriticalPixel.Normalize(PixelTriggerRule.CriticalDefault())
+        DisconnectPixel.Normalize(New PixelTriggerRule())
         Dim accent As Color
         If UiTheme.TryParseHex(AccentColorHex, accent) Then
             AccentColorHex = UiTheme.ToHex(accent)
@@ -57,6 +71,9 @@ Public Class KeyPresserSettings
         If ManaPixel Is Nothing Then ManaPixel = PixelTriggerRule.ManaDefault()
         HealthPixel.Normalize(PixelTriggerRule.HealthDefault())
         ManaPixel.Normalize(PixelTriggerRule.ManaDefault())
+        If ExpPixel Is Nothing Then ExpPixel = New PixelTriggerRule()
+        ExpPixel.Normalize(New PixelTriggerRule())
+        ExpPixel.Enabled = False
         Dim existing = If(Rules, New List(Of KeyPresserRule))
         Rules = SupportedKeys.Select(
             Function(key)

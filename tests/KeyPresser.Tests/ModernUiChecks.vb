@@ -61,6 +61,7 @@ Friend Module ModernUiChecks
 
     Public Sub Render(check As Action(Of Boolean, String))
         Dim foreground = NativeMethods.GetForegroundWindow()
+        Dim activated = False
         Dim outputDirectory = Path.Combine(AppContext.BaseDirectory, "layout")
         Directory.CreateDirectory(outputDirectory)
         For Each dimensions In {New Size(148, 62), New Size(212, 80), New Size(300, 160), New Size(600, 240)}
@@ -95,8 +96,11 @@ Friend Module ModernUiChecks
                 host.CreateControl()
                 LayoutTree(host)
                 Dim tabs = Descendants(host).OfType(Of ModernTabControl)().Single()
+                check(tabs.SelectedTab.Text = "Dashboard", "General opens on the all-bot dashboard")
                 For index = 0 To tabs.TabPages.Count - 1
                     tabs.SelectedIndex = index
+                    ' Other desktop applications can exchange focus during the bitmap renders.
+                    activated = activated OrElse RendererTookFocus(foreground)
                     LayoutTree(host)
                     Using bitmap As New Bitmap(host.Width, host.Height)
                         host.DrawToBitmap(bitmap, New Rectangle(Point.Empty, bitmap.Size))
@@ -105,13 +109,75 @@ Friend Module ModernUiChecks
                         Console.WriteLine("LAYOUT: " & path)
                     End Using
                 Next
-                check(tabs.TabPages.Cast(Of TabPage)().Any(Function(page) page.Text = "Appearance"), "Modern main window exposes the accent color and color-code guide")
+                check(Not tabs.TabPages.Cast(Of TabPage)().Any(Function(page) page.Text = "Appearance" OrElse page.Text = "Rename process"), "Retired configuration tabs are absent")
+                tabs.SelectedTab = tabs.TabPages.Cast(Of TabPage)().Single(Function(page) page.Text = "Repeat keys")
+                ' Include the outer General tab, as in the running application.
+                Using workspace As New ModernTabControl With {.Dock = DockStyle.Fill}
+                    Dim general As New TabPage("General")
+                    general.Controls.Add(layout)
+                    workspace.TabPages.Add(general)
+                    host.Controls.Add(workspace)
+                    For Each size In {New Size(960, 745), New Size(744, 601), New Size(744, 810), New Size(960, 840), New Size(1904, 930)}
+                        host.Size = size
+                        host.Font = form.Font
+                        LayoutTree(host)
+                        Dim page = tabs.SelectedTab
+                        Dim target = Descendants(layout).Single(Function(c) c.AccessibleName = "Target window")
+                        Dim options = Descendants(layout).OfType(Of CheckBox)().Where(Function(c) c.Text.StartsWith("Send keys") OrElse
+                            c.Text.StartsWith("Show on/off") OrElse c.Text.StartsWith("Auto-number")).ToArray()
+                        Dim topControlsHeight = tabs.Top - layout.ClientRectangle.Top
+                        check(topControlsHeight <= 95 AndAlso target.Visible AndAlso target.Width >= 150 AndAlso
+                              options.Length = 3 AndAlso options.All(Function(c) c.Visible AndAlso c.Top = options(0).Top AndAlso c.Parent.ClientRectangle.Contains(c.Bounds)),
+                              $"Header, target and three options fit in {topControlsHeight}px above the tabs at {size.Width}x{size.Height}")
+                        Dim grid = Descendants(page).OfType(Of TableLayoutPanel)().Single()
+                        Dim viewport = page.RectangleToScreen(page.ClientRectangle)
+                        Dim fits = grid.Controls.Cast(Of Control)().All(
+                            Function(c) c.Visible AndAlso viewport.Contains(c.RectangleToScreen(c.ClientRectangle)) AndAlso
+                                c.Height >= grid.Font.Height)
+                        Dim editors = grid.Controls.OfType(Of NumericUpDown)().ToArray()
+                        Dim overlap = editors.Any(Function(a) editors.Any(Function(b) a IsNot b AndAlso a.Bounds.IntersectsWith(b.Bounds)))
+                        check(fits AndAlso editors.Length = 13 AndAlso Not overlap AndAlso
+                              Not Descendants(page).OfType(Of ScrollableControl)().Any(Function(c) c.VerticalScroll.Visible OrElse c.HorizontalScroll.Visible),
+                              $"All 13 repeat keys and timers fit without scrolling at {size.Width}x{size.Height} (page {page.ClientSize})")
+                    Next
+                    tabs.SelectedTab = tabs.TabPages.Cast(Of TabPage)().Single(Function(page) page.Text = "Auto heal / mana")
+                    Dim recovery = tabs.SelectedTab
+                    Dim health = Descendants(recovery).OfType(Of PixelWatchControl)().Single(Function(card) card.Text.StartsWith("Health"))
+                    Dim mana = Descendants(recovery).OfType(Of PixelWatchControl)().Single(Function(card) card.Text.StartsWith("Mana"))
+                    Dim match = Descendants(recovery).OfType(Of Button)().Single(Function(button) button.AccessibleName = "Match heal and mana to tabs")
+                    Dim pick = Descendants(health).OfType(Of Button)().Single(Function(button) button.AccessibleName = "Pick pixel for " & health.Text)
+                    For Each size In {New Size(960, 745), New Size(744, 745), New Size(1904, 930)}
+                        host.Size = size
+                        LayoutTree(host)
+                        Dim viewport = recovery.RectangleToScreen(recovery.ClientRectangle)
+                        Dim matchBounds = match.RectangleToScreen(match.ClientRectangle)
+                        Dim cardGap = health.PointToScreen(Point.Empty).Y - matchBounds.Bottom
+                        check(matchBounds.Top - viewport.Top < 16 AndAlso cardGap >= 0 AndAlso cardGap < 32 AndAlso
+                              viewport.Contains(matchBounds) AndAlso viewport.Contains(pick.RectangleToScreen(pick.ClientRectangle)),
+                              $"Match to tabs is pinned directly above the recovery cards at {size.Width}x{size.Height}")
+                        check(If(size.Width >= 960, mana.Top = health.Top AndAlso mana.Left >= health.Right, mana.Top >= health.Bottom),
+                              $"Recovery cards fit the available width at {size.Width}x{size.Height}")
+                        If size.Width = 1904 Then
+                            Using bitmap As New Bitmap(recovery.Width, recovery.Height)
+                                recovery.DrawToBitmap(bitmap, New Rectangle(Point.Empty, bitmap.Size))
+                                bitmap.Save(Path.Combine(outputDirectory, "recovery-wide.png"), ImageFormat.Png)
+                            End Using
+                        End If
+                    Next
+                End Using
             End Using
         End Using
-        check(NativeMethods.GetForegroundWindow() = foreground, "Modern UI rendering preserves the foreground window")
+        check(Not activated AndAlso Not RendererTookFocus(foreground), "Rendering all NeoBot views never activates the test application")
     End Sub
 
-    Private Function Descendants(parent As Control) As IEnumerable(Of Control)
+    Private Function RendererTookFocus(initial As IntPtr) As Boolean
+        Dim hwnd = NativeMethods.GetForegroundWindow()
+        Dim pid As UInteger
+        NativeMethods.GetWindowThreadProcessId(hwnd, pid)
+        Return hwnd <> initial AndAlso pid = Environment.ProcessId
+    End Function
+
+    Friend Function Descendants(parent As Control) As IEnumerable(Of Control)
         Return parent.Controls.Cast(Of Control)().SelectMany(Function(child) {child}.Concat(Descendants(child)))
     End Function
 
