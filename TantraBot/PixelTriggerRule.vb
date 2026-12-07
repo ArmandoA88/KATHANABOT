@@ -89,6 +89,7 @@ Public Class PixelTriggerRule
     Public Property Key As String = "9"
     Public Property CooldownSeconds As Decimal = 2D
     Public Property Bar As BarCalibration
+    Public Property Icon As BuffIcon
 
     Public Function NeedsSample() As Boolean
         Return Enabled OrElse Bar IsNot Nothing
@@ -149,6 +150,11 @@ Public Class PixelTriggerRule
 
     Public Function TryResolvePoint(clientSize As Size, ByRef point As System.Drawing.Point) As Boolean
         point = System.Drawing.Point.Empty
+        If Icon IsNot Nothing Then
+            If Not Icon.Fits(clientSize) Then Return False
+            point = Icon.SamplePoint(4)
+            Return True
+        End If
         If Bar IsNot Nothing Then
             If Not Bar.Fits(clientSize) Then Return False
             point = Bar.PointAt(0)

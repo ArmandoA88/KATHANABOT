@@ -35,18 +35,16 @@ Open **Profile** to change the floating widget’s stopped and running labels. C
 
 For automatic healing and mana, select **Auto heal / mana**:
 
-1. Select your game window with its health and mana bars filled.
-2. Under Health, enter **X** and **Y**, then select **Sample color** to save the reference color at that exact point. Coordinates start at **(0, 0)** inside the top-left of the game window; the control shows the game client's size. You can also select **Pick pixel...** and click a red pixel in the target preview to fill the coordinates and color together. For a left-to-right bar, a point 30% of the way from the left triggers when health drops below roughly 30%.
-3. Do the same for a blue mana pixel. The picker saves the actual color under the chosen point, including the bar's shading.
-4. Choose the corresponding potion/skill **Key**, **Tolerance** (allowed difference in each RGB channel, 0–255), and **Cooldown (s)** for each check. Enable the checks and press **Start**. No repeating keys need to be enabled.
+1. Select your game window and uncover it for calibration. A partly filled bar works.
+2. Under **Health**, click **Mark bar area…**, drag around the entire bar interior and click a filled pixel on a row clear of text. Repeat under **Mana**. Each selection saves both the area and the fill color.
+3. Open **Thresholds…** for Health or **Thresholds / reserve…** for Mana. Choose the percentage at which recovery starts and the percentage at which it ends.
+4. Choose a **Key**, **Tolerance** (allowed difference in each RGB channel, 0–255), and **Cooldown (s)**. Enable the recovery rules you want and press **Start**.
 
-The detector checks about five times per second and confirms three consecutive samples outside the saved color tolerance before sending a key. It repeats at the chosen cooldown while the pixel stays changed, and stops when the expected color returns. Keys assigned to enabled health/mana checks are excluded from unconditional repeating. If both checks share a key, one successful send starts both cooldowns.
-
-Newly entered or picked coordinates stay at the exact client pixel you selected as the window moves. Editing X/Y requires **Sample color** again before the detector can start. Coordinates outside the current client area pause that check without sampling a different point. Older saved percentage-based points keep their previous resizing behavior until you edit or pick them again. Pick again if the game's HUD layout changes. A preview shows the selected target.
+The detector checks about five times per second. Three readings below the start threshold trigger recovery. The key repeats at its cooldown until the bar reaches the recovery target. Keys assigned to enabled recovery rules are excluded from unconditional repeating. If both checks share a key, one successful send starts both cooldowns.
 
 With **Send keys in the background** enabled, auto heal and mana keep checking while you use another app, even when it fully covers the game. NeoBot reads visible points directly. For covered points it samples the selected window through Windows Graphics Capture. Both bars share one capture session, and the game keeps its focus state. Leave the game open and unminimized. If the game stops providing readable frames, the affected checks wait until frames resume. Background window capture requires Windows 10 version 1903 or later.
 
-For calibration, **Sample color** needs the selected point uncovered. **Pick pixel...** needs the whole game client uncovered for its preview. Existing saved coordinates, colors, tolerances, and cooldowns work with background detection.
+Saved single-pixel recovery rules keep working until you mark an area for that rule. The reconnect alert still uses a single pixel from the disconnect screen.
 
 **Send keys in the background** is on by default. You can use other windows or minimize the target while its timers keep running. The presser posts key-down/key-up messages directly to the selected target (or its focused child control), without activating or restoring it. The **Sent** count reports pairs accepted by Windows; the target application decides whether to act on them. Closing the target stops the presser. Stop before changing enabled keys or delivery mode; timing edits remain available while running.
 
@@ -60,25 +58,41 @@ From the source tab, open **Auto heal / mana → Match to tabs…**. The default
 
 Shared settings save to `%LOCALAPPDATA%\NeoimperioKeyPresser\settings.json`. Each numbered game saves its own configuration in `games\<number>.json` under that folder. A new slot starts with repeat keys and recovery rules off. Existing slots reload their own saved rules. In **General**, **Start** starts all open numbered accounts that are ready, and **Stop** stops their bots. Each numbered tab’s buttons control that game individually. With no numbered accounts open, General’s buttons control its selected manual target.
 
+### Text triggers
+
+In a game tab, open **Text triggers** and choose **Mark text area…**. Drag tightly around a message line or a few lines of chat. Select **Green text filter** for green warnings such as `Nakhara esta apunto de romperse.` and **Gold text filter** for gold rewards such as `Gano 37 oro`. Enable both to watch both colors in the same area, or clear both for grayscale OCR. **Read once** shows what NeoBot recognizes while the bot is stopped. A phrase such as `de romperse` matches the warning even when the item name changes.
+
+In the blank row, enter a phrase, choose a key, and check **Use**. For example, **Gano # oro** matches both **Gano 37 oro** and **Gano 42 oro**. You can add different phrases with different keys. Matching ignores case, accents and punctuation and stays within one recognized line. Two consecutive readings of the same matching line queue its key once. A changed amount can trigger again. An identical line can trigger again after it disappears for two readings. Enabled text-rule keys are excluded from unconditional timed repeats.
+
+The latest reading is shown on the tab. Background mode reads from the selected game even if covered. Keep the game unminimized. **Match to tabs…** copies the area, filter and rules to your selected accounts. Profile backups also include them.
+
 ### Account profiles and dashboard
 
 Open a numbered game tab and choose **Profile** to give it a nickname such as `2 · Mage`. **Save profile** stores its current keys, intervals and pixel rules in that numbered slot. NeoBot reloads them when the window reopens. **Export profile** creates a portable JSON file for the selected slot. On another PC, open the destination game tab, stop it, and choose **Restore profile**. Launcher credentials and executable paths stay local.
 
 **General → Dashboard** opens by default. It shows how many games are open, running or need to reconnect. Each row shows the account’s status, health, mana, keys sent, runtime and last successful heal and mana use. Calibrated bars show percentages as readings arrive. Saved accounts appear as closed when their windows are closed. Double-click an open numbered account to visit its tab. **Tile on this monitor** arranges game windows on NeoBot’s monitor. **Tile across monitors** distributes them across available monitors. Both preserve each window’s current size and skip minimized or maximized games. Windows can overlap when space is limited.
 
-Health, Mana and EXP percentages are green above 50%, yellow from 10% through 50%, and red below 10%. A dash means no current reading is available. Use **Mark bar area…** in **Auto heal / mana** to calibrate the corresponding dashboard cell.
+Each account’s Health, Mana and EXP gauges fill in the colors sampled from its game window. Each percentage is centered inside its gauge and reads green above 50%, yellow from 10% through 50%, and red below 10%. An empty gauge with **0%** is a measured empty bar. A dash means a calibrated bar has no current reading.
+
+Select an open account on **General → Dashboard** and click **Go to game** to restore and focus its game window. Double-click its row to open the account’s NeoBot settings.
+
+After ten seconds of readable EXP, **EXP / hour** shows percentage points gained per hour during this run. **Level ETA** uses that average and the remaining percentage. A rollover near the ends of the bar counts as a new level, so 98% to 2% adds four points. Unreadable periods contribute neither time nor estimated gains. In **Auto heal / mana → Experience**, set **No EXP alert** in minutes to flag the dashboard row when repeat keys are active and EXP stops advancing. Zero disables the alert. A confirmed gain clears it.
 
 In **General → Auto heal / mana**, the **Match to tabs…** button stays at the top while you scroll. Pick the recovery rules and destination tabs, then choose **Match now** to copy those settings once.
 
 ### Critical healing and reconnect alerts
 
-**Percentage bars and mana reserve.** In **Auto heal / mana**, choose **Mark bar area…** for Health, Mana or Experience. Drag around the whole bar interior, including the empty portion. Click a pixel in the filled portion on a row clear of text and borders. NeoBot automatically spaces 100 sample points across that row and compares each point with the chosen color using the bar’s tolerance. Five matching points show 5%, and all 100 show 100%. The bar can be partly full during setup. EXP is display-only. Existing two-point calibrations continue to work. Mark a new area after moving or resizing the HUD. Picking a single pixel switches a health or mana rule back to single-pixel mode.
+**Percentage bars and mana reserve.** NeoBot spaces 100 sample points across the selected row and compares each with the chosen color using the bar’s tolerance. Five matching points show 5%, and all 100 show 100%. EXP is display-only. Existing two-point calibrations continue to work. Mark a new area if the HUD moves or changes size inside the game window.
 
 Choose **Thresholds…** for health or **Thresholds / reserve…** for mana. With health set to **start below 40%** and **recover to 65%**, three confirmed low readings start the heal key. It follows its configured cooldown until a reading reaches 65%. Enable the recovery rule to send its key. A calibrated bar can also display its percentage with recovery disabled.
 
 In the mana settings, select which repeat keys spend mana and choose a reserve percentage. A reserve of **30%** pauses those keys below 30% and releases them at 30% or higher. They also wait while the mana reading is unavailable. Healing, mana recovery, and unselected repeat keys keep their usual rules. A reserve of **0** turns the pause off. Profile saves, backups, and **Match to tabs…** carry these settings with the corresponding bar.
 
-In **Auto heal / mana**, sample the normal health threshold on a filled bar. For **Critical health**, sample another point closer to the empty end and choose an emergency key. When both heals are due, the emergency key goes first. A different normal heal key can fire on its own cooldown between emergency attempts. If both use the same key, the critical cooldown governs it while critical health is confirmed. The status shows “queued” when NeoBot sends the key. Each heal gives the game 150 ms before mana or repeating keys are sent.
+Mark the bar once under **Health**. **Critical health** automatically uses that same reading and tolerance. Choose its own **Thresholds…**, emergency key and cooldown. New critical thresholds start at 15% and recover to 30%. Existing critical keys, cooldowns and percentage thresholds carry over. Older separate calibrations remain usable until there is a marked Health area. When both heals are due, the emergency key goes first. A different normal heal key can fire on its own cooldown between emergency attempts. If both use the same key, the critical cooldown governs it while critical health is confirmed. Each heal gives the game 150 ms before mana or repeating keys are sent.
+
+**Buff renewal** supports one to seven icons per account. With all the desired buffs visible, open **Auto heal / mana**, set **Icons** to the number in the row, and click **Learn row…**. Drag across the full width of the row, covering the artwork above the countdown digits. The preview divides the selection into equal slots. Buff 1 is the leftmost icon. Use **Edit** to select each buff, choose a distinct key, set its tolerance and retry cooldown, and enable it. **Mark buff icon…** lets you recalibrate an individual slot. Learning a shorter row clears and disables the unused slots while keeping their key assignments.
+
+NeoBot looks for each enabled icon across all learned positions, so an icon can shift left when another expires. Seven of nine color samples must match. A continuous second of readable absence allows a recast. Simultaneous renewals are spaced at least 300 ms apart and each buff keeps its own cooldown. Enabled buff keys are excluded from timed repeats. Existing single-buff profiles load into Buff 1. Profile backups and **Match to tabs…** include all seven slots.
 
 For **Reconnect alert**, pick a distinctive pixel while the disconnect screen is visible and enable the rule. While that game’s bot is running, three consecutive matching samples sound an alert and identify the account in the dashboard, tab and NeoBot window title. Three readable nonmatching samples clear it.
 

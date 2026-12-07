@@ -6,6 +6,12 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
+#include <winrt/Windows.Graphics.Imaging.h>
+#include <winrt/Windows.Media.Ocr.h>
+#include <winrt/Windows.Globalization.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <algorithm>
 #include <array>
 #include <memory>
 
@@ -62,8 +68,8 @@ struct Capture {
         check_hresult(gpu->CreateTexture2D(&desc, nullptr, staging.put()));
         session.StartCapture();
     }
-    bool read(SIZE logicalSize, const POINT* points, int count, int* colors) {
-        if (!available() || count < 1 || count > maxPoints) return false;
+    bool read(SIZE logicalSize, const POINT* points, int count, int* colors, const RECT* crop = nullptr, DWORD* output = nullptr) {
+        if (!available() || (!crop && count < 1) || count > maxPoints) return false;
         auto frame = pool.TryGetNextFrame();
         if (!frame) return false;
         if (auto newer = pool.TryGetNextFrame()) frame = std::move(newer);
@@ -126,6 +132,34 @@ struct Capture {
             if (i < count && !valid[i]) continue;
             if ((pixels[i] >> 24) && (pixels[i] & 0xffffff)) readable = true;
         }
+        if (crop) {
+            if (crop->left < 0 || crop->top < 0 || crop->right > logicalSize.cx || crop->bottom > logicalSize.cy) return false;
+            const LONG w = crop->right - crop->left, h = crop->bottom - crop->top;
+            if (w < 1 || h < 1 || w > 2048 || h > 1024) return false;
+            auto physical = [](LONG coordinate, LONG extent, LONG logical) { return LONG(LONGLONG(coordinate) * extent / logical); };
+            const UINT left = x + physical(crop->left, client.right, logicalSize.cx);
+            const UINT top = y + physical(crop->top, client.bottom, logicalSize.cy);
+            const UINT right = x + physical(crop->right, client.right, logicalSize.cx);
+            const UINT bottom = y + physical(crop->bottom, client.bottom, logicalSize.cy);
+            if (right <= left || bottom <= top) return false;
+            D3D11_TEXTURE2D_DESC desc{};
+            staging->GetDesc(&desc);
+            desc.Width = right - left; desc.Height = bottom - top;
+            com_ptr<ID3D11Texture2D> region;
+            check_hresult(gpu->CreateTexture2D(&desc, nullptr, region.put()));
+            D3D11_BOX box{left, top, 0, right, bottom, 1};
+            context->CopySubresourceRegion(region.get(), 0, 0, 0, 0, texture.get(), 0, &box);
+            check_hresult(context->Map(region.get(), 0, D3D11_MAP_READ, 0, &mapped));
+            for (LONG row = 0; row < h; ++row) {
+                auto src = reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(mapped.pData) + size_t(row * desc.Height / h) * mapped.RowPitch);
+                for (LONG col = 0; col < w; ++col) {
+                    auto pixel = src[col * desc.Width / w];
+                    output[row * w + col] = pixel;
+                    if ((pixel >> 24) && (pixel & 0xffffff)) readable = true;
+                }
+            }
+            context->Unmap(region.get(), 0);
+        }
         if (!readable || !available()) return false;
         for (int i = 0; i < count; ++i)
             if (valid[i] && (pixels[i] >> 24)) colors[i] = pixels[i] & 0xffffff;
@@ -153,3 +187,75 @@ extern "C" __declspec(dllexport) HRESULT ReadWindowSampleBatch(Capture* capture,
     return result;
 }
 extern "C" __declspec(dllexport) void CloseWindowPixels(Capture* capture) noexcept { delete capture; }
+
+extern "C" __declspec(dllexport) HRESULT ReadWindowTextArea(Capture* capture, SIZE size, RECT rect, DWORD* pixels) noexcept {
+    auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    HRESULT result;
+    try { result = capture->read(size, nullptr, 0, nullptr, &rect, pixels) ? S_OK : S_FALSE; }
+    catch (...) { result = to_hresult(); }
+    if (previous) SetThreadDpiAwarenessContext(previous);
+    return result;
+}
+
+extern "C" __declspec(dllexport) HRESULT RecognizeWindowText(const DWORD* pixels, int w, int h, int filters, wchar_t* output, int capacity) noexcept {
+    using namespace winrt::Windows::Graphics::Imaging;
+    using namespace winrt::Windows::Media::Ocr;
+    try {
+        if (!pixels || w < 1 || h < 1 || w > 2048 || h > 1024 || capacity < 1) return E_INVALIDARG;
+        auto engine = OcrEngine::TryCreateFromUserProfileLanguages();
+        if (!engine) {
+            auto langs = OcrEngine::AvailableRecognizerLanguages();
+            if (langs.Size()) engine = OcrEngine::TryCreateFromLanguage(langs.GetAt(0));
+            if (!engine) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        }
+        const int limit = int(OcrEngine::MaxImageDimension());
+        const int scale = (std::min)({4, (limit - 16) / w, (limit - 16) / h, (w * h > 200000 ? 1 : 4)});
+        if (scale < 1) return E_INVALIDARG;
+        const int width = w * scale + 16, height = h * scale + 16;
+        winrt::Windows::Storage::Streams::Buffer buffer(width * height);
+        buffer.Length(width * height);
+        auto dest = buffer.data();
+        memset(dest, 255, buffer.Length());
+        unsigned long long total = 0;
+        auto gray = [](DWORD p) { return (77 * ((p >> 16) & 255) + 150 * ((p >> 8) & 255) + 29 * (p & 255)) >> 8; };
+        // Separate yellow/orange ink from the HUD and its coloured antialiasing fringe.
+        auto goldStrength = [](DWORD p) { return int((std::min)((p >> 16) & 255, (p >> 8) & 255)) - int(p & 255); };
+        auto greenStrength = [](DWORD p) {
+            int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+            // The warning ink is sage (#7AC475). Its blue component distinguishes it
+            // from the green subpixel fringes on gold glyphs.
+            if (b < 55 || std::abs(r - b) > 48) return 0;
+            return g - (std::max)(r, b);
+        };
+        const bool gold = (filters & 1) != 0, green = (filters & 2) != 0;
+        int peakGold = 0, peakGreen = 0;
+        for (int i = 0; i < w*h; ++i) {
+            total += gray(pixels[i]);
+            if (gold) peakGold = (std::max)(peakGold, goldStrength(pixels[i]));
+            if (green) peakGreen = (std::max)(peakGreen, greenStrength(pixels[i]));
+        }
+        const int goldThreshold = std::clamp(peakGold / 2, 30, 90);
+        const int greenThreshold = std::clamp(peakGreen / 2, 24, 60);
+        const bool dark = total < 128ULL * w * h;
+        for (int y = 0; y < h; ++y) {
+            auto row = dest + (8 + y*scale)*width + 8;
+            for (int x = 0; x < w; ++x) {
+                DWORD p = pixels[y*w+x];
+                bool ink = (gold && goldStrength(p) > goldThreshold) || (green && greenStrength(p) > greenThreshold);
+                int value = (gold || green) ? (ink ? 0 : 255) : int(dark ? 255-gray(p) : gray(p));
+                memset(row + x*scale, value, scale);
+            }
+            for (int j = 1; j < scale; ++j) memcpy(row + j*width, row, w*scale);
+        }
+        auto bitmap = SoftwareBitmap::CreateCopyFromBuffer(buffer, BitmapPixelFormat::Gray8, width, height);
+        auto result = engine.RecognizeAsync(bitmap).get();
+        std::wstring text;
+        for (auto const& line : result.Lines()) {
+            if (!text.empty()) text += L'\n';
+            text += line.Text();
+        }
+        if (text.size() >= static_cast<unsigned>(capacity)) return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+        memcpy(output, text.c_str(), (text.size()+1)*sizeof(wchar_t));
+        return S_OK;
+    } catch (...) { return to_hresult(); }
+}

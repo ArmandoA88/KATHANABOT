@@ -38,9 +38,10 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Class PixelCaptureResult
         Public Percentages(4) As Integer?
+        Public BuffPresent(BuffIcon.MaxBuffs - 1) As Boolean?
         Public Property Generation As Integer
         Public Samples(4) As Color?
-        Public Errors(4) As String
+        Public Errors(FirstBuffRule + BuffIcon.MaxBuffs - 1) As String
         Public Property ClientSize As Size
         Public Property ErrorMessage As String
     End Class
@@ -94,11 +95,13 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _manaWatch As New PixelWatchControl("Mana / blue bar", "0", Color.Blue, allowBar:=True, manaBar:=True)
     Private _healthPercent As Integer?
     Private ReadOnly _expWatch As New PixelWatchControl("Experience / EXP", "9", Color.Gold, allowBar:=True, displayOnly:=True)
+    Private _experience As New ExperienceProgress()
+    Private _sentRepeat As Boolean
     Private _expPercent As Integer?
     Private _manaPercent As Integer?
     Private _barsReadAt As Long
     Private Const BarReadingLifetimeMs As Long = 1500
-    Private ReadOnly _criticalWatch As New PixelWatchControl("Critical health", "8", Color.Red)
+    Private ReadOnly _criticalWatch As New PixelWatchControl("Critical health", "8", Color.Red, allowBar:=True, criticalBar:=True)
     Private ReadOnly _disconnectWatch As New PixelWatchControl("Reconnect alert", "9", Color.White, alertOnly:=True)
     Private _criticalState As PixelTriggerState
     Private _deferUntil As Long
@@ -183,10 +186,8 @@ Partial Public Class SimpleKeyPresserForm
         AddHandler _healthWatch.TimingChanged, Sub() ApplyLiveTimings()
         AddHandler _manaWatch.TimingChanged, Sub() ApplyLiveTimings()
         AddHandler _criticalWatch.TimingChanged, Sub() ApplyLiveTimings()
-        For Each watch In {_criticalWatch, _disconnectWatch}
-            AddHandler watch.PickRequested, Async Sub() Await PickPixelAsync(watch, watch.Text)
-            AddHandler watch.SampleRequested, Async Sub() Await PickPixelAsync(watch, watch.Text, sampleCoordinates:=True)
-        Next
+        AddHandler _disconnectWatch.PickRequested, Async Sub() Await PickPixelAsync(_disconnectWatch, _disconnectWatch.Text)
+        AddHandler _disconnectWatch.SampleRequested, Async Sub() Await PickPixelAsync(_disconnectWatch, _disconnectWatch.Text, sampleCoordinates:=True)
         AddHandler _background.CheckedChanged, Sub() UpdateModeHelp()
         AddHandler _showFloating.CheckedChanged,
             Sub()
@@ -194,14 +195,11 @@ Partial Public Class SimpleKeyPresserForm
                 UpdateFloatingVisibility()
                 SaveSettings()
             End Sub
-        AddHandler _healthWatch.PickRequested, Async Sub() Await PickPixelAsync(_healthWatch, "Health / red bar")
-        For Each watch In {_healthWatch, _manaWatch, _expWatch}
+        For Each watch In {_healthWatch, _manaWatch, _expWatch}.Concat(_buffWatches)
             AddHandler watch.BarPickRequested, Async Sub() Await PickPixelAsync(watch, watch.Text, markBar:=True)
             AddHandler watch.BarSettingsChanged, Sub() SaveSettings()
         Next
-        AddHandler _manaWatch.PickRequested, Async Sub() Await PickPixelAsync(_manaWatch, "Mana / blue bar")
-        AddHandler _healthWatch.SampleRequested, Async Sub() Await PickPixelAsync(_healthWatch, "Health / red bar", sampleCoordinates:=True)
-        AddHandler _manaWatch.SampleRequested, Async Sub() Await PickPixelAsync(_manaWatch, "Mana / blue bar", sampleCoordinates:=True)
+        AddHandler _criticalWatch.BarSettingsChanged, Sub() SaveSettings()
         AddHandler _targets.SelectedIndexChanged,
             Sub()
                 UpdatePixelTargetSize()
@@ -314,15 +312,10 @@ Partial Public Class SimpleKeyPresserForm
         Dim pixelLayout As New FlowLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .WrapContents = True, .Padding = New Padding(8)}
         _healthWatch.Margin = New Padding(3, 3, 7, 8)
         _manaWatch.Margin = New Padding(3, 3, 7, 8)
-        pixelLayout.Controls.AddRange({_healthWatch, _manaWatch, _criticalWatch, _disconnectWatch, _expWatch})
-        Dim pixelHelp As New Label With {
-            .Text = "For percentages, mark the entire bar area and click its filled color. For a single-pixel rule, pick a filled threshold point. Place the critical point nearer the empty end than the low-health point.",
-            .AutoSize = True, .MaximumSize = New Size(820, 0), .Tag = "muted", .Margin = New Padding(3, 8, 3, 8)
-        }
-        pixelLayout.Controls.Add(pixelHelp)
+        Dim buffPanel = BuildBuffPanel()
+        pixelLayout.Controls.AddRange({_healthWatch, _manaWatch, _criticalWatch, _disconnectWatch, _expWatch, buffPanel})
         pixelLayout.SetFlowBreak(_manaWatch, True)
         pixelLayout.SetFlowBreak(_disconnectWatch, True)
-        pixelLayout.SetFlowBreak(_expWatch, True)
         AddHandler pixelScroll.SizeChanged,
             Sub()
                 Dim available = Math.Max(440, pixelScroll.ClientSize.Width - 24)
@@ -332,7 +325,7 @@ Partial Public Class SimpleKeyPresserForm
                 _criticalWatch.Width = cardWidth
                 _disconnectWatch.Width = cardWidth
                 _expWatch.Width = cardWidth
-                pixelHelp.MaximumSize = New Size(available - 12, 0)
+                buffPanel.Width = cardWidth
             End Sub
         pixelScroll.Controls.Add(pixelLayout)
         pixelTab.Controls.Add(pixelScroll)
@@ -344,6 +337,7 @@ Partial Public Class SimpleKeyPresserForm
         toolbar.Controls.Add(recoveryMatch)
         pixelTab.Controls.Add(toolbar)
         featureTabs.TabPages.AddRange({repeatTab, pixelTab})
+        featureTabs.TabPages.Add(BuildTextTab())
         featureTabs.TabPages.Add(BuildProfileTab())
         If _workspace Is Nothing Then
             Dim loginTab As New TabPage("Launcher login")
@@ -404,6 +398,10 @@ Partial Public Class SimpleKeyPresserForm
                 _settings.HealthPixel = PixelTriggerRule.HealthDefault()
                 _settings.ManaPixel = PixelTriggerRule.ManaDefault()
                 _settings.CriticalPixel = PixelTriggerRule.CriticalDefault()
+                _settings.BuffPixel = New KeyPresserSettings().BuffPixel
+                _settings.AdditionalBuffs = New KeyPresserSettings().AdditionalBuffs
+                _settings.NoProgressMinutes = 0
+                _settings.TextWatch = New TextWatchSettings()
             End If
             If _workspace Is Nothing Then
                 Dim folder = Path.Combine(Path.GetDirectoryName(_settingsPath), "games")
@@ -622,6 +620,8 @@ Partial Public Class SimpleKeyPresserForm
         If _settings.CriticalPixel.Enabled Then keys.Add(_settings.CriticalPixel.Key)
         If _settings.HealthPixel.Enabled Then keys.Add(_settings.HealthPixel.Key)
         If _settings.ManaPixel.Enabled Then keys.Add(_settings.ManaPixel.Key)
+        keys.UnionWith(_settings.BuffRules().Where(Function(rule) rule.Enabled).Select(Function(rule) rule.Key))
+        keys.UnionWith(_settings.TextWatch.Rules.Where(Function(rule) rule.Enabled).Select(Function(rule) rule.Key))
         Dim activity = If(_running, "RUNNING", "READY")
         If _running AndAlso Not _settings.BackgroundMode AndAlso _target IsNot Nothing AndAlso
             (Not KeyPresserInput.IsTargetForeground(_target.Handle, _target.ProcessId) OrElse KeyPresserInput.IsModifierPressed()) Then activity = "PAUSED"
@@ -766,7 +766,12 @@ Partial Public Class SimpleKeyPresserForm
         _settings.FloatingButtonOffText = FloatingToggleForm.NormalizeLabel(_offText.Text, FloatingToggleForm.DefaultOffLabel)
         _settings.FloatingButtonOnText = FloatingToggleForm.NormalizeLabel(_onText.Text, FloatingToggleForm.DefaultOnLabel)
         _settings.Nickname = _nickname.Text.Trim()
+        _settings.TextWatch = ReadTextControls()
+        _criticalWatch.UseHealthArea(_healthWatch.ReadRule())
         _settings.CriticalPixel = _criticalWatch.ReadRule()
+        _settings.BuffPixel = _buffWatches(0).ReadRule()
+        _settings.AdditionalBuffs = _buffWatches.Skip(1).Select(Function(watch) watch.ReadRule()).ToArray()
+        _settings.NoProgressMinutes = CInt(_expWatch.AlertMinutes.Value)
         _settings.DisconnectPixel = _disconnectWatch.ReadRule()
         _settings.HealthPixel = _healthWatch.ReadRule()
         _settings.ManaPixel = _manaWatch.ReadRule()
@@ -840,13 +845,24 @@ Partial Public Class SimpleKeyPresserForm
             _status.Text = "Choose a target window first."
             Return
         End If
-        If Not _settings.Rules.Any(Function(rule) rule.Enabled) AndAlso Not PixelRules().Any(Function(rule) rule.NeedsSample()) Then
-            _status.Text = "Enable a key or pixel check, or mark a bar area to monitor."
+        Dim textEnabled = _settings.TextWatch.Rules.Any(Function(rule) rule.Enabled)
+        If Not textEnabled AndAlso Not _settings.Rules.Any(Function(rule) rule.Enabled) AndAlso Not PixelRules().Any(Function(rule) rule.NeedsSample()) Then
+            _status.Text = "Enable a key, pixel check or text trigger, or mark a bar area to monitor."
+            Return
+        End If
+        If _settings.TextWatch.Rules.Any(Function(r) r.Enabled AndAlso Not TextMatchState.ValidPhrase(r.Phrase)) Then
+            _status.Text = "Enter words or a number pattern for each enabled text trigger."
+            Return
+        End If
+        Dim buffs = _settings.BuffRules()
+        Dim duplicate = DuplicateBuffKey(buffs)
+        If duplicate IsNot Nothing Then
+            _status.Text = $"Choose a different key for each enabled buff. {duplicate} is assigned twice."
             Return
         End If
         For Each rule In PixelRules()
             If rule.NeedsSample() AndAlso Not rule.HasPoint Then
-                _status.Text = "Pick a pixel, or enter X/Y and use Sample color, for each enabled check first."
+                _status.Text = If(buffs.Contains(rule), $"Mark the icon for buff {Array.IndexOf(buffs, rule) + 1} first.", If(rule Is _settings.DisconnectPixel, "Pick a pixel for the reconnect alert first.", "Mark a bar area for each enabled recovery rule first."))
                 Return
             End If
         Next
@@ -857,20 +873,28 @@ Partial Public Class SimpleKeyPresserForm
         Dim client As NativeMethods.RECT
         If NativeMethods.GetClientRect(selected.Handle, client) Then
             Dim clientSize As New Size(client.Right - client.Left, client.Bottom - client.Top)
+            If textEnabled AndAlso Not _settings.TextWatch.Fits(clientSize) Then
+                _status.Text = "Mark a text area inside the target first (up to 2048 × 1024)."
+                Return
+            End If
             For Each rule In PixelRules()
                 Dim point As System.Drawing.Point
                 If rule.NeedsSample() AndAlso Not rule.TryResolvePoint(clientSize, point) Then
-                    _status.Text = "A pixel coordinate is outside the game client. Correct X/Y and sample its color again."
+                    _status.Text = If(buffs.Contains(rule), "The buff row is outside the game client. Learn the row again.", If(rule Is _settings.DisconnectPixel, "Reconnect pixel is outside the game client. Pick it again.", "Recovery calibration is outside the game client. Mark the bar area again."))
                     Return
                 End If
             Next
         End If
         Dim saved = SaveSettings()
         _target = selected
+        ConfigureTextRun()
         If RequiresWindowCapture() Then
             _backgroundCapture = New BackgroundPixelCapture(selected.Handle, selected.ProcessId)
         End If
         _schedule = New KeyPressSchedule(_settings.EffectiveRepeatRules(), _clock.ElapsedMilliseconds)
+        _experience = New ExperienceProgress()
+        ResetBuffRuntime()
+        _sentRepeat = False
         _healthState = New PixelTriggerState(_settings.HealthPixel)
         _manaState = New PixelTriggerState(_settings.ManaPixel)
         _criticalState = New PixelTriggerState(_settings.CriticalPixel)
@@ -902,6 +926,7 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub StopPressing(message As String)
         _timer.Stop()
+        ReleaseTextSession()
         ReleaseBackgroundCapture()
         If _running Then _sessionElapsed = TimeSpan.FromMilliseconds(Math.Max(0, _clock.ElapsedMilliseconds - _sessionStart))
         _running = False
@@ -913,6 +938,10 @@ Partial Public Class SimpleKeyPresserForm
         _criticalWatch.SetRuntimeStatus("Stopped")
         _disconnectWatch.SetRuntimeStatus("Stopped")
         _expWatch.SetRuntimeStatus("Stopped")
+        For Each watch In _buffWatches
+            watch.SetRuntimeStatus("Stopped")
+        Next
+        _experience.Pause()
         _disconnectMatches = 0
         _disconnectMisses = 0
         SetDisconnectAlert(False)
@@ -923,6 +952,11 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Private Sub SetEditingEnabled(enabled As Boolean)
+        _markText.Enabled = enabled
+        _testText.Enabled = enabled
+        _goldText.Enabled = enabled
+        _greenText.Enabled = enabled
+        _textGrid.Enabled = enabled
         Dim allowLiveTiming = _running AndAlso Not _pickingPixel
         _targets.Enabled = enabled
         _refresh.Enabled = enabled
@@ -932,6 +966,11 @@ Partial Public Class SimpleKeyPresserForm
         _criticalWatch.SetEditingEnabled(enabled, allowLiveTiming)
         _disconnectWatch.SetEditingEnabled(enabled)
         _expWatch.SetEditingEnabled(enabled)
+        _buffCount.Enabled = enabled
+        _learnRow.Enabled = enabled
+        For Each watch In _buffWatches
+            watch.SetEditingEnabled(enabled)
+        Next
         _restoreProfile.Enabled = enabled
         _keyTable.Enabled = enabled OrElse allowLiveTiming
         For Each row In _rows.Values
@@ -950,6 +989,7 @@ Partial Public Class SimpleKeyPresserForm
         If _loginWindows.Count > 0 AndAlso _loginWindows.Values.Any(Function(window) window.Handle = _target.Handle AndAlso window.Pid = _target.ProcessId) Then
             _wasReady = False
             PausePixelChecks("Waiting for launcher login.")
+            InterruptText()
             Return
         End If
         If Not KeyPresserInput.IsValidTarget(_target.Handle, _target.ProcessId) Then
@@ -960,12 +1000,14 @@ Partial Public Class SimpleKeyPresserForm
             If Not KeyPresserInput.IsTargetForeground(_target.Handle, _target.ProcessId) Then
                 _wasReady = False
                 PausePixelChecks("Paused - target is not foreground.")
+                InterruptText()
                 _status.Text = $"Paused — bring {_target.ProcessName} to the foreground. F10 stops."
                 Return
             End If
             If KeyPresserInput.IsModifierPressed() Then
                 _wasReady = False
                 PausePixelChecks("Paused - release modifier keys.")
+                InterruptText()
                 _status.Text = "Paused — release Ctrl, Alt, Shift, and Win to resume. F10 stops."
                 Return
             End If
@@ -985,12 +1027,15 @@ Partial Public Class SimpleKeyPresserForm
             _manaPending = False
             If Not SendRecovery(_settings.ManaPixel, False) Then Return
         End If
+        If Not SendDueBuff(now) Then Return
+        If Not CheckTextTriggers(now) Then Return
         ' Each enabled key may fire once per tick, including keys with equal intervals.
         For index = 1 To KeyPresserSettings.SupportedKeys.Count
             Dim key = _schedule.NextDueKey(now, ReservedKeys(now))
             If key Is Nothing Then Return
             If Not SendConfiguredKey(key) Then Return
             _schedule.RecordPress(key, _clock.ElapsedMilliseconds)
+            _sentRepeat = True
         Next
     End Sub
 
@@ -1015,6 +1060,14 @@ Partial Public Class SimpleKeyPresserForm
     End Function
 
     Private Sub PausePixelChecks(message As String)
+        _experience.Pause()
+        _sentRepeat = False
+        Dim buffs = _settings.BuffRules()
+        For slot = 0 To buffs.Length - 1
+            _buffPending(slot) = False
+            _buffRenewals(slot).Due(Nothing, _clock.ElapsedMilliseconds, 0)
+            If buffs(slot).Enabled Then _buffWatches(slot).SetRuntimeStatus(message)
+        Next
         _expPercent = Nothing
         If _settings.ExpPixel.Bar IsNot Nothing Then _expWatch.SetRuntimeStatus(message)
         _healthPercent = Nothing
@@ -1103,9 +1156,25 @@ Partial Public Class SimpleKeyPresserForm
         result.ClientSize = New Size(client.Right - client.Left, client.Bottom - client.Top)
         Dim points = Enumerable.Repeat(New System.Drawing.Point(-1, -1), rules.Length).ToList()
         Dim offsets = Enumerable.Repeat(-1, rules.Length).ToArray()
+        Dim buffOffsets As New List(Of Integer)
+        Dim watchRow = rules.Skip(FirstBuffRule).Any(Function(rule) rule.Enabled)
         For i = 0 To rules.Length - 1
             Dim rule = rules(i)
+            If i >= FirstBuffRule Then
+                If Not watchRow OrElse rule.Icon Is Nothing Then Continue For
+                If rule.Icon.Fits(result.ClientSize) Then
+                    buffOffsets.Add(points.Count)
+                    For j = 0 To 8
+                        points.Add(rule.Icon.SamplePoint(j))
+                    Next
+                Else
+                    buffOffsets.Add(-1)
+                    result.Errors(i) = "Buff icon outside the game client."
+                End If
+                Continue For
+            End If
             If Not rule.NeedsSample() OrElse Not rule.HasPoint Then Continue For
+            If i = 0 AndAlso rules(1).Bar IsNot Nothing Then Continue For
             If rule.Bar IsNot Nothing Then
                 If rule.Bar.Fits(result.ClientSize) Then
                     offsets(i) = points.Count
@@ -1126,7 +1195,13 @@ Partial Public Class SimpleKeyPresserForm
             Dim samples(points.Count - 1) As Color?
             Dim waiting = capture.Read(result.ClientSize, points.ToArray(), samples)
             For i = 0 To rules.Length - 1
-                If offsets(i) >= 0 Then
+                If i >= FirstBuffRule Then
+                    If rules(i).Enabled AndAlso rules(i).Icon IsNot Nothing Then
+                        Dim slot = i - FirstBuffRule
+                        result.BuffPresent(slot) = rules(i).Icon.PresentInRow(samples, buffOffsets, rules(i).Tolerance)
+                        If Not result.BuffPresent(slot).HasValue Then result.Errors(i) = If(result.Errors(i), waiting)
+                    End If
+                ElseIf offsets(i) >= 0 Then
                     result.Percentages(i) = rules(i).Bar.Estimate(samples, offsets(i), rules(i).Tolerance)
                     If Not result.Percentages(i).HasValue Then result.Errors(i) = waiting
                 ElseIf points(i).X >= 0 Then
@@ -1191,6 +1266,13 @@ Partial Public Class SimpleKeyPresserForm
             _lastMana = DateTime.Now
         End If
         Dim sentAt = _clock.ElapsedMilliseconds
+        Dim buffs = _settings.BuffRules()
+        For slot = 0 To buffs.Length - 1
+            If buffs(slot).Enabled AndAlso buffs(slot).Key = rule.Key Then
+                _buffPending(slot) = False
+                _buffRenewals(slot).RecordSent(sentAt)
+            End If
+        Next
         ' A shared heal/mana key is sent once and uses a shared last-send time.
         If _settings.HealthPixel.Key = rule.Key Then _healthState.RecordSent(sentAt)
         If _settings.ManaPixel.Key = rule.Key Then _manaState.RecordSent(sentAt)
@@ -1199,7 +1281,7 @@ Partial Public Class SimpleKeyPresserForm
     End Function
 
     Private Async Function PickPixelAsync(control As PixelWatchControl, caption As String,
-                                          Optional sampleCoordinates As Boolean = False, Optional markBar As Boolean = False) As Task
+                                          Optional sampleCoordinates As Boolean = False, Optional markBar As Boolean = False, Optional rowCount As Integer = 0) As Task
         If _running OrElse _pickingPixel Then Return
         Dim selected = TryCast(_targets.SelectedItem, WindowChoice)
         If selected Is Nothing Then
@@ -1214,7 +1296,7 @@ Partial Public Class SimpleKeyPresserForm
             _status.Text = "The previous preview is still waiting on the target. Regular key timers remain available."
             Return
         End If
-        Dim requestedRule = control.ReadRule()
+        Dim requestedRule = control?.ReadRule()
         If sampleCoordinates Then requestedRule.Bar = Nothing
         Dim sampled As System.Drawing.Point
         Dim currentClient As NativeMethods.RECT
@@ -1298,8 +1380,9 @@ Partial Public Class SimpleKeyPresserForm
                     _status.Text = "The game closed or changed size during capture. Refresh and select the pixel again."
                     Return
                 End If
-                control.SetTargetSize(result.Bitmap.Size)
-                Using picker As New PixelPickerForm(result.Bitmap, caption, markBar)
+                control?.SetTargetSize(result.Bitmap.Size)
+                Dim isBuff = _buffWatches.Contains(control)
+                Using picker As New PixelPickerForm(result.Bitmap, caption, markBar, icon:=isBuff, rowCount:=rowCount, textArea:=control Is Nothing)
                     Dim closePicker As EventHandler = Sub() picker.Close()
                     AddHandler Disposed, closePicker
                     Dim picked As DialogResult
@@ -1314,13 +1397,25 @@ Partial Public Class SimpleKeyPresserForm
                             _status.Text = "The game closed or changed size while picking. Select the pixel again."
                             Return
                         End If
-                        If markBar Then
+                        If control Is Nothing Then
+                            If Not (New TextWatchSettings With {.Area = picker.BarArea}).Fits(result.Bitmap.Size) Then
+                                _status.Text = "Choose a smaller text area (up to 2048 × 1024)."
+                                Return
+                            End If
+                            SetTextArea(picker.BarArea)
+                        ElseIf rowCount > 0 Then
+                            LearnBuffRow(picker.BarArea, rowCount, result.Bitmap)
+                        ElseIf isBuff Then
+                            control.SetIcon(picker.BarArea, result.Bitmap)
+                        ElseIf markBar Then
                             control.SetBar(picker.BarArea, picker.FillPoint, result.Bitmap)
                         Else
                             control.SetPickedPixel(picker.SelectedPoint, picker.SelectedColor, result.Bitmap.Size)
                         End If
                         If Not SaveSettings() Then Return
                         _status.Text = If(markBar, "Bar area saved. Start the bot to see its percentage.", "Pixel saved. Enable the check and choose its key and cooldown.")
+                        If isBuff Then _status.Text = If(rowCount > 0, $"Learned {rowCount} icons from left to right. Set a key and enable each buff you want to renew.", "Active buff icon saved. Choose its key and enable renewal.")
+                        If control Is Nothing Then _status.Text = "Text area saved. Use Read once to check the wording."
                     Else
                         _status.Text = "Pixel selection canceled."
                     End If
@@ -1383,6 +1478,7 @@ Partial Public Class SimpleKeyPresserForm
         If disposing Then
             StopLauncherWatch()
             _launcherTimer.Dispose()
+            ReleaseTextSession()
             ReleaseBackgroundCapture()
             _timer.Dispose()
             _overlayTimer.Dispose()

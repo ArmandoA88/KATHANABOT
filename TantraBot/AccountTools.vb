@@ -6,15 +6,16 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _nickname As New TextBox With {.Width = 225, .MaxLength = 32, .AccessibleName = "Profile nickname"}
     Private ReadOnly _restoreProfile As New ModernButton With {.AutoSize = True, .Text = "Restore profile…"}
     Private _accountList As ListView
+    Private _jumpToGame As ModernButton
     Private _accountSummary As Label
     Private ReadOnly _knownNicknames As New Dictionary(Of Long, String)
 
     Private Function PixelRules() As PixelTriggerRule()
-        Return {_settings.CriticalPixel, _settings.HealthPixel, _settings.ManaPixel, _settings.DisconnectPixel, _settings.ExpPixel}
+        Return {_settings.CriticalPixel, _settings.HealthPixel, _settings.ManaPixel, _settings.DisconnectPixel, _settings.ExpPixel}.Concat(_settings.BuffRules()).ToArray()
     End Function
 
     Private Function RequiresWindowCapture() As Boolean
-        Return PixelRules().Any(Function(rule) rule.NeedsSample() AndAlso (_settings.BackgroundMode OrElse rule.Bar IsNot Nothing))
+        Return PixelRules().Any(Function(rule) rule.NeedsSample() AndAlso (_settings.BackgroundMode OrElse rule.Bar IsNot Nothing OrElse rule.Icon IsNot Nothing))
     End Function
 
     Private Function ReservedKeys(now As Long) As String()
@@ -32,9 +33,22 @@ Partial Public Class SimpleKeyPresserForm
         _healthPercent = result.Percentages(1)
         _manaPercent = result.Percentages(2)
         _expPercent = result.Percentages(4)
-        If _settings.ExpPixel.Bar IsNot Nothing Then _expWatch.SetRuntimeStatus(If(_expPercent.HasValue, $"{_expPercent}%", If(result.Errors(4), "Waiting for EXP bar.")))
         _barsReadAt = now
-        Dim critical = RecoveryDue(_settings.CriticalPixel, _criticalState, _criticalWatch, result.Samples(0), now, result.Errors(0), result.Percentages(0))
+        Dim pausedKeys = ReservedKeys(now)
+        Dim repeating = _sentRepeat AndAlso _settings.EffectiveRepeatRules().Any(Function(r) r.Enabled AndAlso (pausedKeys Is Nothing OrElse Not pausedKeys.Contains(r.Key)))
+        _experience.Observe(If(_disconnectActive, CType(Nothing, Integer?), _expPercent), now, repeating, _settings.NoProgressMinutes)
+        Dim buffs = _settings.BuffRules()
+        For slot = 0 To buffs.Length - 1
+            If Not buffs(slot).Enabled Then Continue For
+            Dim present = If(_disconnectActive, CType(Nothing, Boolean?), result.BuffPresent(slot))
+            _buffPending(slot) = _buffRenewals(slot).Due(present, now, buffs(slot).CooldownSeconds)
+            _buffWatches(slot).SetRuntimeStatus(If(Not present.HasValue, If(result.Errors(FirstBuffRule + slot), "Waiting for buff row"),
+                                                If(present.GetValueOrDefault(), "Buff active", "Icon missing · awaiting renewal")))
+        Next
+        If _settings.ExpPixel.Bar IsNot Nothing Then _expWatch.SetRuntimeStatus(If(_expPercent.HasValue, $"{_expPercent}%", If(result.Errors(4), "Waiting for EXP bar.")))
+        If _experience.Stalled Then _expWatch.SetRuntimeStatus($"{_expPercent}% · no EXP gain for {_settings.NoProgressMinutes} min")
+        Dim hpIndex = If(_settings.HealthPixel.Bar Is Nothing, 0, 1)
+        Dim critical = RecoveryDue(_settings.CriticalPixel, _criticalState, _criticalWatch, result.Samples(hpIndex), now, result.Errors(hpIndex), result.Percentages(hpIndex))
         Dim low = RecoveryDue(_settings.HealthPixel, _healthState, _healthWatch, result.Samples(1), now, result.Errors(1), _healthPercent)
         _manaPending = RecoveryDue(_settings.ManaPixel, _manaState, _manaWatch, result.Samples(2), now, result.Errors(2), _manaPercent)
         Dim heal As PixelTriggerRule = Nothing
@@ -105,8 +119,16 @@ Partial Public Class SimpleKeyPresserForm
         _loadingUi = True
         Try
             _nickname.Text = _settings.Nickname
+            LoadTextControls(_settings.TextWatch)
             _criticalWatch.LoadRule(_settings.CriticalPixel)
             _healthWatch.LoadRule(_settings.HealthPixel)
+            _criticalWatch.UseHealthArea(_healthWatch.ReadRule())
+            Dim buffs = _settings.BuffRules()
+            For slot = 0 To buffs.Length - 1
+                _buffWatches(slot).LoadRule(buffs(slot))
+            Next
+            _buffCount.Value = Math.Max(1, Array.FindLastIndex(buffs, Function(b) b.Icon IsNot Nothing) + 1)
+            _expWatch.AlertMinutes.Value = _settings.NoProgressMinutes
             _manaWatch.LoadRule(_settings.ManaPixel)
             _expWatch.LoadRule(_settings.ExpPixel)
             _disconnectWatch.LoadRule(_settings.DisconnectPixel)
@@ -188,19 +210,44 @@ Partial Public Class SimpleKeyPresserForm
     Private Function BuildDashboardTab() As TabPage
         Dim page As New TabPage("Dashboard")
         _accountList = New ListView With {.Dock = DockStyle.Fill, .View = View.Details, .FullRowSelect = True, .ShowItemToolTips = True,
-            .MultiSelect = False, .AccessibleName = "Account dashboard", .BackColor = UiTheme.Canvas, .ForeColor = UiTheme.Text}
+            .MultiSelect = False, .OwnerDraw = True, .AccessibleName = "Account dashboard", .BackColor = UiTheme.Canvas, .ForeColor = UiTheme.Text}
+        ' Details view takes its minimum row height from the small image list.
+        Dim rowSizer As New ImageList()
+        Dim sizeRow As Action = Sub()
+                                    rowSizer.ImageSize = New Size(1, Math.Min(256, _accountList.Font.Height + _accountList.LogicalToDeviceUnits(8)))
+                                End Sub
+        sizeRow()
+        _accountList.SmallImageList = rowSizer
+        AddHandler _accountList.FontChanged, Sub() sizeRow()
+        AddHandler _accountList.DpiChangedAfterParent, Sub() sizeRow()
+        AddHandler _accountList.Disposed, Sub() rowSizer.Dispose()
         Dim columns As (Title As String, Width As Integer)() = {
-            ("Account", 128), ("Status", 79), ("Health", 69), ("Mana", 69), ("EXP", 53),
-            ("Sent", 59), ("Runtime", 69), ("Last heal", 89), ("Last mana", 89)}
+            ("Account", 128), ("Status", 79), ("Health", 84), ("Mana", 84), ("EXP", 84),
+            ("Sent", 59), ("Runtime", 69), ("Last heal", 89), ("Last mana", 89), ("EXP / hour", 85), ("Level ETA", 84)}
         For Each column In columns
             _accountList.Columns.Add(column.Title, column.Width)
         Next
+        _accountList.Columns(9).DisplayIndex = 5
+        _accountList.Columns(10).DisplayIndex = 6
+        AddHandler _accountList.DrawColumnHeader, Sub(sender, e) e.DrawDefault = True
+        AddHandler _accountList.DrawSubItem, AddressOf DrawDashboardCell
         _accountSummary = New Label With {.Text = "No game windows open", .AutoSize = True, .Dock = DockStyle.Top,
             .AccessibleName = "Bot totals", .Padding = New Padding(8, 5, 0, 4), .Tag = "accent"}
         Dim actions As New FlowLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True}
         Dim grid As New ModernButton With {.Text = "Tile on this monitor", .AutoSize = True}
         Dim split As New ModernButton With {.Text = "Tile across monitors", .AutoSize = True}
-        actions.Controls.AddRange({grid, split})
+        _jumpToGame = New ModernButton With {.Text = "Go to game", .AutoSize = True, .Enabled = False}
+        AddHandler _accountList.SelectedIndexChanged, Sub() _jumpToGame.Enabled = SelectedDashboardTarget() IsNot Nothing
+        AddHandler _jumpToGame.Click, Sub()
+                                   Dim target = SelectedDashboardTarget()
+                                   If target Is Nothing OrElse Not KeyPresserInput.IsValidTarget(target.Handle, target.ProcessId) Then
+                                       _status.Text = "That game window is no longer open."
+                                       Return
+                                   End If
+                                   If NativeMethods.IsIconic(target.Handle) Then NativeMethods.ShowWindow(target.Handle, NativeMethods.SW_RESTORE)
+                                   If Not NativeMethods.SetForegroundWindow(target.Handle) Then _status.Text = "Windows could not activate the selected game."
+                               End Sub
+        actions.Controls.AddRange({_jumpToGame, grid, split})
         AddHandler grid.Click, Sub() TileGames(False)
         AddHandler split.Click, Sub() TileGames(True)
         AddHandler page.VisibleChanged, Sub()
@@ -217,18 +264,70 @@ Partial Public Class SimpleKeyPresserForm
         Return page
     End Function
 
-    Private Shared Sub SetDashboardBar(cell As ListViewItem.ListViewSubItem, rule As PixelTriggerRule, percent As Integer?)
+    Private Function SelectedDashboardTarget() As WindowChoice
+        If _accountList.SelectedItems.Count <> 1 Then Return Nothing
+        Dim slot = CLng(_accountList.SelectedItems(0).Tag)
+        Dim game = If(slot = 0, Me, _sessions.GetValueOrDefault(slot))
+        Return TryCast(game?._targets.SelectedItem, WindowChoice)
+    End Function
+
+    Private Sub DrawDashboardCell(sender As Object, e As DrawListViewSubItemEventArgs)
+        If e.ColumnIndex < 2 OrElse e.ColumnIndex > 4 OrElse e.SubItem.Tag Is Nothing Then
+            e.DrawDefault = True
+            Return
+        End If
+        Dim reading = DirectCast(e.SubItem.Tag, ValueTuple(Of Integer, Integer))
+        Dim bounds = e.Bounds
+        Dim font = e.SubItem.Font
+        Dim pad = Math.Max(2, CInt(e.Graphics.DpiX / 32))
+        Dim track = Rectangle.Inflate(bounds, -pad, -pad)
+        Using background As New SolidBrush(If(e.Item.Selected, UiTheme.Raised, _accountList.BackColor))
+            e.Graphics.FillRectangle(background, bounds)
+        End Using
+        If track.Width <= 0 OrElse track.Height <= 0 Then Return
+        Using empty As New SolidBrush(UiTheme.Border), fill As New SolidBrush(Color.FromArgb(reading.Item2))
+            e.Graphics.FillRectangle(empty, track)
+            If reading.Item1 > 0 Then
+                Dim fillWidth = Math.Max(1, CInt(track.Width * reading.Item1 / 100))
+                e.Graphics.FillRectangle(fill, track.Left, track.Top, fillWidth, track.Height)
+            End If
+        End Using
+        Const flags = TextFormatFlags.HorizontalCenter Or TextFormatFlags.VerticalCenter Or TextFormatFlags.SingleLine Or TextFormatFlags.PreserveGraphicsClipping
+        ' A dark outline preserves the threshold color even over a matching sampled fill.
+        Dim stroke = Math.Max(1, _accountList.LogicalToDeviceUnits(1))
+        Dim state = e.Graphics.Save()
+        Try
+            e.Graphics.SetClip(track, Drawing2D.CombineMode.Intersect)
+            For Each offset In {New Drawing.Point(-stroke, 0), New Drawing.Point(stroke, 0), New Drawing.Point(0, -stroke), New Drawing.Point(0, stroke)}
+                Dim outline = track
+                outline.Offset(offset)
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, font, outline, Color.Black, flags)
+            Next
+            TextRenderer.DrawText(e.Graphics, e.SubItem.Text, font, track, e.SubItem.ForeColor, flags)
+        Finally
+            e.Graphics.Restore(state)
+        End Try
+    End Sub
+
+    Private Sub SetDashboardBar(cell As ListViewItem.ListViewSubItem, rule As PixelTriggerRule, percent As Integer?)
         Dim label = "—"
         Dim ink = UiTheme.Muted
+        Dim reading As (Level As Integer, Argb As Integer)? = Nothing
         If rule IsNot Nothing Then
             If rule.Bar Is Nothing Then
                 label = If(rule.Enabled, "Mark bar", "OFF")
             ElseIf percent.HasValue Then
                 Dim level = percent.Value
+                Dim bar = rule.Bar
+                reading = (level, If(bar.SampleY.HasValue, bar.FillArgb, bar.FullColors(0)))
                 label = $"{level}%"
                 ink = If(level > 50, Color.FromArgb(74, 222, 128),
                          If(level >= 10, Color.FromArgb(250, 204, 21), Color.FromArgb(255, 102, 102)))
             End If
+        End If
+        If Not Object.Equals(cell.Tag, reading) Then
+            cell.Tag = reading
+            _accountList.Invalidate(cell.Bounds)
         End If
         If cell.Text <> label Then cell.Text = label
         If cell.ForeColor <> ink Then cell.ForeColor = ink
@@ -280,7 +379,15 @@ Partial Public Class SimpleKeyPresserForm
                 If _knownNicknames(slot) <> "" Then caption &= " · " & _knownNicknames(slot)
             End If
             Dim row = _accountList.Items(id)
-            Dim values = {caption, status, "", "", "", sent, elapsed, heal, mana}
+            Dim fresh = game IsNot Nothing AndAlso game._running AndAlso game._clock.ElapsedMilliseconds - game._barsReadAt <= BarReadingLifetimeMs
+            Dim rateText = "—", etaText = "—"
+            If fresh Then
+                Dim rate = game._experience.Rate, eta = game._experience.Eta
+                If rate.HasValue Then rateText = $"{rate.Value:0.##}%"
+                If eta.HasValue Then etaText = If(eta.Value.TotalMinutes < 1, "<1 min", $"{Math.Ceiling(eta.Value.TotalMinutes):N0} min")
+                If game._experience.Stalled AndAlso status = "Running" Then status = "No EXP"
+            End If
+            Dim values = {caption, status, "", "", "", sent, elapsed, heal, mana, rateText, etaText}
             If row Is Nothing Then
                 row = New ListViewItem(values) With {.Name = id, .Tag = slot, .UseItemStyleForSubItems = False}
                 _accountList.Items.Insert(slots.TakeWhile(Function(n) n < slot).Count(), row)
@@ -291,8 +398,7 @@ Partial Public Class SimpleKeyPresserForm
                 Next
             End If
             row.ForeColor = UiTheme.Text
-            row.SubItems(1).ForeColor = If(status = "Reconnect" OrElse status = "Error", UiTheme.Warning, UiTheme.Text)
-            Dim fresh = game IsNot Nothing AndAlso game._running AndAlso game._clock.ElapsedMilliseconds - game._barsReadAt <= BarReadingLifetimeMs
+            row.SubItems(1).ForeColor = If(status = "Reconnect" OrElse status = "Error" OrElse status = "No EXP", UiTheme.Warning, UiTheme.Text)
             SetDashboardBar(row.SubItems(2), game?._settings.HealthPixel, If(fresh, game._healthPercent, CType(Nothing, Integer?)))
             SetDashboardBar(row.SubItems(3), game?._settings.ManaPixel, If(fresh, game._manaPercent, CType(Nothing, Integer?)))
             SetDashboardBar(row.SubItems(4), game?._settings.ExpPixel, If(fresh, game._expPercent, CType(Nothing, Integer?)))
@@ -300,6 +406,7 @@ Partial Public Class SimpleKeyPresserForm
                 "In Auto heal / mana, choose Mark bar area…, drag across the whole bar and click its filled color.", "")
         Next
         Dim openCount = _sessions.Count + If(manual, 1, 0)
+        _jumpToGame.Enabled = SelectedDashboardTarget() IsNot Nothing
         _accountSummary.Text = If(openCount = 0, "No game windows open",
             $"{openCount} open    ·    {runningCount} running    ·    {reconnectCount} reconnect alerts")
     End Sub

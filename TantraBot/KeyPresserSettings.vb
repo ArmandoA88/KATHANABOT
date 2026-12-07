@@ -35,6 +35,18 @@ Public Class KeyPresserSettings
     Public Property HealthPixel As PixelTriggerRule = PixelTriggerRule.HealthDefault()
     Public Property ManaPixel As PixelTriggerRule = PixelTriggerRule.ManaDefault()
     Public Property ExpPixel As New PixelTriggerRule()
+    Public Property BuffPixel As New PixelTriggerRule With {.Key = "F", .CooldownSeconds = 5D}
+    Public Property AdditionalBuffs As PixelTriggerRule() = Enumerable.Range(1, BuffIcon.MaxBuffs - 1).Select(AddressOf DefaultBuff).ToArray()
+
+    Public Shared Function DefaultBuff(index As Integer) As PixelTriggerRule
+        Return New PixelTriggerRule With {.Key = If(index = 0, "F", index.ToString()), .CooldownSeconds = 5D}
+    End Function
+
+    Public Function BuffRules() As PixelTriggerRule()
+        Return {BuffPixel}.Concat(AdditionalBuffs).ToArray()
+    End Function
+    Public Property NoProgressMinutes As Integer
+    Public Property TextWatch As New TextWatchSettings
     Public Property Rules As List(Of KeyPresserRule) = CreateDefaultRules()
 
     Public Shared Function CreateDefaultRules() As List(Of KeyPresserRule)
@@ -46,10 +58,16 @@ Public Class KeyPresserSettings
         If CriticalPixel.Enabled Then automaticKeys.Add(CriticalPixel.Key)
         If HealthPixel.Enabled Then automaticKeys.Add(HealthPixel.Key)
         If ManaPixel.Enabled Then automaticKeys.Add(ManaPixel.Key)
+        For Each buff In BuffRules()
+            If buff.Enabled Then automaticKeys.Add(buff.Key)
+        Next
+        automaticKeys.UnionWith(TextWatch.Rules.Where(Function(r) r.Enabled).Select(Function(r) r.Key))
         Return Rules.Where(Function(rule) Not automaticKeys.Contains(rule.Key))
     End Function
 
     Public Sub Normalize()
+        If TextWatch Is Nothing Then TextWatch = New TextWatchSettings()
+        TextWatch.Normalize()
         If LauncherAccounts Is Nothing Then LauncherAccounts = New Dictionary(Of Long, String)
         If LauncherProcessNames Is Nothing Then LauncherProcessNames = New Dictionary(Of Long, String)
         Nickname = If(Nickname, "").Trim()
@@ -74,6 +92,22 @@ Public Class KeyPresserSettings
         If ExpPixel Is Nothing Then ExpPixel = New PixelTriggerRule()
         ExpPixel.Normalize(New PixelTriggerRule())
         ExpPixel.Enabled = False
+        If BuffPixel Is Nothing Then BuffPixel = DefaultBuff(0)
+        Array.Resize(AdditionalBuffs, BuffIcon.MaxBuffs - 1)
+        For index = 0 To AdditionalBuffs.Length - 1
+            If AdditionalBuffs(index) Is Nothing Then AdditionalBuffs(index) = DefaultBuff(index + 1)
+        Next
+        Dim buffs = BuffRules()
+        For index = 0 To buffs.Length - 1
+            Dim buff = buffs(index)
+            buff.Bar = Nothing
+            buff.Normalize(DefaultBuff(index))
+            If buff.Icon Is Nothing OrElse Not buff.Icon.Fits(New Size(8192, 8192)) Then
+                buff.Icon = Nothing
+                buff.HasPoint = False
+            End If
+        Next
+        NoProgressMinutes = Math.Clamp(NoProgressMinutes, 0, 1440)
         Dim existing = If(Rules, New List(Of KeyPresserRule))
         Rules = SupportedKeys.Select(
             Function(key)

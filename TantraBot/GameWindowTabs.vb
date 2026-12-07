@@ -130,7 +130,9 @@ Partial Public Class SimpleKeyPresserForm
         Critical = 4
         Experience = 8
         Reconnect = 16
-        All = Health Or Mana Or Critical Or Experience Or Reconnect
+        Buff = 32
+        TextTriggers = 64
+        All = Health Or Mana Or Critical Or Experience Or Reconnect Or Buff Or TextTriggers
     End Enum
 
     Private Sub ShowRecoveryMatch()
@@ -142,7 +144,7 @@ Partial Public Class SimpleKeyPresserForm
             ("Health, mana and critical health", RecoveryRules.Health Or RecoveryRules.Mana Or RecoveryRules.Critical),
             ("EXP only", RecoveryRules.Experience),
             ("Health, mana and EXP", RecoveryRules.Health Or RecoveryRules.Mana Or RecoveryRules.Experience),
-            ("Reconnect alert only", RecoveryRules.Reconnect)}
+            ("Reconnect alert only", RecoveryRules.Reconnect), ("Buff renewal only", RecoveryRules.Buff), ("Text triggers only", RecoveryRules.TextTriggers)}
         ShowMatchDialog("Match recovery and alerts from " & AccountLabel(), "Copy settings for",
             choices.Select(Function(item) item.Label).ToArray(),
             Sub(index, games) MatchRecoveryRules(choices(index).Rules, choices(index).Label, games))
@@ -239,18 +241,41 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Function ApplyMatch(source As SimpleKeyPresserForm, selected As RecoveryRules, repeats As KeyPresserRule()) As String
         Dim changes As New List(Of (Watch As PixelWatchControl, Rule As PixelTriggerRule, State As PixelTriggerState))
+        Dim sharedHealth = If(selected.HasFlag(RecoveryRules.Health), source._healthWatch.ReadRule(), _healthWatch.ReadRule())
         If selected.HasFlag(RecoveryRules.Health) Then changes.Add((_healthWatch, source._healthWatch.ReadRule(), _healthState))
         If selected.HasFlag(RecoveryRules.Mana) Then changes.Add((_manaWatch, source._manaWatch.ReadRule(), _manaState))
-        If selected.HasFlag(RecoveryRules.Critical) Then changes.Add((_criticalWatch, source._criticalWatch.ReadRule(), _criticalState))
+        If selected.HasFlag(RecoveryRules.Critical) OrElse (selected.HasFlag(RecoveryRules.Health) AndAlso sharedHealth.Bar IsNot Nothing) Then
+            Dim critical = If(selected.HasFlag(RecoveryRules.Critical), source._criticalWatch.ReadRule(), _criticalWatch.ReadRule())
+            If sharedHealth.Bar IsNot Nothing Then
+                critical = PixelWatchControl.SharedCriticalRule(sharedHealth, critical)
+            ElseIf selected.HasFlag(RecoveryRules.Critical) AndAlso Not selected.HasFlag(RecoveryRules.Health) AndAlso source._healthWatch.ReadRule().Bar IsNot Nothing Then
+                Return "mark Health here or match Health and Critical together"
+            End If
+            changes.Add((_criticalWatch, critical, _criticalState))
+        End If
         If selected.HasFlag(RecoveryRules.Experience) Then changes.Add((_expWatch, source._expWatch.ReadRule(), Nothing))
         If selected.HasFlag(RecoveryRules.Reconnect) Then changes.Add((_disconnectWatch, source._disconnectWatch.ReadRule(), Nothing))
+        If selected.HasFlag(RecoveryRules.Buff) Then
+            Dim buffs = source._buffWatches.Select(Function(w) w.ReadRule()).ToArray()
+            Dim duplicate = DuplicateBuffKey(buffs)
+            If duplicate IsNot Nothing Then Return $"choose distinct buff keys in {source.AccountLabel()} ({duplicate} is assigned twice)"
+            For slot = 0 To buffs.Length - 1
+                changes.Add((_buffWatches(slot), buffs(slot), Nothing))
+            Next
+        End If
 
         Dim size As Size
-        If changes.Count > 0 Then
+        Dim copyText = selected.HasFlag(RecoveryRules.TextTriggers)
+        Dim incomingText = If(copyText, source.ReadTextControls(), Nothing)
+        If changes.Count > 0 OrElse copyText Then
             Dim client As NativeMethods.RECT
             If Not KeyPresserInput.IsValidTarget(_boundLauncher.Handle, _boundLauncher.Pid) OrElse
                 Not NativeMethods.GetClientRect(_boundLauncher.Handle, client) Then Return "window unavailable"
             size = New Size(client.Right - client.Left, client.Bottom - client.Top)
+        End If
+        If copyText Then
+            If (Not incomingText.Area.IsEmpty OrElse incomingText.Rules.Any(Function(r) r.Enabled)) AndAlso Not incomingText.Fits(size) Then Return "text area outside game or missing"
+            If incomingText.Rules.Any(Function(r) r.Enabled AndAlso Not TextMatchState.ValidPhrase(r.Phrase)) Then Return "enter a phrase for each enabled text trigger"
         End If
         For Each change In changes
             Dim point As System.Drawing.Point
@@ -260,12 +285,18 @@ Partial Public Class SimpleKeyPresserForm
 
         Dim previous = changes.Select(Function(change) change.Watch.ReadRule()).ToArray()
         Dim previousRepeats = ReadRepeatRules(repeats.Select(Function(rule) rule.Key))
+        Dim previousMinutes = _expWatch.AlertMinutes.Value
+        Dim previousText = If(copyText, ReadTextControls(), Nothing)
+        If copyText Then LoadTextControls(incomingText)
+        If selected.HasFlag(RecoveryRules.Experience) Then _expWatch.AlertMinutes.Value = source._expWatch.AlertMinutes.Value
         For Each change In changes
             change.Watch.SetTargetSize(size)
             change.Watch.LoadRule(change.Rule)
         Next
         SetRepeatRows(repeats)
         If Not SaveSettings() Then
+            If copyText Then LoadTextControls(previousText)
+            _expWatch.AlertMinutes.Value = previousMinutes
             For i = 0 To changes.Count - 1
                 changes(i).Watch.LoadRule(previous(i))
             Next
@@ -279,7 +310,13 @@ Partial Public Class SimpleKeyPresserForm
             _manaPending = False
             If selected.HasFlag(RecoveryRules.Health) Then _healthPercent = Nothing
             If selected.HasFlag(RecoveryRules.Mana) Then _manaPercent = Nothing
-            If selected.HasFlag(RecoveryRules.Experience) Then _expPercent = Nothing
+            If selected.HasFlag(RecoveryRules.Experience) Then
+                _expPercent = Nothing
+                _experience = New ExperienceProgress()
+            End If
+            If selected.HasFlag(RecoveryRules.Buff) Then
+                ResetBuffRuntime()
+            End If
             If selected.HasFlag(RecoveryRules.Reconnect) Then
                 _disconnectMatches = 0
                 _disconnectMisses = 0
@@ -295,6 +332,8 @@ Partial Public Class SimpleKeyPresserForm
                 _backgroundCapture = New BackgroundPixelCapture(_target.Handle, _target.ProcessId)
             End If
         End If
+        If selected.HasFlag(RecoveryRules.Buff) Then _buffCount.Value = source._buffCount.Value
+        If copyText AndAlso _running Then ConfigureTextRun()
         If _running Then _schedule.UpdateRules(_settings.EffectiveRepeatRules(), _clock.ElapsedMilliseconds)
         UpdateDashboard()
         Return Nothing

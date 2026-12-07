@@ -35,7 +35,7 @@ Friend Module LauncherNumberChecks
         Private _caret As Integer
         Private _enterCount As Integer
         Public Function PreFilterMessage(ByRef m As Message) As Boolean Implements IMessageFilter.PreFilterMessage
-            If m.HWnd <> Window.Handle Then Return False
+            If Not Window.IsHandleCreated OrElse m.HWnd <> Window.Handle Then Return False
             If m.Msg = &H100 Then
                 Select Case CType(m.WParam.ToInt32(), Keys)
                     Case Keys.Space

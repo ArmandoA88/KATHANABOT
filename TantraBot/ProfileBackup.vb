@@ -11,12 +11,16 @@ Public NotInheritable Class ProfileBackup
     <JsonRequired> Public Property Critical As PixelTriggerRule
     <JsonRequired> Public Property Mana As PixelTriggerRule
     Public Property Exp As PixelTriggerRule
+    Public Property Buff As PixelTriggerRule
+    Public Property AdditionalBuffs As PixelTriggerRule()
+    Public Property NoProgressMinutes As Integer
+    Public Property TextWatch As TextWatchSettings
     <JsonRequired> Public Property Disconnect As PixelTriggerRule
 
     Public Shared Sub Export(path As String, settings As KeyPresserSettings)
         Dim backup As New ProfileBackup With {
-            .Nickname = settings.Nickname, .Rules = settings.Rules, .Health = settings.HealthPixel,
-            .Critical = settings.CriticalPixel, .Mana = settings.ManaPixel, .Exp = settings.ExpPixel, .Disconnect = settings.DisconnectPixel
+            .Nickname = settings.Nickname, .Rules = settings.Rules, .Health = settings.HealthPixel, .Buff = settings.BuffPixel, .NoProgressMinutes = settings.NoProgressMinutes, .TextWatch = settings.TextWatch,
+            .Critical = settings.CriticalPixel, .Mana = settings.ManaPixel, .Exp = settings.ExpPixel, .Disconnect = settings.DisconnectPixel, .AdditionalBuffs = settings.AdditionalBuffs
         }
         Dim temp = path & "." & Guid.NewGuid().ToString("N") & ".tmp"
         Try
@@ -34,8 +38,8 @@ Public NotInheritable Class ProfileBackup
             Throw New InvalidDataException("Choose a NeoBot profile backup.")
         End If
         Dim profile As New KeyPresserSettings With {
-            .Nickname = backup.Nickname, .Rules = backup.Rules, .HealthPixel = backup.Health,
-            .CriticalPixel = backup.Critical, .ManaPixel = backup.Mana, .ExpPixel = backup.Exp, .DisconnectPixel = backup.Disconnect
+            .Nickname = backup.Nickname, .Rules = backup.Rules, .HealthPixel = backup.Health, .BuffPixel = backup.Buff, .NoProgressMinutes = backup.NoProgressMinutes, .TextWatch = backup.TextWatch,
+            .CriticalPixel = backup.Critical, .ManaPixel = backup.Mana, .ExpPixel = backup.Exp, .DisconnectPixel = backup.Disconnect, .AdditionalBuffs = backup.AdditionalBuffs
         }
         profile.Normalize()
         settings.Nickname = profile.Nickname
@@ -44,6 +48,10 @@ Public NotInheritable Class ProfileBackup
         settings.CriticalPixel = profile.CriticalPixel
         settings.ManaPixel = profile.ManaPixel
         settings.ExpPixel = profile.ExpPixel
+        settings.BuffPixel = profile.BuffPixel
+        settings.AdditionalBuffs = profile.AdditionalBuffs
+        settings.NoProgressMinutes = profile.NoProgressMinutes
+        settings.TextWatch = profile.TextWatch
         settings.DisconnectPixel = profile.DisconnectPixel
     End Sub
 End Class

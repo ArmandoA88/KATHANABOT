@@ -12,6 +12,11 @@ Friend Module CoveredGameChecks
         Inherits Form
         Public HealthLow, ManaLow As Boolean
         Public Critical, Disconnected As Boolean
+        Public BuffActive As Boolean = True
+        Public GameMessage As String
+        Public MessageColor As Color = Color.Gold
+        Public MissingBuffs As New HashSet(Of Integer)
+        Public Shared ReadOnly BuffColors As Color() = {Color.Red, Color.Lime, Color.Blue, Color.Yellow, Color.Magenta, Color.Cyan, Color.White}
         Public HpPercent As Integer = 100, MpPercent As Integer = 100
         Public ExpPercent As Integer = 5
         Public ReadOnly Received As New List(Of Integer)
@@ -24,11 +29,27 @@ Friend Module CoveredGameChecks
         End Property
         Protected Overrides Sub OnPaint(e As PaintEventArgs)
             MyBase.OnPaint(e)
+            If GameMessage IsNot Nothing Then
+                e.Graphics.Clear(Color.FromArgb(30, 28, 26))
+                Using font As New Font("Tahoma", 11, FontStyle.Regular, GraphicsUnit.Pixel)
+                    TextRenderer.DrawText(e.Graphics, GameMessage, font, New Rectangle(1, 1, 150, 20), MessageColor, TextFormatFlags.NoPadding Or TextFormatFlags.SingleLine)
+                End Using
+                Return
+            End If
             If DrawBars Then
                 e.Graphics.FillRectangle(If(HealthLow, Brushes.Black, Brushes.Red), 12, 8, 44, 12)
                 e.Graphics.FillRectangle(If(ManaLow, Brushes.Black, Brushes.Blue), 12, 25, 44, 12)
                 e.Graphics.FillRectangle(If(Critical, Brushes.Black, Brushes.Red), 1, 8, 8, 12)
                 e.Graphics.FillRectangle(If(Disconnected, Brushes.Magenta, Brushes.Gray), 65, 10, 8, 8)
+                e.Graphics.FillRectangle(If(BuffActive, Brushes.Lime, Brushes.Gray), 122, 15, 12, 12)
+                Dim left = 10
+                For i = 0 To BuffColors.Length - 1
+                    If MissingBuffs.Contains(i) Then Continue For
+                    Using brush As New SolidBrush(BuffColors(i))
+                        e.Graphics.FillRectangle(brush, left, 0, 12, 7)
+                    End Using
+                    left += 12
+                Next
                 e.Graphics.FillRectangle(If(Environment.TickCount64 Mod 100 < 50, Brushes.White, Brushes.Black), 90, 12, 3, 3)
                 e.Graphics.FillRectangle(Brushes.Black, 12, 44, 100, 16)
                 e.Graphics.FillRectangle(Brushes.Red, 12, 44, HpPercent, 6)
@@ -82,6 +103,7 @@ Friend Module CoveredGameChecks
                 Dim mana = DirectCast(formType.GetField("_manaWatch", PrivateMember).GetValue(bot), PixelWatchControl)
                 Dim experience = DirectCast(formType.GetField("_expWatch", PrivateMember).GetValue(bot), PixelWatchControl)
                 Dim dashboard = DirectCast(formType.GetField("_accountList", PrivateMember).GetValue(bot), ListView)
+                dashboardHost.Size = New Size(900, 130)
                 dashboardHost.Controls.Add(dashboard)
                 Dim refreshDashboard As Action = Sub() formType.GetMethod("RefreshAccountDashboard", PrivateMember).Invoke(bot, Nothing)
                 For Each bar In {health, mana}
@@ -168,7 +190,11 @@ Friend Module CoveredGameChecks
                 WaitFor(game, Function() sharedCooldown.ElapsedMilliseconds >= 800)
                 check(presses(Keys.D2) = 1, "A shared heal key keeps the emergency cooldown while both thresholds remain low")
                 formType.GetMethod("StopPressing", PrivateMember).Invoke(bot, {"Stopped."})
-                critical.LoadRule(PixelTriggerRule.CriticalDefault())
+                Dim sharedCritical = PixelTriggerRule.CriticalDefault()
+                sharedCritical.Enabled = True
+                critical.LoadRule(sharedCritical)
+                Dim buffs = DirectCast(formType.GetField("_buffWatches", PrivateMember).GetValue(bot), PixelWatchControl())
+                Dim buff = buffs(0)
                 health.LoadRule(originalHealth)
                 disconnect.LoadRule(New PixelTriggerRule())
                 Using full As New Bitmap(game.ClientSize.Width, game.ClientSize.Height)
@@ -177,11 +203,17 @@ Friend Module CoveredGameChecks
                         g.FillRectangle(Brushes.Red, 12, 44, 100, 6)
                         g.FillRectangle(Brushes.Blue, 12, 53, 100, 6)
                         g.FillRectangle(Brushes.Gold, 12, 62, 5, 5)
+                        g.FillRectangle(Brushes.Lime, 122, 15, 12, 12)
                     End Using
                     health.SetBar(New Rectangle(12, 44, 100, 6), New Point(15, 46), full)
                     mana.SetBar(New Rectangle(12, 53, 100, 6), New Point(15, 55), full)
                     experience.SetBar(New Rectangle(12, 62, 100, 5), New Point(13, 64), full)
+                    buff.SetIcon(New Rectangle(122, 15, 12, 12), full)
                 End Using
+                Dim buffRule = buff.ReadRule()
+                buffRule.Enabled = True
+                buffRule.Key = "F"
+                buff.LoadRule(buffRule)
                 Dim hpRule = health.ReadRule()
                 hpRule.CooldownSeconds = 0.5D
                 health.LoadRule(hpRule)
@@ -207,6 +239,10 @@ Friend Module CoveredGameChecks
                     game.Received.Where(Function(k) k = CInt(Keys.D9)).Count() > heals), "Recovery continues between thresholds and offensive keys resume above the mana reserve")
                 game.HpPercent = 65
                 check(WaitFor(game, Function() health.RuntimeStatus = "65%"), "Health recovery ends exactly at its configured target")
+                check(buff.RuntimeStatus = "Buff active" AndAlso Not game.Received.Contains(CInt(Keys.F)), "Covered active buff suppresses its recast")
+                game.BuffActive = False
+                check(WaitFor(game, Function() game.Received.Contains(CInt(Keys.F))), "Confirmed missing icon sends a buff key to the covered game")
+                game.BuffActive = True
                 Dim atTarget = game.Received.Where(Function(k) k = CInt(Keys.D9)).Count()
                 Dim elapsed = Stopwatch.StartNew()
                 WaitFor(game, Function() elapsed.ElapsedMilliseconds > 800)
@@ -234,10 +270,103 @@ Friend Module CoveredGameChecks
                           hpCell.ForeColor = pair.Item3 AndAlso mpCell.ForeColor = pair.Item4,
                           $"Dashboard independently colors measured health {game.HpPercent}% and mana {game.MpPercent}%")
                 Next
+                check(WaitFor(game, Function() game.Received.Contains(CInt(Keys.D8))), "Critical heal uses the marked Health area and its own emergency key")
+                game.ExpPercent = 50
+                check(WaitFor(game, Function()
+                    refreshDashboard()
+                    Return dashboard.Items("0").SubItems(4).Text = "50%"
+                End Function), "Dashboard receives a half-full EXP reading")
+                Using rendered As New Bitmap(dashboard.Width, dashboard.Height)
+                    dashboard.DrawToBitmap(rendered, New Rectangle(Point.Empty, rendered.Size))
+                    For Each expected In {(2, Color.Red, 0), (3, Color.Blue, 100), (4, Color.Gold, 50)}
+                        Dim bounds = dashboard.Items("0").SubItems(expected.Item1).Bounds
+                        Dim stripe = If(expected.Item3 = 0, UiTheme.Border, expected.Item2)
+                        Dim trackRows = Enumerable.Range(bounds.Top, bounds.Height).Where(
+                            Function(py) rendered.GetPixel(bounds.Left + dashboard.LogicalToDeviceUnits(6), py).ToArgb() = stripe.ToArgb()).ToArray()
+                        Dim y = trackRows.DefaultIfEmpty(bounds.Top).First()
+                        Dim colors = Enumerable.Range(bounds.Left, bounds.Width).Select(Function(x) rendered.GetPixel(x, y).ToArgb()).ToArray()
+                        Dim fill = colors.Where(Function(c) c = expected.Item2.ToArgb()).Count()
+                        Dim empty = colors.Where(Function(c) c = UiTheme.Border.ToArgb()).Count()
+                        Dim ink = dashboard.Items("0").SubItems(expected.Item1).ForeColor.ToArgb()
+                        ' Compare to the unlettered top scanline to include antialiased edges and the outline.
+                        Dim glyphs = (From py In trackRows
+                                      From px In Enumerable.Range(bounds.Left, bounds.Width)
+                                      Where rendered.GetPixel(px, py).ToArgb() <> colors(px - bounds.Left)
+                                      Select New Point(px, py)).ToArray()
+                        Dim centered = glyphs.Any(Function(p) rendered.GetPixel(p.X, p.Y).ToArgb() = ink) AndAlso
+                            Math.Abs(glyphs.Min(Function(p) p.X) + glyphs.Max(Function(p) p.X) - bounds.Left - bounds.Right) <= dashboard.LogicalToDeviceUnits(7) AndAlso
+                            Math.Abs(glyphs.Min(Function(p) p.Y) + glyphs.Max(Function(p) p.Y) - trackRows.First() - trackRows.Last()) <= dashboard.LogicalToDeviceUnits(5)
+                        check(fill + empty >= bounds.Width * 0.85 AndAlso centered AndAlso
+                              Math.Abs(fill * 100.0 / Math.Max(1, fill + empty) - expected.Item3) <= 3,
+                              $"Dashboard centers {expected.Item3}% inside the sampled {expected.Item2.Name} gauge (width {bounds.Width}, fill {fill}, empty {empty}, track rows {trackRows.Length}, text pixels {glyphs.Length})")
+                    Next
+                End Using
                 formType.GetMethod("StopPressing", PrivateMember).Invoke(bot, {"Stopped."})
                 refreshDashboard()
                 check(hpCell.Text = "—" AndAlso mpCell.Text = "—" AndAlso hpCell.ForeColor = UiTheme.Muted AndAlso
                       mpCell.ForeColor = UiTheme.Muted, "Stopped dashboard readings clear both percentages and their colors")
+                For Each cb In table.Controls.OfType(Of CheckBox)()
+                    cb.Checked = False
+                Next
+                health.LoadRule(PixelTriggerRule.HealthDefault())
+                critical.LoadRule(PixelTriggerRule.CriticalDefault())
+                mana.LoadRule(PixelTriggerRule.ManaDefault())
+                Using preview As New Bitmap(game.ClientSize.Width, game.ClientSize.Height)
+                    ' Use client-space artwork; window decorations are outside the capture.
+                    Using g = Graphics.FromImage(preview)
+                        For i = 0 To 6
+                            Using brush As New SolidBrush(TestWindow.BuffColors(i))
+                                g.FillRectangle(brush, 10 + 12 * i, 0, 12, 7)
+                            End Using
+                        Next
+                    End Using
+                    formType.GetMethod("LearnBuffRow", PrivateMember).Invoke(bot, New Object() {New Rectangle(10, 0, 84, 7), 7, preview})
+                End Using
+                For i = 0 To 6
+                    Dim rule = buffs(i).ReadRule()
+                    rule.Enabled = True
+                    rule.Key = (i + 1).ToString()
+                    rule.CooldownSeconds = 60
+                    buffs(i).LoadRule(rule)
+                Next
+                game.Received.Clear()
+                formType.GetMethod("StartPressing", PrivateMember).Invoke(bot, Nothing)
+                check(WaitFor(game, Function() buffs.All(Function(w) w.RuntimeStatus = "Buff active")) AndAlso game.Received.Count = 0,
+                      "All seven calibrated buffs are present in a covered game")
+                game.MissingBuffs.UnionWith({0, 3})
+                check(WaitFor(game, Function() game.Received.Count >= 2) AndAlso game.Received.OrderBy(Function(k) k).SequenceEqual({CInt(Keys.D1), CInt(Keys.D4)}),
+                      "Compacting the buff row renews only the two missing icons with their own keys")
+                game.MissingBuffs.UnionWith(Enumerable.Range(0, 7))
+                check(WaitFor(game, Function() game.Received.Distinct().Count() = 7) AndAlso game.Received.Count = 7,
+                      "Every missing buff gets its turn and earlier renewals keep their cooldowns")
+                formType.GetMethod("StopPressing", PrivateMember).Invoke(bot, {"Stopped."})
+                For i = 0 To buffs.Length - 1
+                    buffs(i).LoadRule(KeyPresserSettings.DefaultBuff(i))
+                Next
+                experience.LoadRule(New PixelTriggerRule())
+                Dim textSettings As New TextWatchSettings With {.Area = New Rectangle(0, 0, 150, 22), .GreenText = True}
+                textSettings.Rules.Add(New GameTextRule With {.Enabled = True, .Phrase = "Gano # oro", .Key = "E"})
+                textSettings.Rules.Add(New GameTextRule With {.Enabled = True, .Phrase = "Sin mana", .Key = "R"})
+                formType.GetMethod("LoadTextControls", PrivateMember).Invoke(bot, {textSettings})
+                game.GameMessage = "[Automático] Gano 37 oro"
+                cover.GameMessage = "Sin mana"
+                cover.Refresh()
+                game.Received.Clear()
+                Dim readOnce = DirectCast(formType.GetMethod("TestTextArea", PrivateMember).Invoke(bot, Nothing), Task)
+                Dim output = DirectCast(formType.GetField("_textOutput", PrivateMember).GetValue(bot), TextBox)
+                check(WaitFor(game, Function() readOnce.IsCompleted) AndAlso output.Text.Contains("37") AndAlso game.Received.Count = 0,
+                      "Read once recognizes small gold text from a covered game without sending a key: " & output.Text)
+                formType.GetMethod("StartPressing", PrivateMember).Invoke(bot, Nothing)
+                check(WaitFor(game, Function() game.Received.Contains(CInt(Keys.E))), "A text-only profile triggers the numeric phrase in the covered game: " & output.Text)
+                Dim hold = Stopwatch.StartNew()
+                WaitFor(game, Function() hold.ElapsedMilliseconds > 1800)
+                check(game.Received.SequenceEqual({CInt(Keys.E)}), "A persistent line fires once and the cover's text does not fire")
+                game.GameMessage = "Gano 42 oro"
+                check(WaitFor(game, Function() game.Received.Count = 2) AndAlso game.Received.Last() = CInt(Keys.E), "A new amount matches the same number pattern")
+                game.GameMessage = "Sin mana"
+                game.MessageColor = Color.FromArgb(122, 196, 117)
+                check(WaitFor(game, Function() game.Received.Contains(CInt(Keys.R))), "With both filters active a green message sends its own key after a gold reward")
+                formType.GetMethod("StopPressing", PrivateMember).Invoke(bot, {"Stopped."})
             End Using
         Finally
             File.Delete(settingsFile)

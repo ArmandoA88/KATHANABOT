@@ -14,6 +14,8 @@ Public Class PixelPickerForm
     Private ReadOnly _hint As New Label With {.AutoSize = True, .Dock = DockStyle.Fill, .Margin = New Padding(0, 0, 0, 10)}
     Private _dragStart As Drawing.Point?
     Private _hover As Drawing.Point
+    Private ReadOnly _icon As Boolean
+    Private ReadOnly _rowCount As Integer
     Friend BarArea As Rectangle
     Friend FillPoint As Drawing.Point
 
@@ -29,9 +31,11 @@ Public Class PixelPickerForm
         End Get
     End Property
 
-    Public Sub New(source As Bitmap, caption As String, Optional markBar As Boolean = False)
+    Public Sub New(source As Bitmap, caption As String, Optional markBar As Boolean = False, Optional icon As Boolean = False, Optional rowCount As Integer = 0, Optional textArea As Boolean = False)
         If source Is Nothing Then Throw New ArgumentNullException(NameOf(source))
         _source = DirectCast(source.Clone(), Bitmap)
+        _icon = icon OrElse textArea
+        _rowCount = rowCount
         Text = caption
         Font = New Font("Segoe UI", 10.0F)
         AutoScaleMode = AutoScaleMode.Dpi
@@ -58,6 +62,9 @@ Public Class PixelPickerForm
         _hint.Text = If(markBar, "Drag around the entire bar interior, including the empty part. Leave out the border.",
                         "Click the pixel to watch in the game preview. Esc cancels.")
         layout.Controls.Add(_hint, 0, 0)
+        If icon Then _hint.Text = "Drag around the artwork inside the active buff icon. Leave out its timer and border."
+        If textArea Then _hint.Text = "Drag around the message line or chat area you want NeoBot to read."
+        If rowCount > 0 Then _hint.Text = $"Drag across all {rowCount} active icons, from the first left edge to the last right edge. Select the artwork above the timer numbers."
         _preview.Image = _source
         _preview.AccessibleName = _hint.Text
         _preview.Margin = New Padding(0)
@@ -104,7 +111,7 @@ Public Class PixelPickerForm
     Private Sub BeginArea(sender As Object, e As MouseEventArgs)
         Dim p As Drawing.Point
         If e.Button <> MouseButtons.Left OrElse Not TryMapImagePoint(_preview.ClientSize, _source.Size, e.Location, p) Then Return
-        If BarArea.Contains(p) AndAlso Not _dragStart.HasValue Then
+        If Not _icon AndAlso BarArea.Contains(p) AndAlso Not _dragStart.HasValue Then
             FillPoint = p
             DialogResult = DialogResult.OK
             Close()
@@ -134,6 +141,16 @@ Public Class PixelPickerForm
         MoveArea(sender, e)
         _dragStart = Nothing
         _preview.Capture = False
+        If _icon Then
+            If BarArea.Width >= 3 * Math.Max(1, _rowCount) AndAlso BarArea.Height >= 3 Then
+                DialogResult = DialogResult.OK
+                Close()
+            Else
+                BarArea = Rectangle.Empty
+                _hint.Text = "Drag a larger area so each icon has at least three pixels in each direction."
+            End If
+            Return
+        End If
         If BarArea.Width < 3 Then BarArea = Rectangle.Empty
         _hint.Text = If(BarArea.IsEmpty, "Drag across the width of the bar interior.",
             "Click a filled pixel on a row clear of text. The dots show the sampling row. Drag from outside the box to redraw.")
@@ -146,6 +163,13 @@ Public Class PixelPickerForm
         Dim sx = CSng(box.Width / _source.Width), sy = CSng(box.Height / _source.Height)
         Dim left = box.Left + BarArea.X * sx, top = box.Top + BarArea.Y * sy
         e.Graphics.DrawRectangle(Pens.Cyan, left, top, Math.Max(1.0F, BarArea.Width * sx), Math.Max(1.0F, BarArea.Height * sy))
+        If _icon Then
+            For i = 1 To _rowCount - 1
+                Dim divider = left + BarArea.Width * sx * i / _rowCount
+                e.Graphics.DrawLine(Pens.Cyan, divider, top, divider, top + BarArea.Height * sy)
+            Next
+            Return
+        End If
         If _dragStart.HasValue OrElse Not BarArea.Contains(_hover) Then Return
         Dim y = box.Top + (_hover.Y + 0.5F) * sy
         For i = 0 To BarCalibration.SampleCount - 1

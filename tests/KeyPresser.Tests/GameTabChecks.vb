@@ -120,10 +120,18 @@ Friend Module GameTabChecks
                     formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
                     check(dashboard.Items.Count = 2 AndAlso dashboard.Items("2").Text = "2 · Mage" AndAlso
                         dashboard.Items("1").SubItems(1).Text = "Running", "The account dashboard shows each running game and its nickname")
-                    check(dashboard.Items.Cast(Of ListViewItem)().All(Function(row) row.SubItems.Count = 9 AndAlso
+                    check(dashboard.Items.Cast(Of ListViewItem)().All(Function(row) row.SubItems.Count = 11 AndAlso
                           Long.Parse(row.SubItems(5).Text) > 0 AndAlso row.SubItems(2).Text = "OFF") AndAlso
                           DirectCast(formType.GetField("_accountSummary", Members).GetValue(root), Label).Text.Contains("2 running"),
                           "The dashboard totals both running bots and shows each bot's own key deliveries and recovery state")
+                    dashboard.Items("2").Selected = True
+                    Dim jump = DirectCast(formType.GetField("_jumpToGame", Members).GetValue(root), Button)
+                    two.Show()
+                    two.WindowState = FormWindowState.Minimized
+                    clickButton(jump)
+                    check(WaitFor(Function() NativeMethods.GetForegroundWindow() = two.Handle AndAlso Not NativeMethods.IsIconic(two.Handle)) AndAlso
+                          tabs.SelectedIndex = 0, "Go to game restores and activates the selected game from General")
+                    two.Hide()
                     originalPage.Controls.Add(dashboard)
                     dashboard.BringToFront()
                 End Using
@@ -203,7 +211,7 @@ Friend Module GameTabChecks
                                       "Numbered match dialog names its source and lists the other two games")
                                 targets.SetItemChecked(1, False)
                                 Dim choices = controls.OfType(Of ComboBox)().Single()
-                                check(CStr(choices.SelectedItem) = If(isRepeat, "All 13 keys", "All recovery and alert settings"),
+                                check(CStr(choices.SelectedItem) = If(isRepeat, "All 13 keys", If(dialog.Text.StartsWith("Match text"), "Text triggers", "All recovery and alert settings")),
                                       "Match defaults to every setting in the source section")
                                 If combined Then choices.SelectedItem = "All repeat keys, recovery and alerts"
                                 controls.OfType(Of Button)().Single(Function(b) b.Text = "Match now").PerformClick()
@@ -295,17 +303,31 @@ Friend Module GameTabChecks
             .ReserveBelow = 30, .OffensiveKeys = {"F"}}
         mana.LoadRule(mp)
         Dim experience = DirectCast(t.GetField("_expWatch", Members).GetValue(root), PixelWatchControl)
+        Dim buffs = DirectCast(t.GetField("_buffWatches", Members).GetValue(root), PixelWatchControl())
+        Dim buffWatch = buffs(0)
+        experience.AlertMinutes.Value = 7
         Using picture As New Drawing.Bitmap(128, 64)
             picture.SetPixel(6, 12, Drawing.Color.Gold)
             experience.SetBar(New Drawing.Rectangle(3, 10, 100, 5), New Drawing.Point(6, 12), picture)
+            buffWatch.SetIcon(New Drawing.Rectangle(3, 8, 9, 9), picture)
+            buffs(6).SetIcon(New Drawing.Rectangle(30, 8, 9, 9), picture)
         End Using
-        match.Invoke(root, New Object() {[Enum].Parse(flags, "Mana, Experience"), "Mana and EXP", New SimpleKeyPresserForm() {stopped}})
+        Dim textSettings As New TextWatchSettings With {.Area = New Drawing.Rectangle(2, 3, 60, 15), .GoldText = False, .GreenText = True}
+        textSettings.Rules.Add(New GameTextRule With {.Enabled = True, .Phrase = "Gano # oro", .Key = "F"})
+        t.GetMethod("LoadTextControls", Members).Invoke(root, {textSettings})
+        match.Invoke(root, New Object() {[Enum].Parse(flags, "Mana, Experience, Buff, TextTriggers"), "Mana, EXP, buff and text", New SimpleKeyPresserForm() {stopped}})
         Dim matched = KeyPresserSettings.Load(stoppedPath)
         Dim backupPath = IO.Path.Combine(IO.Path.GetDirectoryName(stoppedPath), "bar-backup.json")
         ProfileBackup.Export(backupPath, matched)
         Dim restored As New KeyPresserSettings
         ProfileBackup.Restore(backupPath, restored)
         Dim bar = restored.ManaPixel.Bar
+        check(restored.TextWatch.Area = textSettings.Area AndAlso Not restored.TextWatch.GoldText AndAlso restored.TextWatch.GreenText AndAlso
+              restored.TextWatch.Rules.Single().Phrase = "Gano # oro" AndAlso restored.TextWatch.Rules.Single().Key = "F",
+              "Text area, filter and phrase-to-key actions survive match, profile save and backup restore")
+        check(restored.NoProgressMinutes = 7 AndAlso restored.BuffPixel.Icon IsNot Nothing AndAlso
+              restored.BuffPixel.Icon.Colors.SequenceEqual(buffWatch.ReadRule().Icon.Colors) AndAlso restored.AdditionalBuffs(5).Icon.X = 30,
+              "EXP alert interval and buff signatures through slot seven transfer between tabs and survive backup and restore")
         check(Not restored.ExpPixel.Enabled AndAlso restored.ExpPixel.Bar IsNot Nothing AndAlso
               restored.ExpPixel.Bar.SampleY.GetValueOrDefault() = 12 AndAlso restored.ExpPixel.Bar.FillArgb = Drawing.Color.Gold.ToArgb() AndAlso
               restored.ExpPixel.Bar.StartX = 3 AndAlso restored.ExpPixel.Bar.EndX = 102,

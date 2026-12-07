@@ -37,6 +37,7 @@ Friend Module Program
         Check(Marshal.SizeOf(Of NativeMethods.INPUT)() = If(IntPtr.Size = 8, 40, 28),
               "INPUT layout matches the Windows native ABI")
         RunScheduleChecks()
+        AccountMonitoringChecks.Run(AddressOf Check)
         RunCtrlShiftChecks()
         RunSettingsChecks()
         PixelTriggerChecks.Run(AddressOf Check)

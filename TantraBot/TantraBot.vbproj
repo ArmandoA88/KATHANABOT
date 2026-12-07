@@ -22,6 +22,10 @@
     <Compile Include="SimpleKeyPresserForm.vb" />
     <Compile Include="GameWindowTabs.vb" />
     <Compile Include="AccountTools.vb" />
+    <Compile Include="AccountMonitoring.vb" />
+    <Compile Include="BuffControls.vb" />
+    <Compile Include="TextWatch.vb" />
+    <Compile Include="TextTriggersTab.vb" />
     <Compile Include="ProfileBackup.vb" />
     <Compile Include="CtrlShiftShortcut.vb" />
     <Compile Include="KeyPresserSettings.vb" />

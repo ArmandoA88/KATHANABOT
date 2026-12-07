@@ -26,9 +26,13 @@ Public Class PixelWatchControl
     Private _selectedPoint As PointF
     Private _referenceColor As Color
     Private _bar As BarCalibration
+    Private _icon As BuffIcon
+    Private ReadOnly _buff As Boolean
+    Public ReadOnly Property AlertMinutes As NumericUpDown
     Private ReadOnly _barActions As FlowLayoutPanel
     Private ReadOnly _barSettings As ModernButton
     Private ReadOnly _manaBar As Boolean
+    Private ReadOnly _criticalBar As Boolean
     Private ReadOnly _displayOnly As Boolean
     Public Event BarPickRequested As EventHandler
     Public Event BarSettingsChanged As EventHandler
@@ -38,9 +42,12 @@ Public Class PixelWatchControl
     Public Event TimingChanged As EventHandler
 
     Public Sub New(caption As String, defaultKey As String, referenceColor As Color, Optional alertOnly As Boolean = False,
-                   Optional allowBar As Boolean = False, Optional manaBar As Boolean = False, Optional displayOnly As Boolean = False)
+                   Optional allowBar As Boolean = False, Optional manaBar As Boolean = False, Optional displayOnly As Boolean = False,
+                   Optional criticalBar As Boolean = False, Optional buff As Boolean = False)
         Text = caption
         _manaBar = manaBar
+        _criticalBar = criticalBar
+        _buff = buff
         _displayOnly = displayOnly
         SectionAccent = If(caption.StartsWith("Mana", StringComparison.OrdinalIgnoreCase), UiTheme.Mana, UiTheme.Health)
         Height = 330
@@ -71,8 +78,9 @@ Public Class PixelWatchControl
         Next
         layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
         layout.Controls.Add(New Label With {
-            .Text = "X/Y: pixels inside the target; (0, 0) = top-left." & Environment.NewLine &
-                    If(alertOnly, "Pick a distinctive color on the disconnect screen.", "Pick a filled threshold point, or enter X/Y and Sample color."),
+            .Text = If(allowBar, "Drag around the whole bar, then click its filled color.",
+                    "X/Y: pixels inside the target; (0, 0) = top-left." & Environment.NewLine &
+                    If(alertOnly, "Pick a distinctive color on the disconnect screen.", "Pick a filled threshold point, or enter X/Y and Sample color.")),
             .AutoSize = True, .Dock = DockStyle.Fill, .Margin = New Padding(3, 0, 3, 5)
         }, 0, 0)
 
@@ -120,24 +128,32 @@ Public Class PixelWatchControl
         If displayOnly Then
             SectionAccent = UiTheme.Success
             DirectCast(layout.GetControlFromPosition(0, 0), Label).Text = "Mark the experience bar to show its percentage on the dashboard."
-            actions.Visible = False
-            coordinates.Visible = False
-            _coordinateStatus.Visible = False
             For Each item As Control In options.Controls
                 item.Visible = item Is _tolerance OrElse item.Text = "Tolerance"
             Next
-            MinimumSize = New Size(420, 155)
-            Height = MinimumSize.Height
+            options.Controls.Add(OptionLabel("No EXP alert (min, 0 = off)"))
+            AlertMinutes = New NumericUpDown With {.Maximum = 1440, .Width = 62, .AccessibleName = "No EXP progress alert in minutes"}
+            options.Controls.Add(AlertMinutes)
+        End If
+        If criticalBar OrElse buff Then
+            DirectCast(layout.GetControlFromPosition(0, 0), Label).Text = If(buff,
+                "Mark the active buff icon. Recast after one second of confirmed absence.",
+                "Uses the area and color marked under Health.")
+        End If
+        If criticalBar Then
+            _tolerance.Visible = False
+            options.Controls.Cast(Of Control)().Single(Function(c) c.Text = "Tolerance").Visible = False
         End If
         _runtimeStatus.Margin = New Padding(3, 5, 3, 0)
         If allowBar Then
-            Height += 46
-            MinimumSize = New Size(420, Height)
-            layout.RowCount = 8
-            layout.RowStyles(6).SizeType = SizeType.AutoSize
-            layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
-            _barActions = New FlowLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True}
-            Dim mark As New ModernButton With {.Text = "Mark bar area…", .AutoSize = True}
+            MinimumSize = New Size(420, 205)
+            Height = MinimumSize.Height
+            _enabled.Visible = Not displayOnly
+            _pick.Visible = False
+            coordinates.Visible = False
+            _coordinateStatus.Visible = False
+            _barActions = actions
+            Dim mark As New ModernButton With {.Text = "Mark bar area…", .AutoSize = True, .AccessibleName = "Mark bar area for " & caption}
             _barSettings = New ModernButton With {.Text = If(displayOnly, "Clear area", If(manaBar, "Thresholds / reserve…", "Thresholds…")), .AutoSize = True, .Enabled = False}
             AddHandler mark.Click, Sub() RaiseEvent BarPickRequested(Me, EventArgs.Empty)
             AddHandler _barSettings.Click, Sub()
@@ -150,7 +166,12 @@ Public Class PixelWatchControl
                 End If
             End Sub
             _barActions.Controls.AddRange({mark, _barSettings})
-            layout.Controls.Add(_barActions, 0, 6)
+            mark.Visible = Not criticalBar
+            If buff Then
+                mark.Text = "Mark buff icon…"
+                mark.AccessibleName = "Mark active buff icon"
+                _barSettings.Visible = False
+            End If
         End If
         layout.Controls.Add(_runtimeStatus, 0, layout.RowCount - 1)
         Controls.Add(layout)
@@ -177,6 +198,7 @@ Public Class PixelWatchControl
         Try
             _enabled.Checked = rule.Enabled
             _bar = rule.Bar?.Copy()
+            _icon = If(_buff, rule.Icon?.Copy(), Nothing)
             _hasPoint = rule.HasPoint
             _usePixelCoordinates = rule.UsePixelCoordinates
             _selectedPoint = New PointF(CSng(Math.Clamp(rule.RelativeX, 0.0, 1.0)), CSng(Math.Clamp(rule.RelativeY, 0.0, 1.0)))
@@ -201,6 +223,7 @@ Public Class PixelWatchControl
         Return New PixelTriggerRule With {
             .Enabled = Not _displayOnly AndAlso _enabled.Checked,
             .Bar = _bar?.Copy(),
+            .Icon = _icon?.Copy(),
             .HasPoint = _hasPoint,
             .UsePixelCoordinates = _usePixelCoordinates,
             .PixelX = x,
@@ -312,8 +335,22 @@ Public Class PixelWatchControl
             $"{UiTheme.ToHex(_referenceColor)}   RGB {_referenceColor.R}, {_referenceColor.G}, {_referenceColor.B}",
             "No sampled color for these coordinates")
         If _bar IsNot Nothing Then _pointLabel.Text = $"Bar ({_bar.StartX},{_bar.StartY}) to ({_bar.EndX},{_bar.EndY}) · {_bar.StartBelow}% → {_bar.RecoverTo}%"
-        If _displayOnly AndAlso _bar Is Nothing Then _pointLabel.Text = "No EXP area selected"
-        If _bar IsNot Nothing AndAlso _bar.SampleY.HasValue Then _pointLabel.Text = $"Area ({_bar.StartX},{_bar.StartY})–({_bar.EndX},{_bar.EndY}) · row {_bar.SampleY} · {UiTheme.ToHex(_referenceColor)}"
+        If _barActions IsNot Nothing Then
+            _swatch.Visible = _bar IsNot Nothing OrElse _hasPoint
+            If _bar Is Nothing Then
+                _pointLabel.Text = If(_hasPoint, "Saved pixel rule · Mark an area to use percentages", "No bar area selected")
+            ElseIf _bar.SampleY.HasValue Then
+                Dim fill = Color.FromArgb(_bar.FillArgb)
+                _swatch.BackColor = fill
+                _pointLabel.Text = $"Area ({_bar.StartX},{_bar.StartY})–({_bar.EndX},{_bar.EndY}) · {UiTheme.ToHex(fill)}"
+                If Not _displayOnly Then _pointLabel.Text &= $" · {_bar.StartBelow}% → {_bar.RecoverTo}%"
+            End If
+        End If
+        If _criticalBar AndAlso _bar Is Nothing AndAlso Not _hasPoint Then _pointLabel.Text = "Mark the Health area to set critical thresholds"
+        If _buff Then
+            _swatch.Visible = False
+            _pointLabel.Text = If(_icon Is Nothing, "No buff icon selected", $"Icon at ({_icon?.X},{_icon?.Y}) · {_icon?.Width} × {_icon?.Height}")
+        End If
         If _targetSize.Width <= 0 OrElse _targetSize.Height <= 0 Then
             _coordinateStatus.Text = If(_usePixelCoordinates,
                 "Target size unavailable. Choose a target before sampling.",
@@ -342,6 +379,7 @@ Public Class PixelWatchControl
     End Property
 
     Public Sub SetEditingEnabled(enabled As Boolean, Optional allowLiveTiming As Boolean = False)
+        If AlertMinutes IsNot Nothing Then AlertMinutes.Enabled = enabled
         If _barActions IsNot Nothing Then _barActions.Enabled = enabled
         _enabled.Enabled = enabled
         _pick.Enabled = enabled
@@ -353,9 +391,46 @@ Public Class PixelWatchControl
         _cooldown.Enabled = enabled OrElse allowLiveTiming
     End Sub
 
+    Public Sub UseHealthArea(health As PixelTriggerRule)
+        If health.Bar Is Nothing Then Return
+        LoadRule(SharedCriticalRule(health, ReadRule()))
+    End Sub
+
+    Friend Shared Function SharedCriticalRule(health As PixelTriggerRule, critical As PixelTriggerRule) As PixelTriggerRule
+        Dim start = If(critical.Bar?.StartBelow, 15)
+        Dim recover = If(critical.Bar?.RecoverTo, 30)
+        critical.Bar = health.Bar.Copy()
+        critical.Bar.StartBelow = start
+        critical.Bar.RecoverTo = recover
+        critical.HasPoint = health.HasPoint
+        critical.UsePixelCoordinates = health.UsePixelCoordinates
+        critical.PixelX = health.PixelX
+        critical.PixelY = health.PixelY
+        critical.RelativeX = health.RelativeX
+        critical.RelativeY = health.RelativeY
+        critical.Red = health.Red
+        critical.Green = health.Green
+        critical.Blue = health.Blue
+        critical.Tolerance = health.Tolerance
+        Return critical
+    End Function
+
+    Public Sub SetIcon(area As Rectangle, preview As Bitmap)
+        Dim icon As New BuffIcon With {.X = area.X, .Y = area.Y, .Width = area.Width, .Height = area.Height, .Colors = New Integer(8) {}}
+        If Not icon.Fits(preview.Size) Then Throw New ArgumentException("Select an icon at least three pixels wide and tall inside the game.")
+        For i = 0 To 8
+            Dim p = icon.SamplePoint(i)
+            icon.Colors(i) = preview.GetPixel(p.X, p.Y).ToArgb()
+        Next
+        _icon = icon
+        _hasPoint = True
+        UpdatePickedDisplay()
+        SetRuntimeStatus("Icon ready")
+    End Sub
+
     Public Sub SetBar(area As Rectangle, fill As Drawing.Point, preview As Bitmap)
         Dim bar = If(_bar?.Copy(), New BarCalibration With {
-            .StartBelow = If(_manaBar, 25, 40), .RecoverTo = If(_manaBar, 50, 65)})
+            .StartBelow = If(_criticalBar, 15, If(_manaBar, 25, 40)), .RecoverTo = If(_criticalBar, 30, If(_manaBar, 50, 65))})
         bar.StartX = area.Left
         bar.StartY = area.Top
         bar.EndX = area.Right - 1
