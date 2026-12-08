@@ -82,7 +82,7 @@ Friend Module CharacterNameReader
         Return True
     End Function
 
-    Private Function Decode(pixels As Integer(), stride As Integer, offset As Integer) As String
+    Friend Function Decode(pixels As Integer(), stride As Integer, offset As Integer) As String
         If Not HasNameplate(pixels, stride, offset) Then Return ""
         Dim columns(TextWidth) As Integer ' Trailing blank flushes the last glyph.
         Dim mask(TextWidth * TextHeight - 1) As Integer

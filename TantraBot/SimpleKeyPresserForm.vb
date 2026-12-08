@@ -379,6 +379,10 @@ Partial Public Class SimpleKeyPresserForm
         If _boundLauncher IsNot Nothing AndAlso _boundLauncher.Number = 6 Then
             _map = New MapNavigator(_boundLauncher, Path.Combine(Path.GetDirectoryName(_settingsPath), "map-6.json"),
                                     Function() Not _running AndAlso Not _pickingPixel AndAlso Not IsDisposed)
+            _map.BindReturn(Function() _running AndAlso Not IsDisposed,
+                Function() If(_observedHud Is Nothing, Rectangle.Empty, _observedHud.Frame.CapturedArea),
+                Function() _settings.HealthPixel.Tolerance,
+                Function() _disconnectActive OrElse _loginWindows.Values.Any(Function(w) w.Handle = _boundLauncher.Handle AndAlso w.Pid = _boundLauncher.Pid))
             featureTabs.TabPages.Add(_map)
         End If
         featureTabs.TabPages.Add(BuildProfileTab())
@@ -1037,6 +1041,7 @@ Partial Public Class SimpleKeyPresserForm
         Next
         _map?.Halt("Navigation stopped.")
         _running = True
+        _map?.CombatChanged()
         _sessionStart = _clock.ElapsedMilliseconds
         _sessionElapsed = TimeSpan.Zero
         _wasReady = False
@@ -1057,6 +1062,8 @@ Partial Public Class SimpleKeyPresserForm
         ReleaseBackgroundCapture()
         If _running Then _sessionElapsed = TimeSpan.FromMilliseconds(Math.Max(0, _clock.ElapsedMilliseconds - _sessionStart))
         _running = False
+        _map?.CombatChanged()
+        _dashboardBars.Reset()
         _wasReady = False
         _schedule = Nothing
         _pixelGeneration += 1
@@ -1118,6 +1125,15 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub OnTimerTick(sender As Object, e As EventArgs)
         If Not _running Then Return
+        If _map IsNot Nothing AndAlso _map.BlocksCombat Then
+            If _wasReady Then
+                PausePixelChecks("Combat paused for respawn recovery.")
+                InterruptText()
+                _wasReady = False
+            End If
+            _status.Text = _map.RecoveryNotice
+            Return
+        End If
         If _loginWindows.Count > 0 AndAlso _loginWindows.Values.Any(Function(window) window.Handle = _target.Handle AndAlso window.Pid = _target.ProcessId) Then
             _wasReady = False
             PausePixelChecks("Waiting for launcher login.")
@@ -1146,6 +1162,7 @@ Partial Public Class SimpleKeyPresserForm
         End If
         Dim now = _clock.ElapsedMilliseconds
         If Not _wasReady Then
+            _dashboardBars.Reset()
             _schedule.Reset(now)
             _wasReady = True
             _status.Text = If(_settings.BackgroundMode,
@@ -1153,7 +1170,7 @@ Partial Public Class SimpleKeyPresserForm
                 $"Running — {_target.ProcessName} ({_target.ProcessId}). F10 stops.")
         End If
         CheckPixelTriggers(now)
-        If Not _running OrElse Not _wasReady Then Return
+        If Not _running OrElse Not _wasReady OrElse (_map IsNot Nothing AndAlso _map.BlocksCombat) Then Return
         If now < _deferUntil Then Return
         If _manaPending Then
             _manaPending = False

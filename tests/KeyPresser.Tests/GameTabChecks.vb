@@ -171,6 +171,25 @@ Friend Module GameTabChecks
                     check(dashboard.Items("1").SubItems(7).Text = "—" AndAlso dashboard.Items("2").SubItems(7).Text = "0" AndAlso
                           footer.Text.Contains("Total Oro  0") AndAlso footer.Text.Contains("1 of 2"), "Partial Oro total counts a visible zero and excludes a stale balance")
                     Dim duration = formType.GetMethod("DashboardDuration", BindingFlags.Static Or BindingFlags.NonPublic)
+                    Dim activity = DirectCast(formType.GetField("_dashboardBars", Members).GetValue(game1), DashboardBarActivity)
+                    Dim sampleAt = Environment.TickCount64
+                    For t = sampleAt - DashboardBarActivity.AlertAfterMs To sampleAt Step 1000L
+                        activity.Observe(t, 80, 60, 20, 7)
+                    Next
+                    formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
+                    Dim idleRow = dashboard.Items("1")
+                    Dim flashTimer = DirectCast(formType.GetField("_flashTimer", Members).GetValue(root), System.Windows.Forms.Timer)
+                    Dim litColor = idleRow.BackColor
+                    check(flashTimer.Enabled AndAlso idleRow.SubItems(10).Text.Contains("HP/MP/EXP unchanged") AndAlso
+                          litColor <> dashboard.BackColor AndAlso dashboard.Items("2").BackColor = dashboard.BackColor,
+                          "Inactivity appears in Alerts and highlights only the inactive account")
+                    GetType(System.Windows.Forms.Timer).GetMethod("OnTick", Members).Invoke(flashTimer, {EventArgs.Empty})
+                    check(idleRow.BackColor = dashboard.BackColor AndAlso idleRow.SubItems(10).Text.Contains("unchanged"),
+                          "The row flashes while its alert text stays visible")
+                    activity.Observe(Environment.TickCount64, 79, 60, 20, 7)
+                    formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
+                    check(Not flashTimer.Enabled AndAlso Not idleRow.SubItems(10).Text.Contains("unchanged"),
+                          "HP movement stops the row flash and clears the inactivity message")
                     check(CStr(duration.Invoke(Nothing, {CObj(TimeSpan.FromSeconds(3599)), True})) = "01:00" AndAlso
                           CStr(duration.Invoke(Nothing, {CObj(TimeSpan.FromMinutes(1515)), False})) = "25:15",
                           "Level estimates round up across the hour and total runtime extends past a day")

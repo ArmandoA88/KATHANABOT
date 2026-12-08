@@ -19,16 +19,20 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="KeyPresser.Tests" />
     <EmbeddedResource Include="NeoBot.ico" LogicalName="TantraBot.NeoBot.ico" />
     <EmbeddedResource Include="CharacterGlyphs.txt" LogicalName="TantraBot.CharacterGlyphs.txt" />
     <Compile Include="CharacterNameReader.vb" />
     <Compile Include="MapNavigator.vb" />
+    <Compile Include="RespawnReturn.vb" />
+    <Compile Include="MapReturnControls.vb" />
     <Compile Include="MapKeyboardSteering.vb" />
     <Compile Include="HudBarDetection.vb" />
     <Compile Include="Program.vb" />
     <Compile Include="SimpleKeyPresserForm.vb" />
     <Compile Include="GameWindowTabs.vb" />
     <Compile Include="AccountTools.vb" />
+    <Compile Include="DashboardBarActivity.vb" />
     <Compile Include="AccountMonitoring.vb" />
     <Compile Include="BuffControls.vb" />
     <Compile Include="BarSamplePreview.vb" />

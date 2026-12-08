@@ -19,6 +19,12 @@ Partial Public Class SimpleKeyPresserForm
     Private _oroReadAt As Long
     Private _nextCharacterRead As Long
     Private _observedHud As HudBarProposal
+    Private ReadOnly _dashboardBars As New DashboardBarActivity
+    Private _dashboardCharacter As String = ""
+    Private Shared ReadOnly IdleFlashColor As Color = Color.FromArgb(108, 57, 19)
+    Private ReadOnly _inactiveRows As New List(Of ListViewItem)
+    Private _flashTimer As System.Windows.Forms.Timer
+    Private _flashLit As Boolean
 
     Private Sub PollCharacterHud()
         Dim now = Environment.TickCount64
@@ -29,8 +35,16 @@ Partial Public Class SimpleKeyPresserForm
             If _characterRead.IsCompletedSuccessfully AndAlso _characterRead.Result IsNot Nothing Then
                 Dim detected = _characterRead.Result
                 _characterName = detected.CharacterName
+                If _characterName.Length > 0 AndAlso _characterName <> _dashboardCharacter Then
+                    If _dashboardCharacter.Length > 0 Then _dashboardBars.Reset()
+                    _dashboardCharacter = _characterName
+                End If
                 _observedHud = detected.Panel
                 If _followHud.Checked AndAlso Not _pickingPixel AndAlso _observedHud IsNot Nothing Then ApplyObservedHud()
+                If Not _running AndAlso _followHud.Checked AndAlso _observedHud IsNot Nothing Then
+                    _dashboardBars.Observe(detected.ObservedAt, _observedHud.Percent(_observedHud.Health, _settings.HealthPixel.Tolerance),
+                        _observedHud.Percent(_observedHud.Mana, _settings.ManaPixel.Tolerance), Nothing, 0)
+                End If
                 _oro = detected.Oro
                 _oroReadAt = detected.ObservedAt
             End If
@@ -97,7 +111,16 @@ Partial Public Class SimpleKeyPresserForm
             watch.SetTargetSize(result.ClientSize)
         Next
         UpdateDisconnect(result.Samples(3), result.Errors(3))
+        If Not _disconnectActive Then
+            Dim tracked = If(_settings.HealthPixel.Bar Is Nothing, 0, 1) Or If(_settings.ManaPixel.Bar Is Nothing, 0, 2) Or
+                If(_settings.ExpPixel.Bar Is Nothing, 0, 4)
+            _dashboardBars.Observe(Environment.TickCount64, result.Percentages(1), result.Percentages(2), result.Percentages(4), tracked)
+        End If
         _healthPercent = result.Percentages(1)
+        If _followHud.Checked AndAlso _healthPercent.HasValue AndAlso _healthPercent.Value = 0 AndAlso _map IsNot Nothing Then
+            _map.ObserveEmptyHealth(_characterName)
+            If _map.BlocksCombat Then Return
+        End If
         _manaPercent = result.Percentages(2)
         _expPercent = result.Percentages(4)
         _barsReadAt = now
@@ -156,6 +179,7 @@ Partial Public Class SimpleKeyPresserForm
     Private Sub SetDisconnectAlert(active As Boolean)
         If _disconnectActive = active Then Return
         _disconnectActive = active
+        _dashboardBars.Reset()
         UpdateProfileCaption()
         Dim owner = If(_workspace, Me)
         owner.UpdateReconnectTitle()
@@ -303,6 +327,14 @@ Partial Public Class SimpleKeyPresserForm
         End Sub
         AddHandler _accountList.DrawColumnHeader, Sub(sender, e) e.DrawDefault = True
         AddHandler _accountList.DrawSubItem, AddressOf DrawDashboardCell
+        _flashTimer = New System.Windows.Forms.Timer With {.Interval = 900}
+        AddHandler _flashTimer.Tick, Sub()
+            _flashLit = Not _flashLit
+            For Each item In _inactiveRows
+                SetRowFlash(item, _flashLit)
+            Next
+        End Sub
+        AddHandler _accountList.Disposed, Sub() _flashTimer.Dispose()
         _accountSummary = New Label With {.Text = "No game windows open", .AutoSize = True, .Dock = DockStyle.Top,
             .AccessibleName = "Bot totals", .Padding = New Padding(8, 5, 0, 4), .Tag = "accent"}
         Dim actions As New FlowLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True}
@@ -316,7 +348,11 @@ Partial Public Class SimpleKeyPresserForm
         AddHandler grid.Click, Sub() TileGames(False)
         AddHandler split.Click, Sub() TileGames(True)
         AddHandler page.VisibleChanged, Sub()
-                                            If page.Visible Then RefreshAccountDashboard()
+                                            If page.Visible Then
+                                                RefreshAccountDashboard()
+                                            Else
+                                                _flashTimer.Stop()
+                                            End If
                                         End Sub
         page.Controls.Add(_accountList)
         page.Controls.Add(_oroSummary)
@@ -357,9 +393,27 @@ Partial Public Class SimpleKeyPresserForm
         Return TryCast(game?._targets.SelectedItem, WindowChoice)
     End Function
 
+    Private Sub SetRowFlash(row As ListViewItem, lit As Boolean)
+        Dim color = If(lit, IdleFlashColor, _accountList.BackColor)
+        If row.BackColor = color Then Return
+        row.BackColor = color
+        _accountList.Invalidate(row.Bounds)
+    End Sub
+
     Private Sub DrawDashboardCell(sender As Object, e As DrawListViewSubItemEventArgs)
+        Dim flashing = e.Item.BackColor = IdleFlashColor
+        Dim backgroundColor = If(flashing, If(e.Item.Selected, Color.FromArgb(126, 72, 39), IdleFlashColor),
+                                 If(e.Item.Selected, UiTheme.Raised, _accountList.BackColor))
         If e.ColumnIndex < 2 OrElse e.ColumnIndex > 4 OrElse e.SubItem.Tag Is Nothing Then
-            e.DrawDefault = True
+            If flashing Then
+                Using brush As New SolidBrush(backgroundColor)
+                    e.Graphics.FillRectangle(brush, e.Bounds)
+                End Using
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, e.SubItem.Font, e.Bounds, Color.White,
+                    TextFormatFlags.Left Or TextFormatFlags.VerticalCenter Or TextFormatFlags.EndEllipsis Or TextFormatFlags.SingleLine Or TextFormatFlags.NoPrefix)
+            Else
+                e.DrawDefault = True
+            End If
             Return
         End If
         Dim reading = DirectCast(e.SubItem.Tag, ValueTuple(Of Integer, Integer))
@@ -367,7 +421,7 @@ Partial Public Class SimpleKeyPresserForm
         Dim font = e.SubItem.Font
         Dim pad = Math.Max(2, CInt(e.Graphics.DpiX / 32))
         Dim track = Rectangle.Inflate(bounds, -pad, -pad)
-        Using background As New SolidBrush(If(e.Item.Selected, UiTheme.Raised, _accountList.BackColor))
+        Using background As New SolidBrush(backgroundColor)
             e.Graphics.FillRectangle(background, bounds)
         End Using
         If track.Width <= 0 OrElse track.Height <= 0 Then Return
@@ -441,6 +495,8 @@ Partial Public Class SimpleKeyPresserForm
             If Not slots.Contains(CLng(row.Tag)) Then _accountList.Items.Remove(row)
         Next
         Dim runningCount = 0, reconnectCount = 0
+        _inactiveRows.Clear()
+        Dim dashboardNow = Environment.TickCount64
         Dim oroTotal As Decimal = 0
         Dim balancesRead = 0
         Dim combinedRate As Decimal = 0
@@ -485,6 +541,16 @@ Partial Public Class SimpleKeyPresserForm
                 If game._experience.Stalled AndAlso status = "Running" Then status = "No EXP"
             End If
             Dim notes = If(game?.DashboardTextNotice(), "")
+            If game IsNot Nothing AndAlso game._map IsNot Nothing AndAlso game._map.BlocksCombat Then
+                status = "Combat paused"
+                notes = String.Join(" · ", {game._map.RecoveryNotice, notes}.Where(Function(part) part <> ""))
+            End If
+            Dim idleAlert = ""
+            If game IsNot Nothing AndAlso game._running AndAlso game._wasReady AndAlso Not game._disconnectActive AndAlso
+                Not _loginWindows.ContainsKey(slot) AndAlso Not (game._map IsNot Nothing AndAlso game._map.BlocksCombat) Then
+                idleAlert = game._dashboardBars.AlertText(dashboardNow)
+                If idleAlert <> "" Then notes = String.Join(" · ", {idleAlert, notes}.Where(Function(part) part <> ""))
+            End If
             Dim oro = "—"
             Dim hourly = "—"
             Dim hasBalance = slot > 0 AndAlso game IsNot Nothing AndAlso game._oro.HasValue AndAlso Environment.TickCount64 - game._oroReadAt < OroProgress.ReadingLifetimeMs
@@ -522,12 +588,16 @@ Partial Public Class SimpleKeyPresserForm
             End If
             row.ForeColor = UiTheme.Text
             row.SubItems(1).ForeColor = If(notes.Length > 0 OrElse status = "Reconnect" OrElse status = "Error" OrElse status = "No EXP", UiTheme.Warning, UiTheme.Text)
-            Dim hp As Integer? = If(fresh, game._healthPercent, CType(Nothing, Integer?))
-            Dim mp As Integer? = If(fresh, game._manaPercent, CType(Nothing, Integer?))
-            If game IsNot Nothing AndAlso Not game._running AndAlso game._followHud.Checked AndAlso game._observedHud IsNot Nothing AndAlso
-                Environment.TickCount64 - game._oroReadAt < OroProgress.ReadingLifetimeMs Then
-                hp = game._observedHud.Percent(game._observedHud.Health, game._settings.HealthPixel.Tolerance)
-                mp = game._observedHud.Percent(game._observedHud.Mana, game._settings.ManaPixel.Tolerance)
+            If idleAlert <> "" Then
+                _inactiveRows.Add(row)
+                If Not _flashTimer.Enabled Then _flashLit = True
+            End If
+            SetRowFlash(row, idleAlert <> "" AndAlso _flashLit)
+            Dim hp As Integer? = Nothing, mp As Integer? = Nothing
+            If game IsNot Nothing AndAlso (game._running OrElse game._followHud.Checked) Then
+                Dim maxAge = If(game._running, DashboardBarActivity.LiveHoldMs, DashboardBarActivity.IdleHudHoldMs)
+                hp = game._dashboardBars.Display(0, dashboardNow, maxAge)
+                mp = game._dashboardBars.Display(1, dashboardNow, maxAge)
             End If
             SetDashboardBar(row.SubItems(2), game?._settings.HealthPixel, hp)
             SetDashboardBar(row.SubItems(3), game?._settings.ManaPixel, mp)
@@ -539,6 +609,7 @@ Partial Public Class SimpleKeyPresserForm
                 "In Auto heal / mana, choose Mark bar area…, drag across the whole bar and click its filled color.", ""))
         Next
         Dim openCount = _sessions.Count + If(manual, 1, 0)
+        _flashTimer.Enabled = _inactiveRows.Count > 0
         Dim totalLabel = "Total Oro  " & If(balancesRead = 0, "—", oroTotal.ToString("N0", Globalization.CultureInfo.InvariantCulture))
         If balancesRead < _sessions.Count Then totalLabel &= $"   ·   {balancesRead} of {_sessions.Count} balances visible"
         totalLabel &= "   |   Oro/hora  " & If(ratesRead = 0, "—", combinedRate.ToString("N0", Globalization.CultureInfo.InvariantCulture))

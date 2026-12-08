@@ -2,6 +2,7 @@ Imports TantraBot
 
 Friend Module AccountMonitoringChecks
     Public Sub Run(check As Action(Of Boolean, String))
+        CheckDashboardActivity(check)
         Dim phrase As New TextMatchState("automatico gano # oro")
         Const line = "[Automático] Gano 37 oro"
         check(Not phrase.Observe(line) AndAlso phrase.Observe(line) AndAlso Not phrase.Observe(line), "Text rules ignore accents and case, match whole numeric tokens and fire once")
@@ -74,5 +75,39 @@ Friend Module AccountMonitoringChecks
             If buff.Due(False, ms, 5D) Then Throw New Exception("Buff retried during cooldown")
         Next
         check(buff.Due(False, 8100, 5D), "Buff retry respects the last queued cast and its cooldown")
+    End Sub
+
+    Private Sub CheckDashboardActivity(check As Action(Of Boolean, String))
+        Dim bars As New DashboardBarActivity()
+        bars.Observe(0, 100, 75, 20, 7)
+        bars.Observe(200, Nothing, 0, 20, 7)
+        check(bars.Display(0, 200, 4000).GetValueOrDefault(-1) = 100 AndAlso bars.Display(1, 200, 4000).GetValueOrDefault(-1) = 0,
+              "A missing HP sample holds HP while a real zero MP updates immediately")
+        check(Not bars.Display(0, 4001, 4000).HasValue AndAlso bars.Display(1, 4001, 4000).HasValue, "HP and MP expire independently")
+        bars.Reset()
+        For t As Long = 0 To 299000 Step 1000
+            bars.Observe(t, 100, 55, If(t = 200000, CType(Nothing, Integer?), 20), 7)
+        Next
+        check(bars.AlertText(299999) = "", "No inactivity warning before five minutes")
+        bars.Observe(300000, 100, 55, 20, 7)
+        check(bars.AlertText(300000) = "HP/MP/EXP unchanged for 5 min", "All stationary tracked bars trigger one five-minute alert")
+        bars.Observe(300200, 100, 55, 21, 7)
+        check(bars.AlertText(300200) = "", "EXP movement alone clears the alert with full HP")
+        For t As Long = 301000 To 601000 Step 1000
+            bars.Observe(t, 100, 55, 21, 7)
+        Next
+        bars.Observe(610000, Nothing, 55, 21, 7)
+        Dim missingAlert = bars.AlertText(610000)
+        bars.Observe(611000, 100, 55, 21, 7)
+        check(missingAlert = "" AndAlso bars.AlertText(611000) = "", "A long read gap cannot count as observed inactivity")
+        bars.Reset()
+        For t As Long = 0 To 300000 Step 1000
+            bars.Observe(t, 100, 55, Nothing, 3)
+        Next
+        check(bars.AlertText(300000) = "HP/MP unchanged for 5 min", "An uncalibrated EXP bar is excluded")
+        bars.Observe(300200, 100, 54, Nothing, 3)
+        check(bars.AlertText(300200) = "", "Mana movement alone resets the timer")
+        bars.Reset()
+        check(bars.AlertText(900000) = "" AndAlso Not bars.Display(0, 900000, 12000).HasValue, "Restart clears alert and display history")
     End Sub
 End Module

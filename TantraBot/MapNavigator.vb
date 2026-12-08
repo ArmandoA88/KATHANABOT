@@ -3,7 +3,7 @@ Imports System.Text.Json
 Imports System.Text.RegularExpressions
 Imports MapPoint = System.Drawing.Point
 
-Friend NotInheritable Class MapNavigator
+Partial Friend NotInheritable Class MapNavigator
     Inherits TabPage
 
     Public Class SavedRoute
@@ -69,18 +69,25 @@ Friend NotInheritable Class MapNavigator
         Dim actions As New FlowLayoutPanel With {.AutoSize = True}
         AddHandler _record.Click, Sub() ToggleRecording()
         actions.Controls.AddRange({_record, ActionButton("Follow route", Sub() StartWalk(_saved.Waypoints)),
-            ActionButton("Stop navigation", Sub() Halt("Navigation stopped."))})
+            ActionButton("Stop navigation", Sub()
+                If BlocksCombat Then
+                    HaltReturn("Return stopped manually. Stop and start the account to reset.")
+                Else
+                    Halt("Navigation stopped.")
+                End If
+            End Sub)})
         AddHandler _useKeys.CheckedChanged, Sub() Halt("Movement mode changed.")
         layout.Controls.AddRange({_reading, coords, actions, _useKeys, New Label With {.AutoSize = True, .MaximumSize = New Size(690, 0), .Tag = "muted",
             .Text = "Keep the Mandara map open on the right at 1024 × 768 and pause combat. Ground clicks use the calibrated camera view. WASD measures your facing as you walk."}, _notice})
         Controls.Add(layout)
+        BuildReturnControls(layout)
         If _notice.Text = "" Then _notice.Text = $"Saved route: {_saved.Waypoints.Count} waypoints."
         UpdateReading()
         AddHandler _x.ValueChanged, Sub() UpdateReading()
         AddHandler _y.ValueChanged, Sub() UpdateReading()
         AddHandler _timer.Tick, AddressOf Poll
         AddHandler VisibleChanged, Sub()
-            If Visible AndAlso Not IsDisposed Then
+            If (Visible OrElse ReturnPolling()) AndAlso Not IsDisposed Then
                 _timer.Start()
             Else
                 _timer.Stop()
@@ -166,6 +173,7 @@ Friend NotInheritable Class MapNavigator
     End Sub
 
     Private Sub ToggleRecording()
+        If ReturnPolling() Then Return
         If Not Ready() Then Return
         If _draft Is Nothing Then
             Halt("")
@@ -184,6 +192,7 @@ Friend NotInheritable Class MapNavigator
     End Sub
 
     Private Sub StartWalk(points As IEnumerable(Of MapPoint))
+        If ReturnPolling() Then Return
         If Not Ready() Then Return
         Halt("")
         Dim route = New Queue(Of MapPoint)(points)
@@ -204,6 +213,7 @@ Friend NotInheritable Class MapNavigator
     End Sub
 
     Public Sub Halt(reason As String)
+        If _returnState.Phase = RespawnPhase.Walking Then _returnState.Pause(reason)
         _generation += 1
         ReleaseMovementKey()
         _steering = Nothing
@@ -216,15 +226,25 @@ Friend NotInheritable Class MapNavigator
     End Sub
 
     Private Async Sub Poll(sender As Object, e As EventArgs)
-        If _busy OrElse IsDisposed OrElse Not Visible Then Return
+        If _busy OrElse _learningPrompt OrElse IsDisposed OrElse (Not Visible AndAlso Not ReturnPolling()) Then Return
+        If ReturnPolling() AndAlso _returnState.Phase = RespawnPhase.Paused Then
+            _notice.Text = RecoveryNotice
+            ReleaseCapture()
+            Return
+        End If
         _busy = True
         Dim generation = _generation
         Try
             If _capture Is Nothing Then _capture = New BackgroundPixelCapture(_window.Handle, _window.Pid)
             Dim capture = _capture
-            Dim frame = Await Task.Run(Function() CharacterNameReader.CaptureRegion(capture, MapArea, GameSize))
-            If IsDisposed OrElse Not Visible OrElse generation <> _generation Then Return
-            _position = Coordinates(frame)
+            Dim returning = ReturnPolling()
+            Dim hud = If(returning, _hudLocation(), Rectangle.Empty)
+            Dim plan = _returnPlan
+            Dim tolerance = If(returning, _hpTolerance(), 45)
+            Dim readMap = Visible OrElse (returning AndAlso _returnState.Phase <> RespawnPhase.Monitoring)
+            Dim sample = Await Task.Run(Function() ReadNavigation(capture, readMap, returning, hud, plan, tolerance))
+            If IsDisposed OrElse (Not Visible AndAlso Not ReturnPolling()) OrElse generation <> _generation Then Return
+            _position = sample.Position
             Dim now = Environment.TickCount64
             If _position.HasValue Then
                 _readAt = now
@@ -238,26 +258,31 @@ Friend NotInheritable Class MapNavigator
                         _notice.Text = $"Recording · {_draft.Count} waypoints"
                     End If
                 End If
-                If _targets IsNot Nothing Then Await Advance(_position.Value, now)
             Else
                 _lastPosition = Nothing
-                Halt("Waiting for the open Mandara map in window 6.")
+                If Not returning Then Halt("Waiting for the open Mandara map in window 6.")
+            End If
+            If returning Then
+                Await HandleReturn(sample, now)
+            ElseIf _targets IsNot Nothing AndAlso _position.HasValue Then
+                Await Advance(_position.Value, now)
             End If
             UpdateReading()
         Catch ex As Exception
             If Not IsDisposed Then
                 _position = Nothing
+                If ReturnPolling() Then _returnState.Pause("Recovery capture failed: " & ex.Message)
                 Halt("Map unavailable: " & ex.Message)
                 UpdateReading()
             End If
         Finally
             _busy = False
-            If IsDisposed OrElse Not Visible Then ReleaseCapture()
+            If IsDisposed OrElse (Not Visible AndAlso Not ReturnPolling()) Then ReleaseCapture()
         End Try
     End Sub
 
     Private Async Function Advance(current As MapPoint, now As Long) As Task
-        If Not _canWalk() Then
+        If Not _canWalk() AndAlso _returnState.Phase <> RespawnPhase.Walking Then
             Halt("Navigation stopped: combat automation is running.")
             Return
         End If
@@ -284,9 +309,10 @@ Friend NotInheritable Class MapNavigator
             End If
             _stepFrom = Nothing
         End If
-        While Distance(current, _targets.Peek()) <= ArrivalRadius
+        While Distance(current, _targets.Peek()) <= If(_returnState.Phase = RespawnPhase.Walking AndAlso _targets.Count = 1, _returnPlan.FarmRadius, ArrivalRadius)
             _targets.Dequeue()
             If _targets.Count = 0 Then
+                If _returnState.Phase = RespawnPhase.Walking Then _returnState.Arrived(now)
                 Halt($"Arrived at {current.X} / {current.Y}.")
                 Return
             End If

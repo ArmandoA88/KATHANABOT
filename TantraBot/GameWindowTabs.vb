@@ -305,6 +305,7 @@ Partial Public Class SimpleKeyPresserForm
             Return "save failed"
         End If
         If _running AndAlso changes.Count > 0 Then
+            If selected.HasFlag(RecoveryRules.Health) OrElse selected.HasFlag(RecoveryRules.Mana) OrElse selected.HasFlag(RecoveryRules.Experience) Then _dashboardBars.Reset()
             _pixelGeneration += 1
             _nextPixelCaptureAt = 0
             _manaPending = False

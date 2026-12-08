@@ -53,6 +53,7 @@ Friend Module Program
         PixelCoordinateChecks.Run(AddressOf Check)
         CaptureRegressionChecks.Run(AddressOf Check)
         MovingHudChecks.Run(AddressOf Check)
+        RespawnChecks.Run(AddressOf Check)
         FloatingToggleChecks.Run(AddressOf Check)
         GameOverlayChecks.Run(AddressOf Check)
         LiveEditingChecks.Run(AddressOf Check)
