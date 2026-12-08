@@ -137,6 +137,7 @@ Partial Public Class SimpleKeyPresserForm
     Private _sessionElapsed As TimeSpan
 
     Private Shared ReadOnly AppIcon As New Icon(GetType(SimpleKeyPresserForm), "NeoBot.ico")
+    Private ReadOnly _findBars As New ModernButton With {.Text = "Find HP and MP bars…", .AutoSize = True}
 
     Public Sub New()
         Me.New(Nothing, Nothing)
@@ -360,7 +361,8 @@ Partial Public Class SimpleKeyPresserForm
         Dim recoveryMatch As New ModernButton With {.Text = "Match to tabs…", .AutoSize = True, .Tag = "primary",
             .AccessibleName = "Match heal and mana to tabs"}
         AddHandler recoveryMatch.Click, Sub() ShowRecoveryMatch()
-        toolbar.Controls.Add(recoveryMatch)
+        AddHandler _findBars.Click, AddressOf FindHudBars
+        toolbar.Controls.AddRange({recoveryMatch, _findBars})
         pixelTab.Controls.Add(toolbar)
         featureTabs.TabPages.AddRange({repeatTab, pixelTab})
         featureTabs.TabPages.Add(BuildTextTab())
@@ -445,8 +447,11 @@ Partial Public Class SimpleKeyPresserForm
         _background.Checked = _settings.BackgroundMode
         _numberLaunchers.Checked = _settings.NumberLauncherWindows
         If _workspace Is Nothing Then
+            RestoreDashboardColumns()
             _launcherLogin.LoadAccounts(_settings)
         Else
+            _settings.DashboardColumnOrder = Array.Empty(Of String)()
+            _settings.DashboardColumnWidths.Clear()
             _settings.LauncherAccounts.Clear()
             _settings.LauncherProcessNames.Clear()
             _settings.LoginLauncherPath = ""
@@ -855,6 +860,9 @@ Partial Public Class SimpleKeyPresserForm
     End Function
 
     Private Sub CaptureSettings()
+        If _accountList IsNot Nothing Then
+            _settings.DashboardColumnOrder = _accountList.Columns.Cast(Of ColumnHeader)().OrderBy(Function(c) c.DisplayIndex).Select(Function(c) c.Name).ToArray()
+        End If
         If _launcherLogin IsNot Nothing Then
             _settings.ReopenDisconnectedAccounts = _launcherLogin.ReconnectBox.Checked
             _settings.AcceptPartyInvitations = _launcherLogin.PartyInviteBox.Checked
@@ -1051,6 +1059,7 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Private Sub SetEditingEnabled(enabled As Boolean)
+        _findBars.Enabled = enabled
         _markText.Enabled = enabled
         _testText.Enabled = enabled
         _goldText.Enabled = enabled
@@ -1376,6 +1385,47 @@ Partial Public Class SimpleKeyPresserForm
         If _settings.CriticalPixel.Key = rule.Key Then _criticalState.RecordSent(sentAt)
         Return True
     End Function
+
+    Private Async Sub FindHudBars(sender As Object, e As EventArgs)
+        If _running OrElse _pickingPixel Then Return
+        Dim selected = TryCast(_targets.SelectedItem, WindowChoice)
+        If selected Is Nothing Then
+            _status.Text = "Select a game window or open its numbered tab to find the bars."
+            Return
+        End If
+        _pickingPixel = True
+        SetEditingEnabled(False)
+        Try
+            _status.Text = "Looking for the character nameplate and bars…"
+            Dim proposal = Await Task.Run(Function() HudBarProposal.Capture(selected.Handle, selected.ProcessId))
+            If IsDisposed OrElse Disposing Then Return
+            If proposal Is Nothing Then
+                _status.Text = "Could not find both bars. Restore the game and make sure the nameplate and some red and blue fill are visible."
+                Return
+            End If
+            If Not IsPixelCaptureCurrent(selected, proposal.Frame.ClientSize) Then
+                _status.Text = "The game window changed. Find the bars again."
+                Return
+            End If
+            If Not proposal.Confirm(If(_workspace, Me), AccountLabel(), _healthWatch.ReadRule().Tolerance, _manaWatch.ReadRule().Tolerance) Then
+                If Not IsDisposed Then _status.Text = "Bar detection canceled."
+                Return
+            End If
+            If IsDisposed OrElse Disposing Then Return
+            If Not IsPixelCaptureCurrent(selected, proposal.Frame.ClientSize) Then
+                _status.Text = "The game window changed. Find the bars again."
+                Return
+            End If
+            _healthWatch.SetDetectedBar(proposal.Health, proposal.Frame.ClientSize)
+            _manaWatch.SetDetectedBar(proposal.Mana, proposal.Frame.ClientSize)
+            If SaveSettings() Then _status.Text = "Detected HP and MP bar areas saved."
+        Catch ex As Exception
+            If Not IsDisposed Then _status.Text = "Could not detect the bars: " & ex.Message
+        Finally
+            _pickingPixel = False
+            If Not IsDisposed Then SetEditingEnabled(True)
+        End Try
+    End Sub
 
     Private Async Function PickPixelAsync(control As PixelWatchControl, caption As String,
                                           Optional sampleCoordinates As Boolean = False, Optional markBar As Boolean = False, Optional rowCount As Integer = 0) As Task

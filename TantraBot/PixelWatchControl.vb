@@ -438,6 +438,15 @@ Public Class PixelWatchControl
     End Sub
 
     Public Sub SetBar(area As Rectangle, fill As Drawing.Point, preview As Bitmap)
+        SetBar(area, fill, preview.Size, preview.GetPixel(fill.X, fill.Y))
+    End Sub
+
+    Friend Sub SetDetectedBar(bar As BarCalibration, clientSize As Size)
+        SetBar(Rectangle.FromLTRB(bar.StartX, bar.StartY, bar.EndX + 1, bar.EndY + 1),
+               New Drawing.Point(bar.StartX, bar.SampleY.Value), clientSize, Color.FromArgb(bar.FillArgb))
+    End Sub
+
+    Private Sub SetBar(area As Rectangle, fill As Drawing.Point, clientSize As Size, color As Color)
         Dim bar = If(_bar?.Copy(), New BarCalibration With {
             .StartBelow = If(_criticalBar, 15, If(_manaBar, 25, 40)), .RecoverTo = If(_criticalBar, 30, If(_manaBar, 50, 65))})
         bar.StartX = area.Left
@@ -446,10 +455,9 @@ Public Class PixelWatchControl
         bar.EndY = area.Bottom - 1
         bar.SampleY = fill.Y
         bar.FullColors = Nothing
-        If Not area.Contains(fill) OrElse Not bar.Fits(preview.Size) Then Throw New ArgumentException("Choose a filled pixel inside the selected bar area.")
-        Dim color = preview.GetPixel(fill.X, fill.Y)
+        If Not area.Contains(fill) OrElse Not bar.Fits(clientSize) Then Throw New ArgumentException("Choose a filled pixel inside the selected bar area.")
         bar.FillArgb = color.ToArgb()
-        SetTargetSize(preview.Size)
+        SetTargetSize(clientSize)
         SetSampledPixel(fill, color)
         _bar = bar
         UpdatePickedDisplay()

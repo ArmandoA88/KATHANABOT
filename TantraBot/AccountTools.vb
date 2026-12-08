@@ -6,29 +6,41 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _nickname As New TextBox With {.Width = 225, .MaxLength = 32, .AccessibleName = "Profile nickname"}
     Private ReadOnly _restoreProfile As New ModernButton With {.AutoSize = True, .Text = "Restore profile…"}
     Private _accountList As ListView
+    Private _sizingDashboardColumn As Boolean
     Private _jumpToGame As ModernButton
     Private _accountSummary As Label
+    Private ReadOnly _oroSummary As New Label With {.Text = "Total Oro  —", .Dock = DockStyle.Bottom, .AutoSize = True,
+        .Padding = New Padding(8, 4, 8, 4), .AccessibleName = "Total Oro", .Tag = "warning"}
     Private ReadOnly _knownNicknames As New Dictionary(Of Long, String)
     Private _characterName As String = ""
-    Private _characterRead As Task(Of String)
+    Private _characterRead As Task(Of CharacterNameReader.HudReading)
+    Private _oro As Long?
+    Private ReadOnly _oroProgress As New OroProgress
+    Private _oroReadAt As Long
     Private _nextCharacterRead As Long
 
-    Private Function DashboardAccountLabel() As String
-        If _boundLauncher Is Nothing Then Return AccountLabel()
+    Private Sub PollCharacterHud()
         Dim now = Environment.TickCount64
         If _characterRead IsNot Nothing AndAlso _characterRead.IsCompleted Then
-            If _characterRead.IsCompletedSuccessfully Then
+            _oro = Nothing
+            If _characterRead.IsCompletedSuccessfully AndAlso _characterRead.Result IsNot Nothing Then
                 Dim detected = _characterRead.Result
-                If detected IsNot Nothing Then _characterName = detected
+                _characterName = detected.CharacterName
+                _oro = detected.Oro
+                _oroReadAt = detected.ObservedAt
             End If
+            _oroProgress.Observe(_characterName, _oro, _oroReadAt)
             _characterRead = Nothing
-            _nextCharacterRead = now + If(_characterName.Length > 0, 15000, 3000)
+            _nextCharacterRead = now + If(_characterName.Length > 0, 5000, 3000)
         End If
         If _characterRead Is Nothing AndAlso now >= _nextCharacterRead Then
             Dim window = _boundLauncher
             _characterRead = Task.Run(Function() CharacterNameReader.Read(window))
         End If
-        If _characterName.Length = 0 Then Return AccountLabel()
+    End Sub
+
+    Private Function DashboardAccountLabel() As String
+        If _boundLauncher Is Nothing OrElse _characterName.Length = 0 Then Return AccountLabel()
         Dim caption = _boundLauncher.Number & " · " & _characterName
         Dim nickname = _nickname.Text.Trim()
         Return If(nickname.Length = 0 OrElse String.Equals(_characterName, nickname, StringComparison.OrdinalIgnoreCase),
@@ -234,7 +246,7 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Function BuildDashboardTab() As TabPage
         Dim page As New TabPage("Dashboard")
-        _accountList = New ListView With {.Dock = DockStyle.Fill, .View = View.Details, .FullRowSelect = True, .ShowItemToolTips = True,
+        _accountList = New ListView With {.Dock = DockStyle.Fill, .View = View.Details, .FullRowSelect = True, .ShowItemToolTips = True, .AllowColumnReorder = True,
             .MultiSelect = False, .OwnerDraw = True, .AccessibleName = "Account dashboard", .BackColor = UiTheme.Canvas, .ForeColor = UiTheme.Text}
         ' Details view takes its minimum row height from the small image list.
         Dim rowSizer As New ImageList()
@@ -248,10 +260,17 @@ Partial Public Class SimpleKeyPresserForm
         AddHandler _accountList.Disposed, Sub() rowSizer.Dispose()
         Dim columns As (Title As String, Width As Integer)() = {
             ("Account", 128), ("Status", 79), ("Health", 84), ("Mana", 84), ("EXP", 84),
-            ("EXP / hour", 85), ("Level ETA", 84), ("Runtime", 69), ("Alerts", 180)}
+            ("EXP / hour", 85), ("Level ETA", 84), ("Oro", 84), ("Oro/hora", 84), ("Runtime", 69), ("Alerts", 180)}
         For Each column In columns
-            _accountList.Columns.Add(column.Title, column.Width)
+            _accountList.Columns.Add(column.Title, column.Title, column.Width)
         Next
+        AddHandler _accountList.ColumnReordered, Sub() QueueSettingsSave()
+        AddHandler _accountList.ColumnWidthChanged, Sub(sender, e)
+            If _loadingUi OrElse _sizingDashboardColumn OrElse IsDisposed OrElse Disposing Then Return
+            Dim header = _accountList.Columns(e.ColumnIndex)
+            _settings.DashboardColumnWidths(header.Name) = CInt(header.Width * 96.0 / _accountList.DeviceDpi)
+            QueueSettingsSave()
+        End Sub
         AddHandler _accountList.DrawColumnHeader, Sub(sender, e) e.DrawDefault = True
         AddHandler _accountList.DrawSubItem, AddressOf DrawDashboardCell
         _accountSummary = New Label With {.Text = "No game windows open", .AutoSize = True, .Dock = DockStyle.Top,
@@ -270,10 +289,26 @@ Partial Public Class SimpleKeyPresserForm
                                             If page.Visible Then RefreshAccountDashboard()
                                         End Sub
         page.Controls.Add(_accountList)
+        page.Controls.Add(_oroSummary)
         page.Controls.Add(actions)
         page.Controls.Add(_accountSummary)
         Return page
     End Function
+
+    Private Sub RestoreDashboardColumns()
+        Dim index = 0
+        For Each key In _settings.DashboardColumnOrder.Distinct(StringComparer.OrdinalIgnoreCase)
+            If String.IsNullOrEmpty(key) OrElse Not _accountList.Columns.ContainsKey(key) Then Continue For
+            _accountList.Columns(key).DisplayIndex = index
+            index += 1
+        Next
+        For Each column As ColumnHeader In _accountList.Columns
+            Dim width As Integer
+            If _settings.DashboardColumnWidths.TryGetValue(column.Name, width) AndAlso width >= 0 Then
+                column.Width = _accountList.LogicalToDeviceUnits(Math.Min(width, UShort.MaxValue))
+            End If
+        Next
+    End Sub
 
     Private Sub ActivateDashboardGame(sender As Object, e As EventArgs)
         Dim target = SelectedDashboardTarget()
@@ -362,6 +397,9 @@ Partial Public Class SimpleKeyPresserForm
     End Function
 
     Private Sub RefreshAccountDashboard()
+        For Each session In _sessions.Values
+            session.PollCharacterHud()
+        Next
         If _accountList Is Nothing OrElse Not _accountList.Visible Then Return
         Dim slots As New SortedSet(Of Long)(_sessions.Keys)
         slots.UnionWith(_settings.LauncherAccounts.Keys)
@@ -373,6 +411,10 @@ Partial Public Class SimpleKeyPresserForm
             If Not slots.Contains(CLng(row.Tag)) Then _accountList.Items.Remove(row)
         Next
         Dim runningCount = 0, reconnectCount = 0
+        Dim oroTotal As Decimal = 0
+        Dim balancesRead = 0
+        Dim combinedRate As Decimal = 0
+        Dim ratesRead = 0
         For Each slot In slots
             Dim id = slot.ToString()
             Dim game As SimpleKeyPresserForm = Nothing
@@ -413,10 +455,31 @@ Partial Public Class SimpleKeyPresserForm
                 If game._experience.Stalled AndAlso status = "Running" Then status = "No EXP"
             End If
             Dim notes = If(game?.DashboardTextNotice(), "")
-            Dim values = {caption, status, "", "", "", rateText, etaText, elapsed, notes}
-            If game IsNot Nothing AndAlso game._characterName.Length > 0 AndAlso (row Is Nothing OrElse row.Text <> caption) Then
+            Dim oro = "—"
+            Dim hourly = "—"
+            Dim hasBalance = slot > 0 AndAlso game IsNot Nothing AndAlso game._oro.HasValue AndAlso Environment.TickCount64 - game._oroReadAt < OroProgress.ReadingLifetimeMs
+            If hasBalance Then
+                Dim balance = game._oro.Value
+                oro = balance.ToString("N0", Globalization.CultureInfo.InvariantCulture)
+                oroTotal += balance
+                balancesRead += 1
+                Dim rate = game._oroProgress.Rate
+                If rate.HasValue Then
+                    hourly = rate.Value.ToString("N0", Globalization.CultureInfo.InvariantCulture)
+                    combinedRate += rate.Value
+                    ratesRead += 1
+                End If
+            End If
+            Dim values = {caption, status, "", "", "", rateText, etaText, oro, hourly, elapsed, notes}
+            If game IsNot Nothing AndAlso game._characterName.Length > 0 AndAlso (row Is Nothing OrElse row.Text <> caption) AndAlso
+                Not _settings.DashboardColumnWidths.ContainsKey("Account") Then
                 Dim column = _accountList.Columns(0)
-                column.Width = Math.Max(column.Width, TextRenderer.MeasureText(caption, _accountList.Font).Width + _accountList.LogicalToDeviceUnits(8))
+                _sizingDashboardColumn = True
+                Try
+                    column.Width = Math.Max(column.Width, TextRenderer.MeasureText(caption, _accountList.Font).Width + _accountList.LogicalToDeviceUnits(8))
+                Finally
+                    _sizingDashboardColumn = False
+                End Try
             End If
             If row Is Nothing Then
                 row = New ListViewItem(values) With {.Name = id, .Tag = slot, .UseItemStyleForSubItems = False}
@@ -432,11 +495,18 @@ Partial Public Class SimpleKeyPresserForm
             SetDashboardBar(row.SubItems(2), game?._settings.HealthPixel, If(fresh, game._healthPercent, CType(Nothing, Integer?)))
             SetDashboardBar(row.SubItems(3), game?._settings.ManaPixel, If(fresh, game._manaPercent, CType(Nothing, Integer?)))
             SetDashboardBar(row.SubItems(4), game?._settings.ExpPixel, If(fresh, game._expPercent, CType(Nothing, Integer?)))
-            row.SubItems(8).ForeColor = UiTheme.Warning
+            row.SubItems(7).ForeColor = If(hasBalance, UiTheme.Warning, UiTheme.Muted)
+            row.SubItems(8).ForeColor = If(hourly = "—", UiTheme.Muted, UiTheme.Warning)
+            row.SubItems(10).ForeColor = UiTheme.Warning
             row.ToolTipText = If(notes <> "", notes, If(row.SubItems(2).Text = "Mark bar" OrElse row.SubItems(3).Text = "Mark bar",
                 "In Auto heal / mana, choose Mark bar area…, drag across the whole bar and click its filled color.", ""))
         Next
         Dim openCount = _sessions.Count + If(manual, 1, 0)
+        Dim totalLabel = "Total Oro  " & If(balancesRead = 0, "—", oroTotal.ToString("N0", Globalization.CultureInfo.InvariantCulture))
+        If balancesRead < _sessions.Count Then totalLabel &= $"   ·   {balancesRead} of {_sessions.Count} balances visible"
+        totalLabel &= "   |   Oro/hora  " & If(ratesRead = 0, "—", combinedRate.ToString("N0", Globalization.CultureInfo.InvariantCulture))
+        If ratesRead > 0 AndAlso ratesRead < balancesRead Then totalLabel &= $" ({ratesRead}/{balancesRead})"
+        _oroSummary.Text = totalLabel
         _jumpToGame.Enabled = SelectedDashboardTarget() IsNot Nothing
         _accountSummary.Text = If(openCount = 0, "No game windows open",
             $"{openCount} open    ·    {runningCount} running    ·    {reconnectCount} reconnect alerts")

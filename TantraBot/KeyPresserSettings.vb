@@ -16,6 +16,8 @@ Public Class KeyPresserSettings
     Public Property TargetWindowTitle As String = ""
     Public Property BackgroundMode As Boolean = True
     Public Property NumberLauncherWindows As Boolean = True
+    Public Property DashboardColumnOrder As String() = Array.Empty(Of String)()
+    Public Property DashboardColumnWidths As New Dictionary(Of String, Integer)
     Public Property LauncherAccounts As New Dictionary(Of Long, String)
     Public Property LauncherProcessNames As New Dictionary(Of Long, String)
     Public Property LoginLauncherPath As String = ""
@@ -68,6 +70,8 @@ Public Class KeyPresserSettings
     End Function
 
     Public Sub Normalize()
+        If DashboardColumnOrder Is Nothing Then DashboardColumnOrder = Array.Empty(Of String)()
+        If DashboardColumnWidths Is Nothing Then DashboardColumnWidths = New Dictionary(Of String, Integer)
         If TextWatch Is Nothing Then TextWatch = New TextWatchSettings()
         TextWatch.Normalize()
         If LauncherAccounts Is Nothing Then LauncherAccounts = New Dictionary(Of Long, String)

@@ -5,7 +5,7 @@ Imports System.Threading
 
 Friend Module CharacterNameReader
     ' At the native HUD scale the left edge of the frame is 85 pixels left of center.
-    Private Const FrameWidth As Integer = 170
+    Friend Const FrameWidth As Integer = 170
     Private Const FrameHeight As Integer = 19
     Private Const TextLeft As Integer = 5
     Private Const TextWidth As Integer = 160
@@ -25,34 +25,63 @@ Friend Module CharacterNameReader
         Return result
     End Function
 
-    Friend Function Read(window As LauncherWindowNumbering.NumberedLauncher) As String
-        Dim rect As NativeMethods.RECT
-        If Not KeyPresserInput.IsValidTarget(window.Handle, window.Pid) OrElse NativeMethods.IsIconic(window.Handle) OrElse
-            Not NativeMethods.GetClientRect(window.Handle, rect) OrElse rect.Right < FrameWidth OrElse rect.Bottom < FrameHeight Then Return Nothing
-        Dim area As New Rectangle((rect.Right - FrameWidth) \ 2, 0, FrameWidth, FrameHeight)
-        Using capture As New BackgroundPixelCapture(window.Handle, window.Pid)
-            For attempt = 1 To 10
-                Dim frame = capture.ReadRegion(area)
-                If frame.ClientSize <> New Size(rect.Right, rect.Bottom) Then Return Nothing
-                If frame.Pixels IsNot Nothing Then Return Decode(frame.Pixels)
-                If frame.Status <> "Waiting for a readable game frame." Then Return Nothing
-                Thread.Sleep(80)
-            Next
-        End Using
+    Friend Class HudReading
+        Public ObservedAt As Long
+        Public CharacterName As String
+        Public Oro As Long?
+    End Class
+
+    Friend Function CaptureRegion(capture As BackgroundPixelCapture, area As Rectangle, size As Size) As GameTextReading
+        For attempt = 1 To 10
+            Dim frame = capture.ReadRegion(area)
+            If frame.ClientSize <> size Then Return Nothing
+            If frame.Pixels IsNot Nothing Then Return frame
+            If frame.Status <> "Waiting for a readable game frame." Then Return Nothing
+            Thread.Sleep(80)
+        Next
         Return Nothing
     End Function
 
-    Private Function Decode(pixels As Integer()) As String
+    Friend Function Read(window As LauncherWindowNumbering.NumberedLauncher) As HudReading
+        Dim rect As NativeMethods.RECT
+        If Not KeyPresserInput.IsValidTarget(window.Handle, window.Pid) OrElse NativeMethods.IsIconic(window.Handle) OrElse
+            Not NativeMethods.GetClientRect(window.Handle, rect) OrElse rect.Right < FrameWidth OrElse rect.Bottom < FrameHeight Then Return Nothing
+        Dim size As New Size(rect.Right, rect.Bottom)
+        Dim result As New HudReading
+        ' Search the visible client so a moved inventory panel can still be found.
+        ' Overlap adjacent strips by one text line at resolutions above the capture limit.
+        Dim stripHeight = Math.Min(size.Height, 2048 * 1024 \ size.Width)
+        If stripHeight < FrameHeight Then Return Nothing
+        Using capture As New BackgroundPixelCapture(window.Handle, window.Pid)
+            For y = 0 To size.Height - 1 Step stripHeight - TextHeight
+                Dim area As New Rectangle(0, y, size.Width, Math.Min(stripHeight, size.Height - y))
+                Dim frame = CaptureRegion(capture, area, size)
+                If frame Is Nothing Then Return If(y = 0, Nothing, result)
+                result.ObservedAt = Environment.TickCount64
+                If y = 0 Then result.CharacterName = Decode(frame.Pixels, size.Width, (size.Width - FrameWidth) \ 2)
+                result.Oro = FindOro(frame.Pixels, area.Size)
+                If result.Oro.HasValue OrElse area.Bottom = size.Height Then Exit For
+            Next
+        End Using
+        Return result
+    End Function
+
+    Friend Function HasNameplate(pixels As Integer(), stride As Integer, offset As Integer) As Boolean
         ' The repeated gold frame above and below the name distinguishes the HUD from login screens.
         For Each y In {0, 16}
-            If (pixels(y * FrameWidth) And &HFFFFFF) <> &H8D7E64 OrElse
-                (pixels((y + 2) * FrameWidth) And &HFFFFFF) <> &H564D46 Then Return ""
+            If (pixels(offset + y * stride) And &HFFFFFF) <> &H8D7E64 OrElse
+                (pixels(offset + (y + 2) * stride) And &HFFFFFF) <> &H564D46 Then Return False
         Next
+        Return True
+    End Function
+
+    Private Function Decode(pixels As Integer(), stride As Integer, offset As Integer) As String
+        If Not HasNameplate(pixels, stride, offset) Then Return ""
         Dim columns(TextWidth) As Integer ' Trailing blank flushes the last glyph.
         Dim mask(TextWidth * TextHeight - 1) As Integer
         For y = 0 To TextHeight - 1
             For x = 0 To TextWidth - 1
-                Dim pixel = pixels((TextTop + y) * FrameWidth + TextLeft + x)
+                Dim pixel = pixels(offset + (TextTop + y) * stride + TextLeft + x)
                 Dim ink = (pixel And &HFFFFFF) = &HFFFFFF
                 If ink Then columns(x) = columns(x) Or (1 << y)
                 mask(y * TextWidth + x) = If(ink, Color.Black.ToArgb(), Color.White.ToArgb())
@@ -82,5 +111,49 @@ Friend Module CharacterNameReader
             name(i) = If(Char.IsLower(neighbor), "l"c, "I"c)
         Next
         Return name.ToString()
+    End Function
+
+    Private Function ReadWalletText(pixels As Integer(), stride As Integer, start As Integer, width As Integer) As String
+        Dim word As New StringBuilder(), glyph As New StringBuilder()
+        For x = 0 To width
+            Dim column = 0
+            If x < width Then
+                For y = 0 To TextHeight - 1
+                    If (pixels(start + y * stride + x) And &HFFFFFF) = &HFFFFFF Then column = column Or (1 << y)
+                Next
+            End If
+            If column <> 0 Then
+                glyph.Append(column.ToString("X4"))
+            ElseIf glyph.Length > 0 Then
+                Dim key = glyph.ToString(), letters As String = Nothing
+                If key = "1C00" Then
+                    word.Append(","c)
+                ElseIf Glyphs.Value.TryGetValue(key, letters) Then
+                    word.Append(letters(0))
+                Else
+                    Return ""
+                End If
+                glyph.Clear()
+            End If
+        Next
+        Return word.ToString()
+    End Function
+
+    Friend Function FindOro(pixels As Integer(), size As Size) As Long?
+        Const labelWidth = 17, amountOffset = 42, amountWidth = 79
+        For y = 0 To size.Height - TextHeight
+            Dim line = y * size.Width
+            For x = 0 To size.Width - amountOffset - amountWidth
+                Dim pos = line + x
+                ' Two invariant pixels from the wallet frame, above the O and the cell divider.
+                If (pixels(pos) And &HFFFFFF) <> &HA08757 OrElse (pixels(pos + 38) And &HFFFFFF) <> &H6F5838 Then Continue For
+                If ReadWalletText(pixels, size.Width, pos, labelWidth) <> "Oro" Then Continue For
+                Dim digits = ReadWalletText(pixels, size.Width, pos + amountOffset, amountWidth)
+                If Not Regex.IsMatch(digits, "^(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)$") Then Continue For
+                Dim value As Long
+                If Long.TryParse(digits.Replace(",", ""), value) Then Return value
+            Next
+        Next
+        Return Nothing
     End Function
 End Module

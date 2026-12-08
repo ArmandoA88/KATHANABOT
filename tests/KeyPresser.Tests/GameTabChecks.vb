@@ -20,6 +20,7 @@ Friend Module GameTabChecks
         Dim directory = IO.Directory.CreateTempSubdirectory("NeoBotTabs-")
         Try
             CheckBackup(directory.FullName, check)
+            CheckDashboardColumns(directory.FullName, check)
             Using one As New Receiver, two As New Receiver, replacement As New Receiver, root As New SimpleKeyPresserForm
                 Dim formType = root.GetType()
                 formType.GetField("_settingsPath", Members).SetValue(root, Path.Combine(directory.FullName, "settings.json"))
@@ -138,15 +139,37 @@ Friend Module GameTabChecks
                 Using preview As New UserControl
                     preview.Controls.Add(dashboard)
                     preview.CreateControl()
+                    For Each game In {game1, game2}
+                        formType.GetField("_characterRead", Members).SetValue(game, Nothing)
+                        formType.GetField("_nextCharacterRead", Members).SetValue(game, Long.MaxValue)
+                        formType.GetField("_oroReadAt", Members).SetValue(game, Environment.TickCount64)
+                        Dim tracker = DirectCast(formType.GetField("_oroProgress", Members).GetValue(game), OroProgress)
+                        For i = 0 To 3
+                            tracker.Observe("test", i * If(game Is game1, 10L, 5L), i * 10000L)
+                        Next
+                    Next
+                    Dim balance = formType.GetField("_oro", Members)
+                    balance.SetValue(game1, 27930L)
+                    balance.SetValue(game2, 10L)
                     formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
                     check(dashboard.Items.Count = 2 AndAlso dashboard.Items("2").Text = "2 · Mage" AndAlso
                         dashboard.Items("1").SubItems(1).Text = "Running", "The account dashboard shows each running game and its nickname")
                     check(dashboard.Columns.Cast(Of ColumnHeader)().Select(Function(c) c.Text).SequenceEqual(
-                          {"Account", "Status", "Health", "Mana", "EXP", "EXP / hour", "Level ETA", "Runtime", "Alerts"}) AndAlso
-                          dashboard.Items.Cast(Of ListViewItem)().All(Function(row) row.SubItems.Count = 9 AndAlso
-                          row.SubItems(7).Text = "00:00" AndAlso row.SubItems(2).Text = "OFF") AndAlso
+                          {"Account", "Status", "Health", "Mana", "EXP", "EXP / hour", "Level ETA", "Oro", "Oro/hora", "Runtime", "Alerts"}) AndAlso
+                          dashboard.Items.Cast(Of ListViewItem)().All(Function(row) row.SubItems.Count = 11 AndAlso
+                          row.SubItems(9).Text = "00:00" AndAlso row.SubItems(2).Text = "OFF") AndAlso
                           DirectCast(formType.GetField("_accountSummary", Members).GetValue(root), Label).Text.Contains("2 running"),
                           "The dashboard shows both bots with hours and minutes and the compact column set")
+                    Dim footer = DirectCast(formType.GetField("_oroSummary", Members).GetValue(root), Label)
+                    check(dashboard.Items("1").SubItems(8).Text = "3,600" AndAlso dashboard.Items("2").SubItems(8).Text = "1,800" AndAlso
+                          footer.Text.Contains("Oro/hora  5,400"), "Oro/hora shows each rate and their combined hourly rate")
+                    check(dashboard.Items("1").SubItems(7).Text = "27,930" AndAlso dashboard.Items("1").SubItems(7).ForeColor = UiTheme.Warning AndAlso
+                          footer.Dock = DockStyle.Bottom AndAlso footer.Text.Contains("27,940"), "Gold balances sum in the dashboard footer")
+                    formType.GetField("_oroReadAt", Members).SetValue(game1, Environment.TickCount64 - 13000)
+                    balance.SetValue(game2, 0L)
+                    formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
+                    check(dashboard.Items("1").SubItems(7).Text = "—" AndAlso dashboard.Items("2").SubItems(7).Text = "0" AndAlso
+                          footer.Text.Contains("Total Oro  0") AndAlso footer.Text.Contains("1 of 2"), "Partial Oro total counts a visible zero and excludes a stale balance")
                     Dim duration = formType.GetMethod("DashboardDuration", BindingFlags.Static Or BindingFlags.NonPublic)
                     check(CStr(duration.Invoke(Nothing, {CObj(TimeSpan.FromSeconds(3599)), True})) = "01:00" AndAlso
                           CStr(duration.Invoke(Nothing, {CObj(TimeSpan.FromMinutes(1515)), False})) = "25:15",
@@ -374,6 +397,29 @@ Friend Module GameTabChecks
         check(bar IsNot Nothing AndAlso bar.StartBelow = 20 AndAlso bar.RecoverTo = 45 AndAlso bar.ReserveBelow = 30 AndAlso
               bar.EndX = 35 AndAlso bar.FullColors.SequenceEqual(mp.Bar.FullColors) AndAlso bar.OffensiveKeys.SequenceEqual({"F"}),
               "Match, export and restore preserve percentage calibration, recovery thresholds and reserve selections")
+    End Sub
+
+    Private Sub CheckDashboardColumns(directory As String, check As Action(Of Boolean, String))
+        Dim path = IO.Path.Combine(directory, "dashboard-layout.json")
+        Dim t = GetType(SimpleKeyPresserForm)
+        Using first As New SimpleKeyPresserForm(), second As New SimpleKeyPresserForm()
+            t.GetField("_settingsPath", Members).SetValue(first, path)
+            Dim list = DirectCast(t.GetField("_accountList", Members).GetValue(first), ListView)
+            Dim hwnd = list.Handle
+            t.GetField("_loadingUi", Members).SetValue(first, False)
+            list.Columns("Account").Width = list.LogicalToDeviceUnits(56)
+            list.Columns("Oro").DisplayIndex = 0
+            t.GetMethod("SaveSettings", Members).Invoke(first, Nothing)
+            Dim saved = KeyPresserSettings.Load(path)
+            check(list.AllowColumnReorder AndAlso saved.DashboardColumnOrder.First() = "Oro" AndAlso
+                  saved.DashboardColumnWidths.GetValueOrDefault("Account") = 56, "Dashboard saves resized and reordered columns by name")
+            t.GetField("_settings", Members).SetValue(second, saved)
+            t.GetMethod("RestoreDashboardColumns", Members).Invoke(second, Nothing)
+            Dim restored = DirectCast(t.GetField("_accountList", Members).GetValue(second), ListView)
+            Dim restoredHandle = restored.Handle
+            check(restored.Columns("Oro").DisplayIndex = 0 AndAlso restored.Columns("Account").Width = restored.LogicalToDeviceUnits(56) AndAlso
+                  restored.Columns("Health").Index = 2, "A fresh dashboard restores the layout and keeps bar data bound to its original column")
+        End Using
     End Sub
 
     Private Sub CheckBackup(directory As String, check As Action(Of Boolean, String))

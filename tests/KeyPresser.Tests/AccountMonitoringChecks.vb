@@ -13,6 +13,20 @@ Friend Module AccountMonitoringChecks
         Dim crossLine = "Automatico Gano" & vbLf & "37 oro"
         check(Not phrase.Observe(crossLine) AndAlso Not phrase.Observe(crossLine), "A text trigger cannot span unrelated game messages")
         Dim stack As New InventoryReading()
+        Dim wallet As New OroProgress()
+        For i = 0 To 2
+            wallet.Observe("Mage", 500 - 10 * i, i * 10000)
+        Next
+        check(Not wallet.Rate.HasValue, "Oro rate waits for 30 seconds of readable balances")
+        wallet.Observe("Mage", 470, 30000)
+        check(wallet.Rate.GetValueOrDefault() = -3600D, "Spending gold reduces the net hourly rate")
+        wallet.Observe("Mage", Nothing, 35000)
+        check(Not wallet.Rate.HasValue, "Hidden inventory makes the current rate unavailable")
+        wallet.Observe("Mage", 9000, 40000)
+        wallet.Observe("Mage", 19000, 120000)
+        check(wallet.Rate.GetValueOrDefault() = -3600D, "Unreadable intervals and long capture gaps add neither gold nor time")
+        wallet.Observe("Healer", 50, 125000)
+        check(Not wallet.Rate.HasValue, "Switching character resets the hourly rate")
         stack.Observe("3", 10)
         check(Not stack.Low, "A single low OCR frame does not raise a supply warning")
         stack.Observe("0", 10)

@@ -78,11 +78,19 @@ Each account’s Health, Mana and EXP gauges fill in the colors sampled from its
 
 On **General → Dashboard**, double-click an open account or select it and click **Go to game** to bring its game window to the foreground. A minimized game is restored. Select the numbered NeoBot tab to open its settings.
 
+Drag a dashboard column header left or right to change its position. Drag the divider at its right edge to change its width. NeoBot remembers both when you reopen it.
+
 After ten seconds of readable EXP, **EXP / hour** shows percentage points gained per hour during this run. **Level ETA** uses that average and the remaining percentage. A rollover near the ends of the bar counts as a new level, so 98% to 2% adds four points. Unreadable periods contribute neither time nor estimated gains. In **Auto heal / mana → Experience**, set **No EXP alert** in minutes to flag the dashboard row when repeat keys are active and EXP stops advancing. Zero disables the alert. A confirmed gain clears it.
 
 In **General → Auto heal / mana**, the **Match to tabs…** button stays at the top while you scroll. Pick the recovery rules and destination tabs, then choose **Match now** to copy those settings once.
 
 ### Critical healing and reconnect alerts
+
+In **Auto heal / mana**, stop the account and choose **Find HP and MP bars…**. NeoBot looks below the character nameplate and previews both areas with their current percentages. Choose **Use both bars** to save the areas and sampled colors. Your keys, thresholds, cooldowns and enable switches are preserved. Both bars need some visible fill for calibration.
+
+**General → Dashboard → Oro** shows each character’s inventory balance in gold between **Level ETA** and **Runtime**. Leave the inventory open to see the amount update. A dash means no recent readable balance. **Total Oro** at the bottom sums the visible balances and shows how many it includes when some are unavailable. Moving the inventory panel does not require recalibration.
+
+**Oro/hora** shows the net change in each character’s wallet per hour after 30 seconds of readable balances. Purchases reduce the rate. Hidden inventories and capture gaps contribute neither time nor gold. Tracking continues when you switch NeoBot tabs and starts over for a different character in the same slot. The footer sums the available character rates.
 
 **Percentage bars and mana reserve.** NeoBot spaces 100 sample points across the selected row and compares each with the chosen color using the bar’s tolerance. Five matching points show 5%, and all 100 show 100%. In **Auto heal / mana**, choose **Preview** beside a marked Health, Mana or EXP bar to open a live magnified view. Green dots match the reference color and pink dots miss. The preview displays the match count and estimated percentage from that frame. EXP is display-only. Existing two-point calibrations continue to work. Mark a new area if the HUD moves or changes size inside the game window.
 

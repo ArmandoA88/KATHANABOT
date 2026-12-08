@@ -75,6 +75,42 @@ Public Class BuffRenewal
     End Sub
 End Class
 
+Public Class OroProgress
+    Public Const ReadingLifetimeMs As Long = 12000
+    Private _character As String
+    Private _previous As Long?
+    Private _previousTime As Long
+    Private _elapsed As Long
+    Private _netChange As Decimal
+
+    Public Sub Observe(character As String, balance As Long?, now As Long)
+        If String.IsNullOrEmpty(character) Then
+            _previous = Nothing
+            Return
+        End If
+        If Not String.Equals(character, _character, StringComparison.Ordinal) Then
+            _character = character
+            _previous = Nothing
+            _elapsed = 0
+            _netChange = 0
+        End If
+        Dim interval = now - _previousTime
+        If balance.HasValue AndAlso _previous.HasValue AndAlso interval > 0 AndAlso interval < ReadingLifetimeMs Then
+            _netChange += CDec(balance.Value) - _previous.Value
+            _elapsed += interval
+        End If
+        _previous = balance
+        _previousTime = now
+    End Sub
+
+    Public ReadOnly Property Rate As Decimal?
+        Get
+            If Not _previous.HasValue OrElse _elapsed < 30000 Then Return Nothing
+            Return _netChange / _elapsed * 3600000D
+        End Get
+    End Property
+End Class
+
 Public Class ExperienceProgress
     Private _previousTime As Long?
     Private _candidate As Integer?
