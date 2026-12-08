@@ -15,6 +15,7 @@ Public Class KeyPresserSettings
     Public Property TargetProcessName As String = ""
     Public Property TargetWindowTitle As String = ""
     Public Property BackgroundMode As Boolean = True
+    Public Property FollowCharacterHud As Boolean = True
     Public Property NumberLauncherWindows As Boolean = True
     Public Property DashboardColumnOrder As String() = Array.Empty(Of String)()
     Public Property DashboardColumnWidths As New Dictionary(Of String, Integer)

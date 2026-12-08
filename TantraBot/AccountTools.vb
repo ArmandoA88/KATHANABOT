@@ -18,14 +18,19 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _oroProgress As New OroProgress
     Private _oroReadAt As Long
     Private _nextCharacterRead As Long
+    Private _observedHud As HudBarProposal
 
     Private Sub PollCharacterHud()
         Dim now = Environment.TickCount64
         If _characterRead IsNot Nothing AndAlso _characterRead.IsCompleted Then
             _oro = Nothing
+            _characterName = ""
+            _observedHud = Nothing
             If _characterRead.IsCompletedSuccessfully AndAlso _characterRead.Result IsNot Nothing Then
                 Dim detected = _characterRead.Result
                 _characterName = detected.CharacterName
+                _observedHud = detected.Panel
+                If _followHud.Checked AndAlso Not _pickingPixel AndAlso _observedHud IsNot Nothing Then ApplyObservedHud()
                 _oro = detected.Oro
                 _oroReadAt = detected.ObservedAt
             End If
@@ -37,6 +42,31 @@ Partial Public Class SimpleKeyPresserForm
             Dim window = _boundLauncher
             _characterRead = Task.Run(Function() CharacterNameReader.Read(window))
         End If
+    End Sub
+
+    Private Shared Function SameHudBar(existing As BarCalibration, detected As BarCalibration) As Boolean
+        Return existing IsNot Nothing AndAlso existing.StartX = detected.StartX AndAlso existing.StartY = detected.StartY AndAlso
+            existing.EndX = detected.EndX AndAlso existing.EndY = detected.EndY AndAlso existing.SampleY.GetValueOrDefault(-1) = detected.SampleY.Value
+    End Function
+
+    Private Sub ApplyObservedHud()
+        Dim hp = _healthWatch.ReadRule(), mp = _manaWatch.ReadRule()
+        If SameHudBar(hp.Bar, _observedHud.Health) AndAlso SameHudBar(mp.Bar, _observedHud.Mana) AndAlso
+            hp.Bar.FillArgb = _observedHud.Health.FillArgb AndAlso mp.Bar.FillArgb = _observedHud.Mana.FillArgb Then Return
+        Dim size = _observedHud.Frame.ClientSize
+        _healthWatch.SetDetectedBar(_observedHud.Health, size)
+        _manaWatch.SetDetectedBar(_observedHud.Mana, size)
+        _settings.HealthPixel = _healthWatch.ReadRule()
+        _settings.ManaPixel = _manaWatch.ReadRule()
+        _criticalWatch.UseHealthArea(_settings.HealthPixel)
+        _settings.CriticalPixel = _criticalWatch.ReadRule()
+        _pixelGeneration += 1
+        _healthPercent = Nothing
+        _manaPercent = Nothing
+        _manaPending = False
+        _healthState?.Configure(_settings.HealthPixel)
+        _criticalState?.Configure(_settings.CriticalPixel)
+        _manaState?.Configure(_settings.ManaPixel)
     End Sub
 
     Private Function DashboardAccountLabel() As String
@@ -492,8 +522,15 @@ Partial Public Class SimpleKeyPresserForm
             End If
             row.ForeColor = UiTheme.Text
             row.SubItems(1).ForeColor = If(notes.Length > 0 OrElse status = "Reconnect" OrElse status = "Error" OrElse status = "No EXP", UiTheme.Warning, UiTheme.Text)
-            SetDashboardBar(row.SubItems(2), game?._settings.HealthPixel, If(fresh, game._healthPercent, CType(Nothing, Integer?)))
-            SetDashboardBar(row.SubItems(3), game?._settings.ManaPixel, If(fresh, game._manaPercent, CType(Nothing, Integer?)))
+            Dim hp As Integer? = If(fresh, game._healthPercent, CType(Nothing, Integer?))
+            Dim mp As Integer? = If(fresh, game._manaPercent, CType(Nothing, Integer?))
+            If game IsNot Nothing AndAlso Not game._running AndAlso game._followHud.Checked AndAlso game._observedHud IsNot Nothing AndAlso
+                Environment.TickCount64 - game._oroReadAt < OroProgress.ReadingLifetimeMs Then
+                hp = game._observedHud.Percent(game._observedHud.Health, game._settings.HealthPixel.Tolerance)
+                mp = game._observedHud.Percent(game._observedHud.Mana, game._settings.ManaPixel.Tolerance)
+            End If
+            SetDashboardBar(row.SubItems(2), game?._settings.HealthPixel, hp)
+            SetDashboardBar(row.SubItems(3), game?._settings.ManaPixel, mp)
             SetDashboardBar(row.SubItems(4), game?._settings.ExpPixel, If(fresh, game._expPercent, CType(Nothing, Integer?)))
             row.SubItems(7).ForeColor = If(hasBalance, UiTheme.Warning, UiTheme.Muted)
             row.SubItems(8).ForeColor = If(hourly = "—", UiTheme.Muted, UiTheme.Warning)

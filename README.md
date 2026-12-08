@@ -58,6 +58,15 @@ From the source tab, open **Auto heal / mana → Match to tabs…**. The default
 
 Shared settings save to `%LOCALAPPDATA%\NeoimperioKeyPresser\settings.json`. Each numbered game saves its own configuration in `games\<number>.json` under that folder. A new slot starts with repeat keys and recovery rules off. Existing slots reload their own saved rules. In **General**, **Start** starts all open numbered accounts that are ready, and **Stop** stops their bots. Each numbered tab’s buttons control that game individually. With no numbered accounts open, General’s buttons control its selected manual target.
 
+### Map navigation in window 6
+
+Open **6 → Map** in NeoBot and open the Mandara map on the right in the game. The coordinate reader uses the game's 1024 × 768 client layout. Pause combat. Ground-click navigation uses the calibrated camera angle and zoom.
+
+- **Save this spot** copies the current X/Y into the destination fields and saves it for the next session. **Go to X/Y** walks toward the displayed coordinates.
+- **Record route** starts at the current position. Walk the route yourself, taking turns around obstacles. **Finish and save** keeps the waypoints. **Follow route** visits them in order. Start near the first point.
+- Keep the Map tab selected during a walk. **Stop navigation** or **F10** cancels it. NeoBot checks the coordinates after each short ground click and stops if the map disappears, movement stalls or a waypoint is more than 30 world units away. Arrival allows 1.5 units of rounding in the game's coordinate readout.
+- Select **Use WASD (window 6 in front)** before **Go to X/Y** or **Follow route** for keyboard steering. Keep the game focused. NeoBot measures the direction of a short W step, turns with A or D toward the waypoint, then measures the next forward step. Switching to another window stops the walk. Ground-click mode remains the default for background use.
+
 ### Text triggers
 
 In a game tab, open **Text triggers**, select **Loot / messages**, **System warnings**, or **Combat log**, and choose **Mark text area…**. Each area has independent filters and rules. Existing text triggers appear under **Loot / messages**. Drag tightly around a message line or a few lines of chat. Select **Green text filter** for green warnings such as `Nakhara esta apunto de romperse.` and **Gold text filter** for gold rewards such as `Gano 37 oro`. Enable both to watch both colors in the same area, or clear both for grayscale OCR. **Freeze / read once** captures the marked area while the bot is stopped. Edit a phrase, filter or action, then click **Test frozen rules** to see the recognized line and the proposed action on those same pixels. The tester sends no input. A phrase such as `de romperse` matches the warning even when the item name changes.
@@ -86,7 +95,7 @@ In **General → Auto heal / mana**, the **Match to tabs…** button stays at th
 
 ### Critical healing and reconnect alerts
 
-In **Auto heal / mana**, stop the account and choose **Find HP and MP bars…**. NeoBot looks below the character nameplate and previews both areas with their current percentages. Choose **Use both bars** to save the areas and sampled colors. Your keys, thresholds, cooldowns and enable switches are preserved. Both bars need some visible fill for calibration.
+Numbered accounts automatically locate the character name, HP and MP wherever the native status panel is visible in the game window. **Follow moving HP/MP panel** is on by default under **Auto heal / mana**. After you drag the panel, the dashboard and recovery rules follow it on the next scan. While its location is unknown, recovery waits for a verified reading. The panel frame can be recognized even with an empty bar. Turn the option off to use fixed bar areas. **Find HP and MP bars…** previews both areas for manual calibration.
 
 **General → Dashboard → Oro** shows each character’s inventory balance in gold between **Level ETA** and **Runtime**. Leave the inventory open to see the amount update. A dash means no recent readable balance. **Total Oro** at the bottom sums the visible balances and shows how many it includes when some are unavailable. Moving the inventory panel does not require recalibration.
 

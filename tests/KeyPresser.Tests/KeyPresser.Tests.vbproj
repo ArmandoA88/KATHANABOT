@@ -8,6 +8,7 @@
     <OptionStrict>On</OptionStrict>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="CharacterHud.png" LogicalName="CharacterHud.png" />
     <EmbeddedResource Include="PartyDialogButtons.png" LogicalName="PartyDialogButtons.png" />
     <ProjectReference Include="..\..\TantraBot\TantraBot.vbproj" />
   </ItemGroup>

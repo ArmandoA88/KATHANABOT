@@ -4,7 +4,7 @@ Imports System.Text.RegularExpressions
 Imports System.Threading
 
 Friend Module CharacterNameReader
-    ' At the native HUD scale the left edge of the frame is 85 pixels left of center.
+    ' Native HUD dimensions in client pixels.
     Friend Const FrameWidth As Integer = 170
     Private Const FrameHeight As Integer = 19
     Private Const TextLeft As Integer = 5
@@ -27,7 +27,8 @@ Friend Module CharacterNameReader
 
     Friend Class HudReading
         Public ObservedAt As Long
-        Public CharacterName As String
+        Public CharacterName As String = ""
+        Public Panel As HudBarProposal
         Public Oro As Long?
     End Class
 
@@ -48,23 +49,29 @@ Friend Module CharacterNameReader
             Not NativeMethods.GetClientRect(window.Handle, rect) OrElse rect.Right < FrameWidth OrElse rect.Bottom < FrameHeight Then Return Nothing
         Dim size As New Size(rect.Right, rect.Bottom)
         Dim result As New HudReading
-        ' Search the visible client so a moved inventory panel can still be found.
-        ' Overlap adjacent strips by one text line at resolutions above the capture limit.
+        ' Scan both panels independently, with enough overlap for a HUD spanning two strips.
         Dim stripHeight = Math.Min(size.Height, 2048 * 1024 \ size.Width)
-        If stripHeight < FrameHeight Then Return Nothing
+        If stripHeight < HudBarProposal.PanelHeight Then Return Nothing
         Using capture As New BackgroundPixelCapture(window.Handle, window.Pid)
-            For y = 0 To size.Height - 1 Step stripHeight - TextHeight
+            For y = 0 To size.Height - 1 Step stripHeight - HudBarProposal.PanelHeight + 1
                 Dim area As New Rectangle(0, y, size.Width, Math.Min(stripHeight, size.Height - y))
                 Dim frame = CaptureRegion(capture, area, size)
                 If frame Is Nothing Then Return If(y = 0, Nothing, result)
                 result.ObservedAt = Environment.TickCount64
-                If y = 0 Then result.CharacterName = Decode(frame.Pixels, size.Width, (size.Width - FrameWidth) \ 2)
-                result.Oro = FindOro(frame.Pixels, area.Size)
-                If result.Oro.HasValue OrElse area.Bottom = size.Height Then Exit For
+                InspectStrip(result, frame)
+                If (result.Oro.HasValue AndAlso result.Panel IsNot Nothing) OrElse area.Bottom = size.Height Then Exit For
             Next
         End Using
         Return result
     End Function
+
+    Friend Sub InspectStrip(result As HudReading, frame As GameTextReading)
+        If result.Panel Is Nothing Then
+            result.Panel = HudBarProposal.Find(frame)
+            If result.Panel IsNot Nothing Then result.CharacterName = Decode(result.Panel.Frame.Pixels, FrameWidth, 0)
+        End If
+        If Not result.Oro.HasValue Then result.Oro = FindOro(frame.Pixels, frame.CapturedArea.Size)
+    End Sub
 
     Friend Function HasNameplate(pixels As Integer(), stride As Integer, offset As Integer) As Boolean
         ' The repeated gold frame above and below the name distinguishes the HUD from login screens.
@@ -113,7 +120,7 @@ Friend Module CharacterNameReader
         Return name.ToString()
     End Function
 
-    Private Function ReadWalletText(pixels As Integer(), stride As Integer, start As Integer, width As Integer) As String
+    Friend Function ReadHudText(pixels As Integer(), stride As Integer, start As Integer, width As Integer) As String
         Dim word As New StringBuilder(), glyph As New StringBuilder()
         For x = 0 To width
             Dim column = 0
@@ -128,6 +135,8 @@ Friend Module CharacterNameReader
                 Dim key = glyph.ToString(), letters As String = Nothing
                 If key = "1C00" Then
                     word.Append(","c)
+                ElseIf key = "060001E00018" Then
+                    word.Append("/"c)
                 ElseIf Glyphs.Value.TryGetValue(key, letters) Then
                     word.Append(letters(0))
                 Else
@@ -147,8 +156,8 @@ Friend Module CharacterNameReader
                 Dim pos = line + x
                 ' Two invariant pixels from the wallet frame, above the O and the cell divider.
                 If (pixels(pos) And &HFFFFFF) <> &HA08757 OrElse (pixels(pos + 38) And &HFFFFFF) <> &H6F5838 Then Continue For
-                If ReadWalletText(pixels, size.Width, pos, labelWidth) <> "Oro" Then Continue For
-                Dim digits = ReadWalletText(pixels, size.Width, pos + amountOffset, amountWidth)
+                If ReadHudText(pixels, size.Width, pos, labelWidth) <> "Oro" Then Continue For
+                Dim digits = ReadHudText(pixels, size.Width, pos + amountOffset, amountWidth)
                 If Not Regex.IsMatch(digits, "^(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)$") Then Continue For
                 Dim value As Long
                 If Long.TryParse(digits.Replace(",", ""), value) Then Return value

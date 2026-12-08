@@ -127,6 +127,7 @@ Partial Public Class SimpleKeyPresserForm
     Private _nextPixelCaptureAt As Long
     Private _pixelGeneration As Integer
     Private _pickingPixel As Boolean
+    Private _map As MapNavigator
     Private _floatingToggle As FloatingToggleForm
     Private _canShowFloating As Boolean
     Private _floatingGameHandle As IntPtr
@@ -138,6 +139,7 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Shared ReadOnly AppIcon As New Icon(GetType(SimpleKeyPresserForm), "NeoBot.ico")
     Private ReadOnly _findBars As New ModernButton With {.Text = "Find HP and MP bars…", .AutoSize = True}
+    Private ReadOnly _followHud As New CheckBox With {.Text = "Follow moving HP/MP panel", .AutoSize = True}
 
     Public Sub New()
         Me.New(Nothing, Nothing)
@@ -363,9 +365,22 @@ Partial Public Class SimpleKeyPresserForm
         AddHandler recoveryMatch.Click, Sub() ShowRecoveryMatch()
         AddHandler _findBars.Click, AddressOf FindHudBars
         toolbar.Controls.AddRange({recoveryMatch, _findBars})
+        If _boundLauncher IsNot Nothing Then
+            toolbar.Controls.Add(_followHud)
+            AddHandler _followHud.CheckedChanged, Sub()
+                If _loadingUi Then Return
+                _nextCharacterRead = 0
+                QueueSettingsSave()
+            End Sub
+        End If
         pixelTab.Controls.Add(toolbar)
         featureTabs.TabPages.AddRange({repeatTab, pixelTab})
         featureTabs.TabPages.Add(BuildTextTab())
+        If _boundLauncher IsNot Nothing AndAlso _boundLauncher.Number = 6 Then
+            _map = New MapNavigator(_boundLauncher, Path.Combine(Path.GetDirectoryName(_settingsPath), "map-6.json"),
+                                    Function() Not _running AndAlso Not _pickingPixel AndAlso Not IsDisposed)
+            featureTabs.TabPages.Add(_map)
+        End If
         featureTabs.TabPages.Add(BuildProfileTab())
         If _workspace Is Nothing Then
             Dim loginTab As New TabPage("Launcher login")
@@ -445,6 +460,7 @@ Partial Public Class SimpleKeyPresserForm
             _status.Text = "Saved settings could not be loaded. Using defaults."
         End Try
         _background.Checked = _settings.BackgroundMode
+        _followHud.Checked = _boundLauncher IsNot Nothing AndAlso _settings.FollowCharacterHud
         _numberLaunchers.Checked = _settings.NumberLauncherWindows
         If _workspace Is Nothing Then
             RestoreDashboardColumns()
@@ -868,6 +884,7 @@ Partial Public Class SimpleKeyPresserForm
             _settings.AcceptPartyInvitations = _launcherLogin.PartyInviteBox.Checked
         End If
         _settings.BackgroundMode = _background.Checked
+        If _boundLauncher IsNot Nothing Then _settings.FollowCharacterHud = _followHud.Checked
         _settings.NumberLauncherWindows = _numberLaunchers.Checked
         _settings.FloatingButtonVisible = _showFloating.Checked
         _settings.FloatingButtonOffText = FloatingToggleForm.NormalizeLabel(_offText.Text, FloatingToggleForm.DefaultOffLabel)
@@ -946,6 +963,7 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub StartPressing()
         If _running OrElse _pickingPixel Then Return
+        If _followHud.Checked AndAlso _observedHud IsNot Nothing Then ApplyObservedHud()
         CaptureSettings()
         Dim selected = TryCast(_targets.SelectedItem, WindowChoice)
         If selected Is Nothing Then
@@ -963,7 +981,8 @@ Partial Public Class SimpleKeyPresserForm
             _status.Text = $"Choose a different key for each enabled buff. {duplicate} is assigned twice."
             Return
         End If
-        For Each rule In PixelRules()
+        Dim validationRules = PixelRules().Skip(If(_followHud.Checked, 3, 0)).ToArray()
+        For Each rule In validationRules
             If rule.NeedsSample() AndAlso Not rule.HasPoint Then
                 _status.Text = If(buffs.Contains(rule), $"Mark the icon for buff {Array.IndexOf(buffs, rule) + 1} first.", If(rule Is _settings.DisconnectPixel, "Pick a pixel for the reconnect alert first.", "Mark a bar area for each enabled recovery rule first."))
                 Return
@@ -981,7 +1000,7 @@ Partial Public Class SimpleKeyPresserForm
                 _status.Text = textError
                 Return
             End If
-            For Each rule In PixelRules()
+            For Each rule In validationRules
                 Dim point As System.Drawing.Point
                 If rule.NeedsSample() AndAlso Not rule.TryResolvePoint(clientSize, point) Then
                     _status.Text = If(buffs.Contains(rule), "The buff row is outside the game client. Learn the row again.", If(rule Is _settings.DisconnectPixel, "Reconnect pixel is outside the game client. Pick it again.", "Recovery calibration is outside the game client. Mark the bar area again."))
@@ -995,7 +1014,7 @@ Partial Public Class SimpleKeyPresserForm
         owner._reconnectPaused = False
         ResetTextActions()
         ConfigureTextRun()
-        If RequiresWindowCapture() Then
+        If _followHud.Checked OrElse RequiresWindowCapture() Then
             _backgroundCapture = New BackgroundPixelCapture(selected.Handle, selected.ProcessId)
         End If
         _schedule = New KeyPressSchedule(_settings.EffectiveRepeatRules(), _clock.ElapsedMilliseconds)
@@ -1016,6 +1035,7 @@ Partial Public Class SimpleKeyPresserForm
             row.PressCount = 0
             row.CountLabel.Text = "0"
         Next
+        _map?.Halt("Navigation stopped.")
         _running = True
         _sessionStart = _clock.ElapsedMilliseconds
         _sessionElapsed = TimeSpan.Zero
@@ -1060,6 +1080,7 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub SetEditingEnabled(enabled As Boolean)
         _findBars.Enabled = enabled
+        _followHud.Enabled = enabled
         _markText.Enabled = enabled
         _testText.Enabled = enabled
         _goldText.Enabled = enabled
@@ -1242,7 +1263,11 @@ Partial Public Class SimpleKeyPresserForm
         _pixelCaptureStarted = now
         _nextPixelCaptureAt = now + 200
         Dim capture = _backgroundCapture
-        _pixelCaptureTask = Task.Run(Function() CapturePixelSamples(targetHandle, targetPid, rules, generation, capture))
+        Dim follow = _followHud.Checked
+        Dim hudArea = Rectangle.Empty
+        If follow AndAlso _observedHud IsNot Nothing AndAlso SameHudBar(rules(1).Bar, _observedHud.Health) AndAlso
+            SameHudBar(rules(2).Bar, _observedHud.Mana) Then hudArea = _observedHud.Frame.CapturedArea
+        _pixelCaptureTask = Task.Run(Function() CapturePixelSamples(targetHandle, targetPid, rules, generation, capture, follow, hudArea))
     End Sub
 
     Private Sub ReleaseBackgroundCapture()
@@ -1257,7 +1282,7 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Private Shared Function CapturePixelSamples(hwnd As IntPtr, pid As Integer, rules As PixelTriggerRule(), generation As Integer,
-                                               capture As BackgroundPixelCapture) As PixelCaptureResult
+                                               capture As BackgroundPixelCapture, follow As Boolean, hudArea As Rectangle) As PixelCaptureResult
         Dim result As New PixelCaptureResult With {.Generation = generation}
         Dim client As NativeMethods.RECT
         If Not KeyPresserInput.IsValidTarget(hwnd, pid) OrElse Not NativeMethods.GetClientRect(hwnd, client) Then
@@ -1301,10 +1326,28 @@ Partial Public Class SimpleKeyPresserForm
             Dim point As System.Drawing.Point
             If Not result.Samples(i).HasValue AndAlso rule.TryResolvePoint(result.ClientSize, point) Then points(i) = point
         Next
+        Dim hudMarkerOffset = points.Count
+        Dim verifyHud = follow AndAlso Not hudArea.IsEmpty AndAlso New Rectangle(Drawing.Point.Empty, result.ClientSize).Contains(hudArea)
+        If verifyHud Then
+            For Each marker In HudBarProposal.Markers
+                points.Add(New Drawing.Point(hudArea.X + marker.X, hudArea.Y + marker.Y))
+            Next
+        End If
+        Dim hudMatches = False
         If capture IsNot Nothing AndAlso points.Any(Function(p) p.X >= 0) AndAlso
             Not NativeMethods.IsIconic(hwnd) AndAlso NativeMethods.IsWindowVisible(hwnd) Then
             Dim samples(points.Count - 1) As Color?
             Dim waiting = capture.Read(result.ClientSize, points.ToArray(), samples)
+            If verifyHud Then
+                hudMatches = True
+                For j = 0 To HudBarProposal.Markers.Length - 1
+                    Dim pixel = samples(hudMarkerOffset + j)
+                    If Not pixel.HasValue OrElse (pixel.Value.ToArgb() And &HFFFFFF) <> HudBarProposal.Markers(j).Rgb Then
+                        hudMatches = False
+                        Exit For
+                    End If
+                Next
+            End If
             For i = 0 To rules.Length - 1
                 If i >= FirstBuffRule Then
                     If rules(i).Enabled AndAlso rules(i).Icon IsNot Nothing Then
@@ -1319,6 +1362,13 @@ Partial Public Class SimpleKeyPresserForm
                     result.Samples(i) = samples(i)
                     result.Errors(i) = waiting
                 End If
+            Next
+        End If
+        If follow AndAlso Not hudMatches Then
+            For i = 0 To 2
+                result.Percentages(i) = Nothing
+                result.Samples(i) = Nothing
+                result.Errors(i) = "Looking for the character's HP/MP panel."
             Next
         End If
         Return result
@@ -1592,6 +1642,7 @@ Partial Public Class SimpleKeyPresserForm
                     If _launcherWatch IsNot Nothing Then UpdateLauncherWatch()
                     If _running Then StopPressing("Stopped with F10.")
                     For Each game In _sessions.Values
+                        game._map?.Halt("Navigation stopped.")
                         If game._running Then game.StopPressing("Stopped with F10.")
                     Next
             End Select

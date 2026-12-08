@@ -1,6 +1,11 @@
 Imports System.Drawing.Drawing2D
 
 Friend NotInheritable Class HudBarProposal
+    Friend Const PanelHeight As Integer = 52
+    ' Fixed metal frame pixels on both sides of the HUD, independent of bar fill.
+    Friend Shared ReadOnly Markers As (X As Integer, Y As Integer, Rgb As Integer)() = {
+        (0, 0, &H8D7E64), (0, 2, &H564D46), (0, 16, &H8D7E64), (0, 18, &H564D46),
+        (167, 0, &H7E9D9A), (167, 18, &H799692), (0, 50, &H30100), (167, 50, &H9F8B85)}
     Public ReadOnly Frame As GameTextReading
     Public ReadOnly Health As BarCalibration
     Public ReadOnly Mana As BarCalibration
@@ -14,21 +19,22 @@ Friend NotInheritable Class HudBarProposal
     Private Function MakeBar(top As Integer, bottom As Integer, sampleY As Integer) As BarCalibration
         Dim origin = Frame.CapturedArea.Location
         ' Both bars fill from the left. These rows run above the overlaid numbers.
+        Dim fill = Color.FromArgb(Frame.Pixels(sampleY * Frame.CapturedArea.Width + 3))
+        ' An empty meter exposes the background at its first sample. Use its native fill color.
+        Dim isHp = top = 20
+        Dim hasFill = If(isHp, CInt(fill.R) - Math.Max(fill.G, fill.B), CInt(fill.B) - Math.Max(fill.R, fill.G)) >= 80
         Return New BarCalibration With {.StartX = origin.X + 3, .EndX = origin.X + 166,
             .StartY = origin.Y + top, .EndY = origin.Y + bottom, .SampleY = origin.Y + sampleY,
-            .FillArgb = Frame.Pixels(sampleY * Frame.CapturedArea.Width + 3) Or &HFF000000}
+            .FillArgb = If(hasFill, fill.ToArgb() Or &HFF000000, If(isHp, &HFFB40C04, &HFF3636C0))}
     End Function
 
     Friend Shared Function Find(frame As GameTextReading) As HudBarProposal
         Dim width = frame.CapturedArea.Width, panelWidth = CharacterNameReader.FrameWidth
-        Const panelHeight = 52
         For y = 0 To frame.CapturedArea.Height - panelHeight
             For x = 0 To width - panelWidth
                 Dim start = y * width + x
-                If (frame.Pixels(start) And &HFFFFFF) <> &H8D7E64 OrElse Not CharacterNameReader.HasNameplate(frame.Pixels, width, start) Then Continue For
-                Dim red = Color.FromArgb(frame.Pixels(start + 23 * width + 3))
-                Dim blue = Color.FromArgb(frame.Pixels(start + 37 * width + 3))
-                If CInt(red.R) - Math.Max(red.G, red.B) < 80 OrElse CInt(blue.B) - Math.Max(blue.R, blue.G) < 80 Then Continue For
+                If (frame.Pixels(start) And &HFFFFFF) <> Markers(0).Rgb Then Continue For
+                If Not MatchesFrame(frame.Pixels, width, start) Then Continue For
                 Dim pixels(panelWidth * panelHeight - 1) As Integer
                 For row = 0 To panelHeight - 1
                     Array.Copy(frame.Pixels, start + row * width, pixels, row * panelWidth, panelWidth)
@@ -40,11 +46,17 @@ Friend NotInheritable Class HudBarProposal
         Return Nothing
     End Function
 
+    Private Shared Function MatchesFrame(pixels As Integer(), width As Integer, start As Integer) As Boolean
+        For Each marker In Markers
+            If (pixels(start + marker.Y * width + marker.X) And &HFFFFFF) <> marker.Rgb Then Return False
+        Next
+        Return True
+    End Function
+
     Friend Shared Function Capture(hwnd As IntPtr, pid As Integer) As HudBarProposal
         Dim rect As NativeMethods.RECT
         If Not KeyPresserInput.IsValidTarget(hwnd, pid) OrElse NativeMethods.IsIconic(hwnd) OrElse Not NativeMethods.GetClientRect(hwnd, rect) Then Return Nothing
         Dim size As New Size(rect.Right, rect.Bottom)
-        Const panelHeight = 52
         If size.Width < CharacterNameReader.FrameWidth OrElse size.Height < panelHeight Then Return Nothing
         Dim center As New Rectangle((size.Width - CharacterNameReader.FrameWidth) \ 2, 0, CharacterNameReader.FrameWidth, panelHeight)
         Using captureSession As New BackgroundPixelCapture(hwnd, pid)
@@ -68,7 +80,7 @@ Friend NotInheritable Class HudBarProposal
         Return Nothing
     End Function
 
-    Private Function Percent(bar As BarCalibration, tolerance As Integer) As Integer
+    Friend Function Percent(bar As BarCalibration, tolerance As Integer) As Integer
         Dim samples(BarCalibration.SampleCount - 1) As Color?
         For i = 0 To samples.Length - 1
             Dim p = bar.PointAt(i)

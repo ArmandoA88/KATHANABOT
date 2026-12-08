@@ -22,6 +22,8 @@
     <EmbeddedResource Include="NeoBot.ico" LogicalName="TantraBot.NeoBot.ico" />
     <EmbeddedResource Include="CharacterGlyphs.txt" LogicalName="TantraBot.CharacterGlyphs.txt" />
     <Compile Include="CharacterNameReader.vb" />
+    <Compile Include="MapNavigator.vb" />
+    <Compile Include="MapKeyboardSteering.vb" />
     <Compile Include="HudBarDetection.vb" />
     <Compile Include="Program.vb" />
     <Compile Include="SimpleKeyPresserForm.vb" />
