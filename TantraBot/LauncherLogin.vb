@@ -36,6 +36,7 @@ End Class
 
 Public NotInheritable Class LauncherLogin
     Private Const ProbeIntervalMs As Integer = 200
+    Private Shared ReadOnly FollowUpDelay As TimeSpan = TimeSpan.FromSeconds(10)
 
     Public Shared Async Function SendAsync(window As LauncherWindowNumbering.NumberedLauncher, executable As String,
                                            protectedAccount As String, token As CancellationToken) As Task(Of Boolean)
@@ -70,7 +71,8 @@ Public NotInheritable Class LauncherLogin
                 Dim passwordField = KeyPresserInput.BackgroundReceiver(window.Handle, window.Pid)
                 If Not IsCurrent(window, instance) OrElse Not PrepareLoginField(window, passwordField, token, usernameField) Then Return False
                 If Not SendText(window, instance, account.Password, passwordField, token) OrElse Not press(Keys.Enter) Then Return False
-                Await Task.Delay(350, token).ConfigureAwait(False)
+                Await Task.Delay(FollowUpDelay, token).ConfigureAwait(False)
+                If Not Await WaitForResponsiveWindowAsync(window, instance, token).ConfigureAwait(False) Then Return False
                 Return press(Keys.Enter)
             End Using
         Catch ex As Exception When TypeOf ex Is ArgumentException OrElse TypeOf ex Is InvalidOperationException OrElse

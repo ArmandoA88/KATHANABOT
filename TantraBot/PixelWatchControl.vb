@@ -34,6 +34,8 @@ Public Class PixelWatchControl
     Private ReadOnly _manaBar As Boolean
     Private ReadOnly _criticalBar As Boolean
     Private ReadOnly _displayOnly As Boolean
+    Private _preview As ModernButton
+    Public Event PreviewRequested As EventHandler
     Public Event BarPickRequested As EventHandler
     Public Event BarSettingsChanged As EventHandler
 
@@ -166,6 +168,12 @@ Public Class PixelWatchControl
                 End If
             End Sub
             _barActions.Controls.AddRange({mark, _barSettings})
+            If Not criticalBar AndAlso Not buff Then
+                _preview = New ModernButton With {.Text = "Preview", .AutoSize = True, .AccessibleName = "Live sample preview for " & caption}
+                picked.Controls.Add(_preview)
+                picked.Controls.SetChildIndex(_preview, 0)
+                AddHandler _preview.Click, Sub() RaiseEvent PreviewRequested(Me, EventArgs.Empty)
+            End If
             mark.Visible = Not criticalBar
             If buff Then
                 mark.Text = "Mark buff icon…"
@@ -329,6 +337,7 @@ Public Class PixelWatchControl
     End Sub
 
     Private Sub UpdatePickedDisplay()
+        If _preview IsNot Nothing Then _preview.Enabled = _bar IsNot Nothing
         If _barSettings IsNot Nothing Then _barSettings.Enabled = _bar IsNot Nothing
         _swatch.BackColor = _referenceColor
         _pointLabel.Text = If(_hasPoint,

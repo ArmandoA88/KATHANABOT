@@ -20,6 +20,15 @@ Friend Module Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware)
         Application.EnableVisualStyles()
         Application.SetCompatibleTextRenderingDefault(False)
+        If Environment.ProcessPath IsNot Nothing AndAlso Path.GetFileName(Environment.ProcessPath).StartsWith("NeoDisconnectTest-", StringComparison.Ordinal) Then
+            DisconnectChecks.RunProbe(args.Contains("--original"))
+            Return
+        End If
+        If args.Contains("--reconnect") Then
+            DisconnectChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--named-game-probe") Then
             LauncherNumberChecks.RunNamedProbe()
             Return

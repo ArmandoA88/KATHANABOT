@@ -12,6 +12,25 @@ Friend Module AccountMonitoringChecks
         check(Not phrase.Observe(line) AndAlso phrase.Observe(line), "A confirmed disappearance rearms an identical message")
         Dim crossLine = "Automatico Gano" & vbLf & "37 oro"
         check(Not phrase.Observe(crossLine) AndAlso Not phrase.Observe(crossLine), "A text trigger cannot span unrelated game messages")
+        Dim stack As New InventoryReading()
+        stack.Observe("3", 10)
+        check(Not stack.Low, "A single low OCR frame does not raise a supply warning")
+        stack.Observe("0", 10)
+        check(stack.Low AndAlso stack.Count.GetValueOrDefault(-1) = 0, "Confirmed low counts include a genuine zero")
+        For Each ambiguous In {"", "12 34", "l0", "-2", "9999999999999", Nothing}
+            stack.Observe(ambiguous, 10)
+            check(Not stack.Low AndAlso Not stack.Count.HasValue, "Ambiguous or unreadable stack counts stay unknown")
+        Next
+        stack.Observe("10", 10)
+        check(Not stack.Low AndAlso stack.Count.GetValueOrDefault(-1) = 10, "The inventory warning uses a strict below threshold")
+        Dim profile As New KeyPresserSettings()
+        profile.TextWatch.Warnings.Rules.Add(New GameTextRule With {.Enabled = True, .Phrase = "warning", .Action = GameTextRule.Flag, .Key = "1"})
+        profile.TextWatch.Combat.Rules.Add(New GameTextRule With {.Enabled = True, .Phrase = "combat", .Key = "2"})
+        Dim copied = profile.TextWatch.Copy()
+        copied.Combat.Rules(0).Key = "3"
+        check(profile.EffectiveRepeatRules().Any(Function(r) r.Key = "1") AndAlso
+              Not profile.EffectiveRepeatRules().Any(Function(r) r.Key = "2") AndAlso copied.KeyActions().Single().Key = "3",
+              "Only send-key actions across the message areas reserve repeat keys and copies are independent")
         Dim exp As New ExperienceProgress
         For second As Integer = 0 To 120
             Dim value = If(second < 30, 98, If(second < 60, 100, If(second < 90, 0, 2)))

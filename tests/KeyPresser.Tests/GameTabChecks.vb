@@ -57,6 +57,27 @@ Friend Module GameTabChecks
                 Dim generalStop = DirectCast(formType.GetField("_stop", Members).GetValue(root), Button)
                 Dim running = formType.GetField("_running", Members)
                 Dim clickButton As Action(Of Button) = Sub(button) GetType(Button).GetMethod("OnClick", Members).Invoke(button, {EventArgs.Empty})
+                Dim login = DirectCast(formType.GetField("_launcherLogin", Members).GetValue(root), LauncherLoginControl)
+                Dim launchSettings As New KeyPresserSettings With {.LoginLauncherPath = "C:\Example\HTLauncher.exe"}
+                launchSettings.LauncherAccounts(2) = New LauncherAccount With {.Username = "test", .Password = "test"}.Protect()
+                Dim requested As Long() = {}
+                AddHandler login.LaunchRequested, Sub(slots) requested = slots
+                For Each controller In {root, game1}
+                    Dim stopButton = DirectCast(formType.GetField("_stop", Members).GetValue(controller), Button)
+                    Dim footer = stopButton.Parent
+                    Dim shortcut = DirectCast(footer.Controls(footer.Controls.GetChildIndex(stopButton) + 1), Button)
+                    login.LoadAccounts(launchSettings)
+                    requested = {}
+                    clickButton(shortcut)
+                    check(shortcut.Text = "Launch all saved" AndAlso shortcut.Enabled AndAlso requested.SequenceEqual({2L}),
+                          "The fixed footer after Stop launches the shared saved accounts from " & controller.Text)
+                    login.SetLaunchBusy(True)
+                    requested = {}
+                    clickButton(shortcut)
+                    check(Not shortcut.Enabled AndAlso requested.Length = 0, "The footer blocks another launch while busy")
+                    login.SetLaunchBusy(False)
+                Next
+                login.LoadAccounts(DirectCast(formType.GetField("_settings", Members).GetValue(root), KeyPresserSettings))
                 clickButton(generalStart)
                 Dim firstSchedule = formType.GetField("_schedule", Members).GetValue(game1)
                 check(generalStart.Enabled AndAlso generalStop.Enabled AndAlso CBool(running.GetValue(game1)) AndAlso
@@ -120,10 +141,16 @@ Friend Module GameTabChecks
                     formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
                     check(dashboard.Items.Count = 2 AndAlso dashboard.Items("2").Text = "2 · Mage" AndAlso
                         dashboard.Items("1").SubItems(1).Text = "Running", "The account dashboard shows each running game and its nickname")
-                    check(dashboard.Items.Cast(Of ListViewItem)().All(Function(row) row.SubItems.Count = 11 AndAlso
-                          Long.Parse(row.SubItems(5).Text) > 0 AndAlso row.SubItems(2).Text = "OFF") AndAlso
+                    check(dashboard.Columns.Cast(Of ColumnHeader)().Select(Function(c) c.Text).SequenceEqual(
+                          {"Account", "Status", "Health", "Mana", "EXP", "EXP / hour", "Level ETA", "Runtime", "Alerts"}) AndAlso
+                          dashboard.Items.Cast(Of ListViewItem)().All(Function(row) row.SubItems.Count = 9 AndAlso
+                          row.SubItems(7).Text = "00:00" AndAlso row.SubItems(2).Text = "OFF") AndAlso
                           DirectCast(formType.GetField("_accountSummary", Members).GetValue(root), Label).Text.Contains("2 running"),
-                          "The dashboard totals both running bots and shows each bot's own key deliveries and recovery state")
+                          "The dashboard shows both bots with hours and minutes and the compact column set")
+                    Dim duration = formType.GetMethod("DashboardDuration", BindingFlags.Static Or BindingFlags.NonPublic)
+                    check(CStr(duration.Invoke(Nothing, {CObj(TimeSpan.FromSeconds(3599)), True})) = "01:00" AndAlso
+                          CStr(duration.Invoke(Nothing, {CObj(TimeSpan.FromMinutes(1515)), False})) = "25:15",
+                          "Level estimates round up across the hour and total runtime extends past a day")
                     dashboard.Items("2").Selected = True
                     Dim jump = DirectCast(formType.GetField("_jumpToGame", Members).GetValue(root), Button)
                     two.Show()
@@ -131,6 +158,10 @@ Friend Module GameTabChecks
                     clickButton(jump)
                     check(WaitFor(Function() NativeMethods.GetForegroundWindow() = two.Handle AndAlso Not NativeMethods.IsIconic(two.Handle)) AndAlso
                           tabs.SelectedIndex = 0, "Go to game restores and activates the selected game from General")
+                    two.WindowState = FormWindowState.Minimized
+                    GetType(ListView).GetMethod("OnItemActivate", Members).Invoke(dashboard, {EventArgs.Empty})
+                    check(WaitFor(Function() NativeMethods.GetForegroundWindow() = two.Handle AndAlso Not NativeMethods.IsIconic(two.Handle)) AndAlso
+                          tabs.SelectedIndex = 0, "Double-clicking the dashboard account restores its game and keeps General selected")
                     two.Hide()
                     originalPage.Controls.Add(dashboard)
                     dashboard.BringToFront()
@@ -314,6 +345,11 @@ Friend Module GameTabChecks
         End Using
         Dim textSettings As New TextWatchSettings With {.Area = New Drawing.Rectangle(2, 3, 60, 15), .GoldText = False, .GreenText = True}
         textSettings.Rules.Add(New GameTextRule With {.Enabled = True, .Phrase = "Gano # oro", .Key = "F"})
+        textSettings.Warnings.Area = New Drawing.Rectangle(3, 4, 41, 15)
+        textSettings.Warnings.Rules.Add(New GameTextRule With {.Phrase = "warning", .Enabled = True, .Action = GameTextRule.PauseBuffs})
+        textSettings.WatchInventory = True
+        textSettings.Inventory.Area = New Drawing.Rectangle(5, 4, 12, 12)
+        textSettings.WarnBelow = 17
         t.GetMethod("LoadTextControls", Members).Invoke(root, {textSettings})
         match.Invoke(root, New Object() {[Enum].Parse(flags, "Mana, Experience, Buff, TextTriggers"), "Mana, EXP, buff and text", New SimpleKeyPresserForm() {stopped}})
         Dim matched = KeyPresserSettings.Load(stoppedPath)
@@ -325,6 +361,9 @@ Friend Module GameTabChecks
         check(restored.TextWatch.Area = textSettings.Area AndAlso Not restored.TextWatch.GoldText AndAlso restored.TextWatch.GreenText AndAlso
               restored.TextWatch.Rules.Single().Phrase = "Gano # oro" AndAlso restored.TextWatch.Rules.Single().Key = "F",
               "Text area, filter and phrase-to-key actions survive match, profile save and backup restore")
+        check(restored.TextWatch.Warnings.Area = textSettings.Warnings.Area AndAlso restored.TextWatch.Warnings.Rules.Single().Action = GameTextRule.PauseBuffs AndAlso
+              restored.TextWatch.WatchInventory AndAlso restored.TextWatch.WarnBelow = 17 AndAlso restored.TextWatch.Inventory.Area = textSettings.Inventory.Area,
+              "Per-region actions and inventory thresholds transfer between accounts and through backups")
         check(restored.NoProgressMinutes = 7 AndAlso restored.BuffPixel.Icon IsNot Nothing AndAlso
               restored.BuffPixel.Icon.Colors.SequenceEqual(buffWatch.ReadRule().Icon.Colors) AndAlso restored.AdditionalBuffs(5).Icon.X = 30,
               "EXP alert interval and buff signatures through slot seven transfer between tabs and survive backup and restore")

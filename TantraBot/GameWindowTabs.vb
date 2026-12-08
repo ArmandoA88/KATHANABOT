@@ -274,8 +274,8 @@ Partial Public Class SimpleKeyPresserForm
             size = New Size(client.Right - client.Left, client.Bottom - client.Top)
         End If
         If copyText Then
-            If (Not incomingText.Area.IsEmpty OrElse incomingText.Rules.Any(Function(r) r.Enabled)) AndAlso Not incomingText.Fits(size) Then Return "text area outside game or missing"
-            If incomingText.Rules.Any(Function(r) r.Enabled AndAlso Not TextMatchState.ValidPhrase(r.Phrase)) Then Return "enter a phrase for each enabled text trigger"
+            Dim invalid = incomingText.Validate(size, True)
+            If invalid IsNot Nothing Then Return invalid
         End If
         For Each change In changes
             Dim point As System.Drawing.Point

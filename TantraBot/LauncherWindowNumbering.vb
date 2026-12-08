@@ -48,7 +48,7 @@ Public NotInheritable Class LauncherWindowNumbering
                          Optional assignNumbers As Boolean = True, Optional launchSlots As Long() = Nothing,
                          Optional startInstance As Func(Of Long, Process) = Nothing,
                          Optional launcherPaths As IReadOnlyDictionary(Of Long, String) = Nothing,
-                         Optional sourceExecutable As String = Nothing) As ScanResult
+                         Optional sourceExecutable As String = Nothing, Optional reservedSlots As Long() = Nothing) As ScanResult
         Dim result As New ScanResult()
         Dim windows As New List(Of LauncherWindow)
         Dim live As New HashSet(Of (Pid As Integer, Started As Long))
@@ -138,6 +138,7 @@ Public NotInheritable Class LauncherWindowNumbering
             End If
         Next
         Dim nextFree As Long = 1
+        If reservedSlots IsNot Nothing Then used.UnionWith(reservedSlots)
         For Each window In ordered
             If cancellation.IsCancellationRequested Then Exit For
             Dim number As Long

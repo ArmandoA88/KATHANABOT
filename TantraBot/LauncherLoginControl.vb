@@ -28,6 +28,8 @@ Public NotInheritable Class LauncherLoginControl
     Private _launchBusy As Boolean
     Private _savedPath As String
     Public Event SaveRequested As EventHandler
+    Friend ReadOnly ReconnectBox As New CheckBox With {.Text = "Click Aceptar and reopen disconnected saved accounts", .AutoSize = True, .Checked = True}
+    Friend ReadOnly PartyInviteBox As New CheckBox With {.Text = "Accept party invitations in numbered games", .AutoSize = True, .Checked = True}
     Public Event LaunchRequested(slots As Long())
 
     Public Sub New()
@@ -54,6 +56,8 @@ Public NotInheritable Class LauncherLoginControl
                 Next
             End Sub
         layout.Controls.Add(_showCredentials)
+        layout.Controls.Add(ReconnectBox)
+        layout.Controls.Add(PartyInviteBox)
         AddHandler _path.TextChanged, Sub() UpdateLaunchButtons()
         _table.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
         _table.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 33))
@@ -78,7 +82,7 @@ Public NotInheritable Class LauncherLoginControl
         layout.Controls.Add(actions)
         Dim launchRow As New FlowLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True}
         AddHandler _launchSelected.Click, Sub() RaiseEvent LaunchRequested(LaunchSlots(True))
-        AddHandler _launchAll.Click, Sub() RaiseEvent LaunchRequested(LaunchSlots(False))
+        AddHandler _launchAll.Click, AddressOf LaunchAllSaved
         launchRow.Controls.AddRange({_launchSelected, _launchAll})
         layout.Controls.Add(launchRow)
         layout.Controls.Add(_notice)
@@ -92,6 +96,24 @@ Public NotInheritable Class LauncherLoginControl
     Private Function LaunchSlots(selectedOnly As Boolean) As Long()
         Return _rows.Where(Function(entry) entry.Value.Saved AndAlso (Not selectedOnly OrElse entry.Value.Include.Checked)).
             Select(Function(entry) entry.Key).ToArray()
+    End Function
+
+    Friend Function IsSavedAccount(slot As Long) As Boolean
+        Dim row As AccountRow = Nothing
+        Return _rows.TryGetValue(slot, row) AndAlso row.Saved
+    End Function
+
+    Private Sub LaunchAllSaved(sender As Object, e As EventArgs)
+        If _launchAll.Enabled Then RaiseEvent LaunchRequested(LaunchSlots(False))
+    End Sub
+
+    Friend Function CreateLaunchAllShortcut() As Button
+        Dim shortcut As New ModernButton With {.Text = _launchAll.Text, .AutoSize = True, .Enabled = _launchAll.Enabled}
+        Dim syncEnabled As EventHandler = Sub() shortcut.Enabled = _launchAll.Enabled
+        AddHandler _launchAll.EnabledChanged, syncEnabled
+        AddHandler shortcut.Disposed, Sub() RemoveHandler _launchAll.EnabledChanged, syncEnabled
+        AddHandler shortcut.Click, AddressOf LaunchAllSaved
+        Return shortcut
     End Function
 
     Public Sub SetLaunchBusy(busy As Boolean)
@@ -135,6 +157,8 @@ Public NotInheritable Class LauncherLoginControl
     End Function
 
     Public Sub LoadAccounts(settings As KeyPresserSettings)
+        ReconnectBox.Checked = settings.ReopenDisconnectedAccounts
+        PartyInviteBox.Checked = settings.AcceptPartyInvitations
         _path.Text = settings.LoginLauncherPath
         If String.IsNullOrEmpty(_path.Text) Then
             Dim candidates As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)

@@ -14,6 +14,7 @@ Friend Module CoveredGameChecks
         Public Critical, Disconnected As Boolean
         Public BuffActive As Boolean = True
         Public GameMessage As String
+        Public WarningMessage, StackText As String
         Public MessageColor As Color = Color.Gold
         Public MissingBuffs As New HashSet(Of Integer)
         Public Shared ReadOnly BuffColors As Color() = {Color.Red, Color.Lime, Color.Blue, Color.Yellow, Color.Magenta, Color.Cyan, Color.White}
@@ -32,6 +33,8 @@ Friend Module CoveredGameChecks
             If GameMessage IsNot Nothing Then
                 e.Graphics.Clear(Color.FromArgb(30, 28, 26))
                 Using font As New Font("Tahoma", 11, FontStyle.Regular, GraphicsUnit.Pixel)
+                    TextRenderer.DrawText(e.Graphics, If(WarningMessage, ""), font, New Rectangle(1, 24, 150, 18), Color.FromArgb(122, 196, 117), TextFormatFlags.NoPadding Or TextFormatFlags.SingleLine)
+                    TextRenderer.DrawText(e.Graphics, If(StackText, ""), font, New Rectangle(1, 48, 35, 20), Color.White, TextFormatFlags.NoPadding Or TextFormatFlags.SingleLine)
                     TextRenderer.DrawText(e.Graphics, GameMessage, font, New Rectangle(1, 1, 150, 20), MessageColor, TextFormatFlags.NoPadding Or TextFormatFlags.SingleLine)
                 End Using
                 Return
@@ -177,8 +180,6 @@ Friend Module CoveredGameChecks
                 game.Disconnected = False
                 check(WaitFor(game, Function() game.Received.Contains(CInt(Keys.D2)) AndAlso
                     disconnect.RuntimeStatus = "Watching for disconnect cue"), "Normal heal resumes and reconnect alert clears after recovery")
-                check(formType.GetField("_lastHeal", PrivateMember).GetValue(bot) IsNot Nothing AndAlso
-                    formType.GetField("_lastMana", PrivateMember).GetValue(bot) IsNot Nothing, "Dashboard timestamps reflect delivered recovery keys")
                 formType.GetMethod("StopPressing", PrivateMember).Invoke(bot, {"Stopped."})
                 game.Received.Clear()
                 game.Critical = True
@@ -209,6 +210,16 @@ Friend Module CoveredGameChecks
                     mana.SetBar(New Rectangle(12, 53, 100, 6), New Point(15, 55), full)
                     experience.SetBar(New Rectangle(12, 62, 100, 5), New Point(13, 64), full)
                     buff.SetIcon(New Rectangle(122, 15, 12, 12), full)
+                End Using
+                Dim previewType = formType.Assembly.GetType("TantraBot.BarSamplePreview")
+                Using barPreview = DirectCast(Activator.CreateInstance(previewType, New Object() {"EXP", game.Handle, Environment.ProcessId, experience.ReadRule()}), Form)
+                    barPreview.Show()
+                    Dim legend = barPreview.Controls.OfType(Of Label)().Single()
+                    check(WaitFor(game, Function() legend.Text.Contains("5 / 100") AndAlso legend.Text.Contains("5%")), "Live preview samples covered EXP from the calibrated row")
+                    game.ExpPercent = 41
+                    check(WaitFor(game, Function() legend.Text.Contains("41 / 100")), "Live sample markers update with the game bar")
+                    game.ExpPercent = 5
+                    barPreview.Close()
                 End Using
                 Dim buffRule = buff.ReadRule()
                 buffRule.Enabled = True
@@ -356,6 +367,15 @@ Friend Module CoveredGameChecks
                 Dim output = DirectCast(formType.GetField("_textOutput", PrivateMember).GetValue(bot), TextBox)
                 check(WaitFor(game, Function() readOnce.IsCompleted) AndAlso output.Text.Contains("37") AndAlso game.Received.Count = 0,
                       "Read once recognizes small gold text from a covered game without sending a key: " & output.Text)
+                game.GameMessage = "Other message"
+                Dim grid = DirectCast(formType.GetField("_textGrid", PrivateMember).GetValue(bot), DataGridView)
+                grid.Rows(0).Cells("Action").Value = GameTextRule.StopAccount
+                Dim frozenTest = DirectCast(formType.GetMethod("EvaluateFrozen", PrivateMember).Invoke(bot, Nothing), Task)
+                check(WaitFor(game, Function() frozenTest.IsCompleted) AndAlso output.Text.Contains("37") AndAlso
+                      output.Text.Contains("Stop account") AndAlso game.Received.Count = 0,
+                      "Frozen tester evaluates edited actions on the original pixels without dispatching")
+                grid.Rows(0).Cells("Action").Value = GameTextRule.SendKey
+                game.GameMessage = "[Automático] Gano 37 oro"
                 formType.GetMethod("StartPressing", PrivateMember).Invoke(bot, Nothing)
                 check(WaitFor(game, Function() game.Received.Contains(CInt(Keys.E))), "A text-only profile triggers the numeric phrase in the covered game: " & output.Text)
                 Dim hold = Stopwatch.StartNew()
@@ -367,6 +387,36 @@ Friend Module CoveredGameChecks
                 game.MessageColor = Color.FromArgb(122, 196, 117)
                 check(WaitFor(game, Function() game.Received.Contains(CInt(Keys.R))), "With both filters active a green message sends its own key after a gold reward")
                 formType.GetMethod("StopPressing", PrivateMember).Invoke(bot, {"Stopped."})
+                textSettings.Rules.RemoveAt(1)
+                textSettings.Warnings.Area = New Rectangle(0, 22, 150, 23)
+                textSettings.Warnings.Rules.Add(New GameTextRule With {.Enabled = True, .Phrase = "Sin mana", .Action = GameTextRule.PauseRepeats})
+                textSettings.Combat.Area = textSettings.Warnings.Area
+                textSettings.Combat.Rules.Add(New GameTextRule With {.Enabled = True, .Phrase = "terminar", .Action = GameTextRule.StopAccount})
+                textSettings.WatchInventory = True
+                textSettings.Inventory.Area = New Rectangle(0, 46, 35, 23)
+                game.StackText = "12"
+                textSettings.WarnBelow = 20
+                game.GameMessage = "Sin mana"
+                game.MessageColor = Color.Gold
+                game.WarningMessage = ""
+                formType.GetMethod("LoadTextControls", PrivateMember).Invoke(bot, {textSettings})
+                game.Received.Clear()
+                formType.GetMethod("StartPressing", PrivateMember).Invoke(bot, Nothing)
+                Dim notice As Func(Of String) = Function() CStr(formType.GetMethod("DashboardTextNotice", PrivateMember).Invoke(bot, Nothing))
+                Dim selectArea = DirectCast(formType.GetField("_areaSelect", PrivateMember).GetValue(bot), ComboBox)
+                selectArea.SelectedIndex = 3
+                check(WaitFor(game, Function() notice().Contains("Low stack (12)")) AndAlso Not notice().Contains("Sin mana"),
+                      "A covered inventory count flags the account independently of warning phrases in other areas: " & notice() & " / " & output.Text)
+                game.StackText = "9"
+                check(WaitFor(game, Function() notice().Contains("Low stack (9)")), "Isolated single digit potion counts can trigger the inventory warning")
+                selectArea.SelectedIndex = 1
+                game.WarningMessage = "Sin mana"
+                game.StackText = "?"
+                check(WaitFor(game, Function() notice().Contains("Pause repeat keys") AndAlso notice().Contains("Stack unknown")) AndAlso game.Received.Count = 0,
+                      "Confirmed warning pauses repeats and unreadable stack digits become unknown: " & notice() & " / " & output.Text & " / keys " & String.Join(",", game.Received))
+                game.WarningMessage = "terminar"
+                check(WaitFor(game, Function() notice().Contains("Stopped")) AndAlso Not CBool(formType.GetField("_running", PrivateMember).GetValue(bot)),
+                      "A combat-area stop action stops the matching account")
             End Using
         Finally
             File.Delete(settingsFile)

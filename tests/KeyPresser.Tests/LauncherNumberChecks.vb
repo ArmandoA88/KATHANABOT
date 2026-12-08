@@ -34,6 +34,7 @@ Friend Module LauncherNumberChecks
         Private _inPassword As Boolean
         Private _caret As Integer
         Private _enterCount As Integer
+        Private ReadOnly _sinceSubmit As New Stopwatch()
         Public Function PreFilterMessage(ByRef m As Message) As Boolean Implements IMessageFilter.PreFilterMessage
             If Not Window.IsHandleCreated OrElse m.HWnd <> Window.Handle Then Return False
             If m.Msg = &H100 Then
@@ -58,11 +59,16 @@ Friend Module LauncherNumberChecks
                     Case Keys.Enter
                         _sequence.Append("[enter]")
                         _enterCount += 1
-                        If _enterCount = 2 Then
+                        If _enterCount = 1 Then
+                            _sinceSubmit.Start()
+                            Console.WriteLine("submitted")
+                            Console.Out.Flush()
+                        ElseIf _enterCount = 2 Then
                             Const expected As String = "[space][tab][enter][enter]"
                             Dim usernameMatches = _username.ToString() = If(Window.Text = "2", "demo2", " demo3")
                             Dim passwordMatches = _password.ToString() = " Demo!é" & Window.Text
-                            Console.WriteLine(If(_sequence.ToString() = expected AndAlso usernameMatches AndAlso passwordMatches, "sequence-ok", "sequence-mismatch"))
+                            Console.WriteLine(If(_sequence.ToString() = expected AndAlso usernameMatches AndAlso passwordMatches AndAlso
+                                _sinceSubmit.Elapsed >= TimeSpan.FromSeconds(10), "sequence-ok", "sequence-mismatch"))
                             Console.Out.Flush()
                         End If
                 End Select
@@ -244,7 +250,7 @@ Friend Module LauncherNumberChecks
             third.StandardInput.WriteLine("pause")
             Dim blocked = third.StandardOutput.ReadLineAsync()
             If Not blocked.Wait(5000) OrElse blocked.Result <> "blocked" Then Throw New TimeoutException("Test launcher did not pause.")
-            Dim received2 = second.StandardOutput.ReadLineAsync()
+            Dim submitted2 = second.StandardOutput.ReadLineAsync()
             Dim sent2 = Task.Run(Function() LauncherLogin.SendAsync(slot2, executable, cipher2, CancellationToken.None))
             Dim sent3 = Task.Run(Function() LauncherLogin.SendAsync(newWindow, executable, cipher, CancellationToken.None))
             Dim wrongPath = Task.Run(Function() LauncherLogin.SendAsync(newWindow, host, cipher, CancellationToken.None))
@@ -253,16 +259,28 @@ Friend Module LauncherNumberChecks
                 check(Task.WhenAny(canceled, Task.Delay(3000)).Result Is canceled AndAlso canceled.IsCanceled,
                       "A pending login can be canceled while its launcher is unresponsive")
             End Using
-            check(sent2.Wait(6000) AndAlso sent2.Result AndAlso Not sent3.IsCompleted,
-                  "A responsive launcher logs in promptly while the stalled launcher keeps waiting")
+            check(submitted2.Wait(6000) AndAlso submitted2.Result = "submitted" AndAlso Not sent2.IsCompleted AndAlso Not sent3.IsCompleted,
+                  "A responsive launcher submits promptly and waits for the follow-up while the other launcher is stalled")
+            Dim received2 = second.StandardOutput.ReadLineAsync()
+            Dim slot1 = idle.OpenWindows.Single(Function(w) w.Number = 1)
+            Using cancelAfterSubmit As New CancellationTokenSource()
+                Dim submitted1 = first.StandardOutput.ReadLineAsync()
+                Dim pending = Task.Run(Function() LauncherLogin.SendAsync(slot1, executable, cipher, cancelAfterSubmit.Token))
+                check(submitted1.Wait(6000) AndAlso submitted1.Result = "submitted", "The first Enter submits before the follow-up delay")
+                cancelAfterSubmit.Cancel()
+                check(Task.WhenAny(pending, Task.Delay(3000)).Result Is pending AndAlso pending.IsCanceled,
+                      "Canceling a login after submission interrupts its pending Enter")
+            End Using
             third.StandardInput.WriteLine("resume")
             Dim queueCheck = third.StandardOutput.ReadLineAsync()
             check(queueCheck.Wait(3000) AndAlso queueCheck.Result = "no-early-input", "No keyboard input was queued while the window was stalled")
+            Dim submitted3 = third.StandardOutput.ReadLineAsync()
+            check(submitted3.Wait(6000) AndAlso submitted3.Result = "submitted", "The second account submits independently")
             Dim received3 = third.StandardOutput.ReadLineAsync()
-            check(Task.WaitAll({sent3, wrongPath}, 6000) AndAlso sent3.Result AndAlso Not wrongPath.Result,
+            check(Task.WaitAll({sent2, sent3, wrongPath}, 30000) AndAlso sent2.Result AndAlso sent3.Result AndAlso Not wrongPath.Result,
                   "Login resumes after the launcher responds and still rejects an executable mismatch")
             check(Task.WaitAll({received2, received3}, 2500) AndAlso received2.Result = "sequence-ok" AndAlso received3.Result = "sequence-ok",
-                  "Both games submit exact saved credentials whether opening Space enters the username or only opens the form")
+                  "Both games receive exact credentials and the follow-up Enter at least ten seconds after submission")
             second.StandardInput.WriteLine("exit")
             If Not second.WaitForExit(5000) Then Throw New TimeoutException("Window 2 did not close.")
             Dim replacement = StartProbe(executable, children)

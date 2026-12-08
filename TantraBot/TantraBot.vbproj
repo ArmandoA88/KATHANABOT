@@ -7,6 +7,7 @@
     <StartupObject>Sub Main</StartupObject>
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>NeoimperioKeyPresser</AssemblyName>
+    <ApplicationIcon>NeoBot.ico</ApplicationIcon>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
@@ -18,18 +19,23 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="NeoBot.ico" LogicalName="TantraBot.NeoBot.ico" />
+    <EmbeddedResource Include="CharacterGlyphs.txt" LogicalName="TantraBot.CharacterGlyphs.txt" />
+    <Compile Include="CharacterNameReader.vb" />
     <Compile Include="Program.vb" />
     <Compile Include="SimpleKeyPresserForm.vb" />
     <Compile Include="GameWindowTabs.vb" />
     <Compile Include="AccountTools.vb" />
     <Compile Include="AccountMonitoring.vb" />
     <Compile Include="BuffControls.vb" />
+    <Compile Include="BarSamplePreview.vb" />
     <Compile Include="TextWatch.vb" />
     <Compile Include="TextTriggersTab.vb" />
     <Compile Include="ProfileBackup.vb" />
     <Compile Include="CtrlShiftShortcut.vb" />
     <Compile Include="KeyPresserSettings.vb" />
     <Compile Include="LauncherWindowNumbering.vb" />
+    <Compile Include="DisconnectRecovery.vb" />
     <Compile Include="LauncherLogin.vb" />
     <Compile Include="LauncherLoginControl.vb" />
     <Compile Include="KeyPressSchedule.vb" />

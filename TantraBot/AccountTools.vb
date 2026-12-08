@@ -9,6 +9,31 @@ Partial Public Class SimpleKeyPresserForm
     Private _jumpToGame As ModernButton
     Private _accountSummary As Label
     Private ReadOnly _knownNicknames As New Dictionary(Of Long, String)
+    Private _characterName As String = ""
+    Private _characterRead As Task(Of String)
+    Private _nextCharacterRead As Long
+
+    Private Function DashboardAccountLabel() As String
+        If _boundLauncher Is Nothing Then Return AccountLabel()
+        Dim now = Environment.TickCount64
+        If _characterRead IsNot Nothing AndAlso _characterRead.IsCompleted Then
+            If _characterRead.IsCompletedSuccessfully Then
+                Dim detected = _characterRead.Result
+                If detected IsNot Nothing Then _characterName = detected
+            End If
+            _characterRead = Nothing
+            _nextCharacterRead = now + If(_characterName.Length > 0, 15000, 3000)
+        End If
+        If _characterRead Is Nothing AndAlso now >= _nextCharacterRead Then
+            Dim window = _boundLauncher
+            _characterRead = Task.Run(Function() CharacterNameReader.Read(window))
+        End If
+        If _characterName.Length = 0 Then Return AccountLabel()
+        Dim caption = _boundLauncher.Number & " · " & _characterName
+        Dim nickname = _nickname.Text.Trim()
+        Return If(nickname.Length = 0 OrElse String.Equals(_characterName, nickname, StringComparison.OrdinalIgnoreCase),
+                  caption, caption & " · " & nickname)
+    End Function
 
     Private Function PixelRules() As PixelTriggerRule()
         Return {_settings.CriticalPixel, _settings.HealthPixel, _settings.ManaPixel, _settings.DisconnectPixel, _settings.ExpPixel}.Concat(_settings.BuffRules()).ToArray()
@@ -35,7 +60,7 @@ Partial Public Class SimpleKeyPresserForm
         _expPercent = result.Percentages(4)
         _barsReadAt = now
         Dim pausedKeys = ReservedKeys(now)
-        Dim repeating = _sentRepeat AndAlso _settings.EffectiveRepeatRules().Any(Function(r) r.Enabled AndAlso (pausedKeys Is Nothing OrElse Not pausedKeys.Contains(r.Key)))
+        Dim repeating = Not _pauseRepeats AndAlso _sentRepeat AndAlso _settings.EffectiveRepeatRules().Any(Function(r) r.Enabled AndAlso (pausedKeys Is Nothing OrElse Not pausedKeys.Contains(r.Key)))
         _experience.Observe(If(_disconnectActive, CType(Nothing, Integer?), _expPercent), now, repeating, _settings.NoProgressMinutes)
         Dim buffs = _settings.BuffRules()
         For slot = 0 To buffs.Length - 1
@@ -223,12 +248,10 @@ Partial Public Class SimpleKeyPresserForm
         AddHandler _accountList.Disposed, Sub() rowSizer.Dispose()
         Dim columns As (Title As String, Width As Integer)() = {
             ("Account", 128), ("Status", 79), ("Health", 84), ("Mana", 84), ("EXP", 84),
-            ("Sent", 59), ("Runtime", 69), ("Last heal", 89), ("Last mana", 89), ("EXP / hour", 85), ("Level ETA", 84)}
+            ("EXP / hour", 85), ("Level ETA", 84), ("Runtime", 69), ("Alerts", 180)}
         For Each column In columns
             _accountList.Columns.Add(column.Title, column.Width)
         Next
-        _accountList.Columns(9).DisplayIndex = 5
-        _accountList.Columns(10).DisplayIndex = 6
         AddHandler _accountList.DrawColumnHeader, Sub(sender, e) e.DrawDefault = True
         AddHandler _accountList.DrawSubItem, AddressOf DrawDashboardCell
         _accountSummary = New Label With {.Text = "No game windows open", .AutoSize = True, .Dock = DockStyle.Top,
@@ -238,31 +261,29 @@ Partial Public Class SimpleKeyPresserForm
         Dim split As New ModernButton With {.Text = "Tile across monitors", .AutoSize = True}
         _jumpToGame = New ModernButton With {.Text = "Go to game", .AutoSize = True, .Enabled = False}
         AddHandler _accountList.SelectedIndexChanged, Sub() _jumpToGame.Enabled = SelectedDashboardTarget() IsNot Nothing
-        AddHandler _jumpToGame.Click, Sub()
-                                   Dim target = SelectedDashboardTarget()
-                                   If target Is Nothing OrElse Not KeyPresserInput.IsValidTarget(target.Handle, target.ProcessId) Then
-                                       _status.Text = "That game window is no longer open."
-                                       Return
-                                   End If
-                                   If NativeMethods.IsIconic(target.Handle) Then NativeMethods.ShowWindow(target.Handle, NativeMethods.SW_RESTORE)
-                                   If Not NativeMethods.SetForegroundWindow(target.Handle) Then _status.Text = "Windows could not activate the selected game."
-                               End Sub
+        AddHandler _jumpToGame.Click, AddressOf ActivateDashboardGame
+        AddHandler _accountList.ItemActivate, AddressOf ActivateDashboardGame
         actions.Controls.AddRange({_jumpToGame, grid, split})
         AddHandler grid.Click, Sub() TileGames(False)
         AddHandler split.Click, Sub() TileGames(True)
         AddHandler page.VisibleChanged, Sub()
                                             If page.Visible Then RefreshAccountDashboard()
                                         End Sub
-        AddHandler _accountList.ItemActivate, Sub()
-                                                  If _accountList.SelectedItems.Count = 0 Then Return
-                                                  Dim slot = CLng(_accountList.SelectedItems(0).Tag)
-                                                  If _sessions.ContainsKey(slot) Then _gameTabs.SelectedTab = DirectCast(_sessions(slot).Parent, TabPage)
-                                              End Sub
         page.Controls.Add(_accountList)
         page.Controls.Add(actions)
         page.Controls.Add(_accountSummary)
         Return page
     End Function
+
+    Private Sub ActivateDashboardGame(sender As Object, e As EventArgs)
+        Dim target = SelectedDashboardTarget()
+        If target Is Nothing OrElse Not KeyPresserInput.IsValidTarget(target.Handle, target.ProcessId) Then
+            _status.Text = "That game window is no longer open."
+            Return
+        End If
+        If NativeMethods.IsIconic(target.Handle) Then NativeMethods.ShowWindow(target.Handle, NativeMethods.SW_RESTORE)
+        If Not NativeMethods.SetForegroundWindow(target.Handle) Then _status.Text = "Windows could not activate the selected game."
+    End Sub
 
     Private Function SelectedDashboardTarget() As WindowChoice
         If _accountList.SelectedItems.Count <> 1 Then Return Nothing
@@ -333,6 +354,13 @@ Partial Public Class SimpleKeyPresserForm
         If cell.ForeColor <> ink Then cell.ForeColor = ink
     End Sub
 
+    Private Shared Function DashboardDuration(duration As TimeSpan, Optional roundUp As Boolean = False) As String
+        Dim ticks = Math.Max(0L, duration.Ticks)
+        Dim minutes = ticks \ TimeSpan.TicksPerMinute
+        If roundUp AndAlso ticks Mod TimeSpan.TicksPerMinute <> 0 Then minutes += 1
+        Return $"{minutes \ 60:00}:{minutes Mod 60:00}"
+    End Function
+
     Private Sub RefreshAccountDashboard()
         If _accountList Is Nothing OrElse Not _accountList.Visible Then Return
         Dim slots As New SortedSet(Of Long)(_sessions.Keys)
@@ -350,7 +378,7 @@ Partial Public Class SimpleKeyPresserForm
             Dim game As SimpleKeyPresserForm = Nothing
             Dim caption = id
             Dim status = "Closed"
-            Dim heal = "—", mana = "—", sent = "—", elapsed = "—"
+            Dim elapsed = "—"
             If slot = 0 Then
                 game = Me
             Else
@@ -358,15 +386,12 @@ Partial Public Class SimpleKeyPresserForm
             End If
             If game IsNot Nothing Then
                 Dim info = game.BuildWidgetInfo()
-                caption = game.AccountLabel()
+                caption = game.DashboardAccountLabel()
                 status = If(game._disconnectActive, "Reconnect", If(_loginWindows.ContainsKey(slot), "Logging in",
                     If(game._running, If(game._wasReady, "Running", "Waiting"), If(info.Activity = "ERROR", "Error", "Stopped"))))
                 If status = "Running" Then runningCount += 1
                 If game._disconnectActive Then reconnectCount += 1
-                sent = info.SentCount.ToString("N0")
-                elapsed = FloatingToggleForm.FormatElapsed(info.Elapsed)
-                If game._lastHeal.HasValue Then heal = game._lastHeal.Value.ToString("T")
-                If game._lastMana.HasValue Then mana = game._lastMana.Value.ToString("T")
+                elapsed = DashboardDuration(info.Elapsed)
             Else
                 If Not _knownNicknames.ContainsKey(slot) OrElse _knownNicknames(slot) Is Nothing Then
                     Dim path = IO.Path.Combine(IO.Path.GetDirectoryName(_settingsPath), "games", id & ".json")
@@ -384,10 +409,15 @@ Partial Public Class SimpleKeyPresserForm
             If fresh Then
                 Dim rate = game._experience.Rate, eta = game._experience.Eta
                 If rate.HasValue Then rateText = $"{rate.Value:0.##}%"
-                If eta.HasValue Then etaText = If(eta.Value.TotalMinutes < 1, "<1 min", $"{Math.Ceiling(eta.Value.TotalMinutes):N0} min")
+                If eta.HasValue Then etaText = DashboardDuration(eta.Value, roundUp:=True)
                 If game._experience.Stalled AndAlso status = "Running" Then status = "No EXP"
             End If
-            Dim values = {caption, status, "", "", "", sent, elapsed, heal, mana, rateText, etaText}
+            Dim notes = If(game?.DashboardTextNotice(), "")
+            Dim values = {caption, status, "", "", "", rateText, etaText, elapsed, notes}
+            If game IsNot Nothing AndAlso game._characterName.Length > 0 AndAlso (row Is Nothing OrElse row.Text <> caption) Then
+                Dim column = _accountList.Columns(0)
+                column.Width = Math.Max(column.Width, TextRenderer.MeasureText(caption, _accountList.Font).Width + _accountList.LogicalToDeviceUnits(8))
+            End If
             If row Is Nothing Then
                 row = New ListViewItem(values) With {.Name = id, .Tag = slot, .UseItemStyleForSubItems = False}
                 _accountList.Items.Insert(slots.TakeWhile(Function(n) n < slot).Count(), row)
@@ -398,12 +428,13 @@ Partial Public Class SimpleKeyPresserForm
                 Next
             End If
             row.ForeColor = UiTheme.Text
-            row.SubItems(1).ForeColor = If(status = "Reconnect" OrElse status = "Error" OrElse status = "No EXP", UiTheme.Warning, UiTheme.Text)
+            row.SubItems(1).ForeColor = If(notes.Length > 0 OrElse status = "Reconnect" OrElse status = "Error" OrElse status = "No EXP", UiTheme.Warning, UiTheme.Text)
             SetDashboardBar(row.SubItems(2), game?._settings.HealthPixel, If(fresh, game._healthPercent, CType(Nothing, Integer?)))
             SetDashboardBar(row.SubItems(3), game?._settings.ManaPixel, If(fresh, game._manaPercent, CType(Nothing, Integer?)))
             SetDashboardBar(row.SubItems(4), game?._settings.ExpPixel, If(fresh, game._expPercent, CType(Nothing, Integer?)))
-            row.ToolTipText = If(row.SubItems(2).Text = "Mark bar" OrElse row.SubItems(3).Text = "Mark bar",
-                "In Auto heal / mana, choose Mark bar area…, drag across the whole bar and click its filled color.", "")
+            row.SubItems(8).ForeColor = UiTheme.Warning
+            row.ToolTipText = If(notes <> "", notes, If(row.SubItems(2).Text = "Mark bar" OrElse row.SubItems(3).Text = "Mark bar",
+                "In Auto heal / mana, choose Mark bar area…, drag across the whole bar and click its filled color.", ""))
         Next
         Dim openCount = _sessions.Count + If(manual, 1, 0)
         _jumpToGame.Enabled = SelectedDashboardTarget() IsNot Nothing

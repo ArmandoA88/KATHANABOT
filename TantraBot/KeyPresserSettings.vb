@@ -19,6 +19,8 @@ Public Class KeyPresserSettings
     Public Property LauncherAccounts As New Dictionary(Of Long, String)
     Public Property LauncherProcessNames As New Dictionary(Of Long, String)
     Public Property LoginLauncherPath As String = ""
+    Public Property ReopenDisconnectedAccounts As Boolean = True
+    Public Property AcceptPartyInvitations As Boolean = True
     Public Property AccentColorHex As String = UiTheme.DefaultAccentHex
     Public Property FloatingButtonVisible As Boolean = True
     Public Property FloatingButtonOffText As String = FloatingToggleForm.DefaultOffLabel
@@ -61,7 +63,7 @@ Public Class KeyPresserSettings
         For Each buff In BuffRules()
             If buff.Enabled Then automaticKeys.Add(buff.Key)
         Next
-        automaticKeys.UnionWith(TextWatch.Rules.Where(Function(r) r.Enabled).Select(Function(r) r.Key))
+        automaticKeys.UnionWith(TextWatch.KeyActions().Select(Function(r) r.Key))
         Return Rules.Where(Function(rule) Not automaticKeys.Contains(rule.Key))
     End Function
 
