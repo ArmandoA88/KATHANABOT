@@ -27,6 +27,7 @@ Public NotInheritable Class LauncherWindowNumbering
         Public Handle As IntPtr
         Public Title As String
         Public ProcessName As String
+        Public VerifiedPath As String
     End Class
 
     Private ReadOnly _numbers As New Dictionary(Of (Pid As Integer, Started As Long), Long)
@@ -40,6 +41,20 @@ Public NotInheritable Class LauncherWindowNumbering
     Private Shared Function SendMessageTimeout(hwnd As IntPtr, message As UInteger, wParam As IntPtr,
                                                title As String, flags As UInteger, timeout As UInteger,
                                                ByRef result As UIntPtr) As IntPtr
+    End Function
+
+    <DllImport("user32.dll", EntryPoint:="GetClassNameW", ExactSpelling:=True, CharSet:=CharSet.Unicode)>
+    Private Shared Function GetClassName(hwnd As IntPtr, name As StringBuilder, capacity As Integer) As Integer
+    End Function
+
+    Friend Shared Function ResolveGameHandle(reported As IntPtr, known As IntPtr, pid As Integer) As IntPtr
+        If KeyPresserInput.IsValidTarget(reported, pid) Then
+            If reported = known Then Return reported
+            Dim name As New StringBuilder(256)
+            If GetClassName(reported, name, name.Capacity) > 0 AndAlso name.ToString() <> "Ghost" Then Return reported
+        End If
+        ' Windows may hide a hung window behind a ghost while its message pump is blocked.
+        Return If(KeyPresserInput.IsValidTarget(known, pid), known, IntPtr.Zero)
     End Function
 
     ' Called serially on a worker. A process keeps its number if the game
@@ -62,6 +77,7 @@ Public NotInheritable Class LauncherWindowNumbering
                     Dim actualName = instance.ProcessName
                     If Not imageNames.Contains(actualName) Then Continue For
                     Dim identity = (Pid:=instance.Id, Started:=instance.StartTime.ToUniversalTime().Ticks)
+                    Dim verifiedPath As String = Nothing
                     If Not String.Equals(actualName, processName, StringComparison.OrdinalIgnoreCase) AndAlso Not _launchedPaths.ContainsKey(identity) Then
                         Dim image = instance.MainModule?.FileName
                         If Not paths.Contains(image) OrElse String.IsNullOrEmpty(sourceExecutable) Then Continue For
@@ -71,13 +87,15 @@ Public NotInheritable Class LauncherWindowNumbering
                             End Using
                             _verifiedCopies(identity) = sourceExecutable
                         End If
+                        verifiedPath = image
                     End If
                     live.Add(identity)
-                    Dim hwnd = instance.MainWindowHandle
-                    If hwnd = IntPtr.Zero OrElse Not KeyPresserInput.IsValidTarget(hwnd, instance.Id) Then Continue For
+                    Dim hwnd = ResolveGameHandle(instance.MainWindowHandle, _handles.GetValueOrDefault(identity), instance.Id)
+                    If hwnd = IntPtr.Zero Then Continue For
                     Dim title As New StringBuilder(256)
                     NativeMethods.GetWindowText(hwnd, title, title.Capacity)
-                    windows.Add(New LauncherWindow With {.Id = identity, .Handle = hwnd, .Title = title.ToString(), .ProcessName = actualName})
+                    windows.Add(New LauncherWindow With {.Id = identity, .Handle = hwnd, .Title = title.ToString(),
+                        .ProcessName = actualName, .VerifiedPath = verifiedPath})
                 Catch ex As InvalidOperationException
                     ' The launcher exited during discovery.
                 Catch ex As ComponentModel.Win32Exception
@@ -107,6 +125,9 @@ Public NotInheritable Class LauncherWindowNumbering
             result.WindowsChanged = True
         Next
         _reported.RemoveWhere(Function(id) Not live.Contains(id))
+        For Each id In _handles.Keys.Where(Function(key) Not live.Contains(key)).ToArray()
+            _handles.Remove(id)
+        Next
         For Each id In _verifiedCopies.Keys.Where(Function(key) Not live.Contains(key)).ToArray()
             _verifiedCopies.Remove(id)
         Next
@@ -118,8 +139,10 @@ Public NotInheritable Class LauncherWindowNumbering
                 Dim number As Integer
                 If Integer.TryParse(window.Title, NumberStyles.None, CultureInfo.InvariantCulture, number) AndAlso
                     number > 0 AndAlso window.Title = number.ToString(CultureInfo.InvariantCulture) AndAlso observed.Add(number) Then
+                    _handles(window.Id) = window.Handle
                     result.OpenWindows.Add(New NumberedLauncher With {
-                        .Number = number, .Pid = window.Id.Pid, .Started = window.Id.Started, .Handle = window.Handle, .ProcessName = window.ProcessName})
+                        .Number = number, .Pid = window.Id.Pid, .Started = window.Id.Started, .Handle = window.Handle,
+                        .ProcessName = window.ProcessName, .LaunchedPath = If(_launchedPaths.GetValueOrDefault(window.Id), window.VerifiedPath)})
                 End If
             Next
             ' Explicit launches keep their selected slot even with automatic naming off.
@@ -163,13 +186,14 @@ Public NotInheritable Class LauncherWindowNumbering
                 ' WM_SETTEXT, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT. No activation.
                 If SendMessageTimeout(window.Handle, &HCUI, IntPtr.Zero, title, &H22UI, 150UI, accepted) = IntPtr.Zero OrElse accepted = UIntPtr.Zero Then
                     result.FailedCount += 1
-                    Continue For
+                    If previous <> window.Handle OrElse Not _reported.Contains(window.Id) Then Continue For
+                Else
+                    result.WindowsChanged = True
                 End If
-                result.WindowsChanged = True
             End If
             Dim launcher As New NumberedLauncher With {
                 .Number = number, .Pid = window.Id.Pid, .Started = window.Id.Started, .Handle = window.Handle,
-                .ProcessName = window.ProcessName, .LaunchedPath = _launchedPaths.GetValueOrDefault(window.Id)}
+                .ProcessName = window.ProcessName, .LaunchedPath = If(_launchedPaths.GetValueOrDefault(window.Id), window.VerifiedPath)}
             result.OpenWindows.Add(launcher)
             openSlots.Add(number)
             _starting.Remove(window.Id)

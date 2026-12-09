@@ -37,6 +37,32 @@ Public NotInheritable Class KeyPresserInput
         Return hwnd
     End Function
 
+    <DllImport("user32.dll")>
+    Private Shared Function ChildWindowFromPointEx(parent As IntPtr, point As NativeMethods.POINT, flags As UInteger) As IntPtr
+    End Function
+
+    <DllImport("user32.dll")>
+    Private Shared Function MapWindowPoints(source As IntPtr, destination As IntPtr, ByRef point As NativeMethods.POINT, count As UInteger) As Integer
+    End Function
+
+    Friend Shared Function TryClickBackground(hwnd As IntPtr, pid As Integer, button As Drawing.Point) As Boolean
+        Dim client As NativeMethods.RECT
+        If Not IsValidTarget(hwnd, pid) OrElse NativeMethods.IsIconic(hwnd) OrElse Not NativeMethods.GetClientRect(hwnd, client) OrElse
+            button.X < 0 OrElse button.X >= client.Right OrElse button.Y < 0 OrElse button.Y >= client.Bottom Then Return False
+        Dim receiver = hwnd
+        Dim p As New NativeMethods.POINT With {.X = button.X, .Y = button.Y}
+        Do
+            Dim child = ChildWindowFromPointEx(receiver, p, 7UI)
+            If child = receiver OrElse child = IntPtr.Zero Then Exit Do
+            If Not IsValidTarget(child, pid) Then Return False
+            MapWindowPoints(receiver, child, p, 1UI)
+            receiver = child
+        Loop
+        If Not IsValidTarget(receiver, pid) OrElse (receiver <> hwnd AndAlso Not NativeMethods.IsChild(hwnd, receiver)) Then Return False
+        Dim location As New IntPtr((p.Y << 16) Or (p.X And &HFFFF))
+        Return NativeMethods.PostMessage(receiver, &H201, New IntPtr(1), location) AndAlso NativeMethods.PostMessage(receiver, &H202, IntPtr.Zero, location)
+    End Function
+
     Friend Shared Function TryPressBackgroundKey(hwnd As IntPtr, processId As Integer, virtualKey As UInteger,
                                                  ByRef errorMessage As String, Optional expectedReceiver As IntPtr = Nothing) As Boolean
         If Not IsValidTarget(hwnd, processId) Then
@@ -136,7 +162,11 @@ Public NotInheritable Class KeyPresserInput
             errorMessage = "Choose a supported key: 1–0, E, R or F."
             Return False
         End If
+        Return TryPressForegroundKey(hwnd, processId, CUInt(AscW(token(0))), errorMessage)
+    End Function
 
+    Friend Shared Function TryPressForegroundKey(hwnd As IntPtr, processId As Integer, virtualKey As UInteger,
+                                                ByRef errorMessage As String) As Boolean
         If Not IsTargetForeground(hwnd, processId) Then
             errorMessage = "Waiting for the selected target window to be in the foreground."
             Return False
@@ -146,9 +176,8 @@ Public NotInheritable Class KeyPresserInput
             Return False
         End If
 
-        Dim virtualKey As UInteger = CUInt(AscW(token(0)))
         If IsPressed(CInt(virtualKey)) Then
-            errorMessage = $"Waiting for key {token} to be released."
+            errorMessage = $"Waiting for key {ChrW(CInt(virtualKey))} to be released."
             Return False
         End If
 
@@ -156,7 +185,7 @@ Public NotInheritable Class KeyPresserInput
         Dim threadId As UInteger = NativeMethods.GetWindowThreadProcessId(hwnd, actualProcessId)
         Dim scanCode As UInteger = NativeMethods.MapVirtualKeyEx(virtualKey, 0UI, NativeMethods.GetKeyboardLayout(threadId))
         If scanCode = 0 Then
-            errorMessage = $"Windows could not map key {token} for the target keyboard layout."
+            errorMessage = $"Windows could not map key {ChrW(CInt(virtualKey))} for the target keyboard layout."
             Return False
         End If
 

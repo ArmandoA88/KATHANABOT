@@ -6,6 +6,7 @@ Partial Friend NotInheritable Class MapNavigator
     Private _returnPlan As New RespawnPlan
     Private _returnState As New RespawnState
     Private _combatRunning As Func(Of Boolean)
+    Private _autoRespawn As Func(Of Boolean)
     Private _hudLocation As Func(Of Rectangle)
     Private _hpTolerance As Func(Of Integer)
     Private _interrupted As Func(Of Boolean)
@@ -16,13 +17,22 @@ Partial Friend NotInheritable Class MapNavigator
     Private ReadOnly _resumeHp As New NumericUpDown With {.Minimum = 1, .Maximum = 100, .Width = 55}
     Private ReadOnly _spawnRadius As New NumericUpDown With {.Minimum = 1, .Maximum = 15, .Width = 48}
     Private ReadOnly _farmRadius As New NumericUpDown With {.Minimum = 1, .Maximum = 15, .Width = 48}
-    Private ReadOnly _setup As New FlowLayoutPanel With {.AutoSize = True}
+    Private ReadOnly _setup As New FlowLayoutPanel With {.AutoSize = True, .FlowDirection = FlowDirection.TopDown, .WrapContents = False}
+    Private ReadOnly _mapChoice As New ComboBox With {.DropDownStyle = ComboBoxStyle.DropDownList, .Width = 135, .AccessibleName = "Return route map"}
 
-    Public Sub BindReturn(running As Func(Of Boolean), hud As Func(Of Rectangle), tolerance As Func(Of Integer), interrupted As Func(Of Boolean))
+    Private ReadOnly Property EditingMap As String
+        Get
+            Return If(TryCast(_mapChoice.SelectedItem, String), RespawnPlan.BuiltInMap)
+        End Get
+    End Property
+
+    Public Sub BindReturn(running As Func(Of Boolean), hud As Func(Of Rectangle), tolerance As Func(Of Integer), interrupted As Func(Of Boolean),
+                          autoRespawn As Func(Of Boolean))
         _combatRunning = running
         _hudLocation = hud
         _hpTolerance = tolerance
         _interrupted = interrupted
+        _autoRespawn = autoRespawn
     End Sub
 
     Public ReadOnly Property RecoveryNotice As String
@@ -43,9 +53,13 @@ Partial Friend NotInheritable Class MapNavigator
         End If
     End Sub
 
-    Private Function ReturnPolling() As Boolean
-        Return _returnPlan.Enabled AndAlso _combatRunning IsNot Nothing AndAlso _combatRunning() AndAlso Not IsDisposed
+    Friend Function ReturnPolling() As Boolean
+        Return _returnPlan.Enabled AndAlso _combatRunning IsNot Nothing AndAlso _combatRunning() AndAlso _autoRespawn() AndAlso Not IsDisposed
     End Function
+
+    Friend Sub AutoRespawnChanged()
+        If _returnPlan.Enabled AndAlso _combatRunning IsNot Nothing AndAlso _combatRunning() Then CombatChanged()
+    End Sub
 
     Public Sub CombatChanged()
         _returnState = New RespawnState()
@@ -70,6 +84,11 @@ Partial Friend NotInheritable Class MapNavigator
     Private Sub BuildReturnControls(layout As FlowLayoutPanel)
         Try
             If File.Exists(PlanPath()) Then _returnPlan = If(JsonSerializer.Deserialize(Of RespawnPlan)(File.ReadAllText(PlanPath())), New RespawnPlan())
+            ' Ignore incomplete landmark entries when loading older or hand-edited files.
+            _returnPlan.OtherMaps = If(_returnPlan.OtherMaps, New Dictionary(Of String, ReturnMap)).Where(
+                Function(entry) Not String.IsNullOrWhiteSpace(entry.Key) AndAlso Not entry.Key.Equals(RespawnPlan.BuiltInMap, StringComparison.OrdinalIgnoreCase) AndAlso
+                    entry.Value IsNot Nothing AndAlso entry.Value.Landmark IsNot Nothing AndAlso entry.Value.Landmark.Valid()).
+                ToDictionary(Function(entry) entry.Key, Function(entry) entry.Value)
             If Not _returnPlan.Ready() Then _returnPlan.Enabled = False
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is JsonException
             _returnPlan = New RespawnPlan()
@@ -79,22 +98,60 @@ Partial Friend NotInheritable Class MapNavigator
         _farmRadius.Value = Math.Clamp(_returnPlan.FarmRadius, 1, 15)
         _enableReturn.Checked = _returnPlan.Enabled
         Dim learn = ActionButton("Learn death prompt…", Sub() LearnPrompt())
-        _setup.Controls.AddRange({learn, ActionButton("Use recorded return route", AddressOf UseRecordedRoute),
+        _mapChoice.Items.Add(RespawnPlan.BuiltInMap)
+        _mapChoice.Items.AddRange(_returnPlan.OtherMaps.Keys.OrderBy(Function(name) name).ToArray())
+        _mapChoice.SelectedIndex = 0
+        Dim mapRow As New FlowLayoutPanel With {.AutoSize = True}
+        mapRow.Controls.AddRange({_mapChoice, ActionButton("Learn map…", Sub() LearnMap()),
+            ActionButton("Use recorded return route", AddressOf UseRecordedRoute), ActionButton("Test this map's route", AddressOf TestReturnRoute)})
+        Dim limits As New FlowLayoutPanel With {.AutoSize = True}
+        limits.Controls.AddRange({learn,
             New Label With {.AutoSize = True, .Text = "Spawn radius"}, _spawnRadius,
             New Label With {.AutoSize = True, .Text = "Farm radius"}, _farmRadius,
             New Label With {.AutoSize = True, .Text = "Resume HP %"}, _resumeHp})
+        _setup.Controls.AddRange({mapRow, limits})
         layout.Controls.AddRange({_enableReturn, _setup, _planLabel})
         AddHandler _enableReturn.CheckedChanged, Sub() EditPlan()
+        AddHandler _mapChoice.SelectedIndexChanged, Sub() LoadMapFields()
         For Each field In {_spawnRadius, _farmRadius, _resumeHp}
             AddHandler field.ValueChanged, Sub() EditPlan()
         Next
         ShowReturnPlan()
     End Sub
 
+    Private Sub TestReturnRoute()
+        Dim selected = _returnPlan.ForMap(EditingMap)
+        If Not selected.HasRoute() OrElse Not Ready() OrElse _currentMap <> EditingMap OrElse
+            RespawnPlan.Distance(_position.Value, selected.Route.First()) > selected.SpawnRadius Then
+            _notice.Text = $"Start in the saved safe zone on {EditingMap} to test this route."
+            Return
+        End If
+        BeginWalk(selected.Route, False)
+    End Sub
+
     Private Function EditedPlan() As RespawnPlan
-        Return New RespawnPlan With {.Enabled = _enableReturn.Checked, .Route = _returnPlan.Route, .Message = _returnPlan.Message,
-            .Button = _returnPlan.Button, .ResumeHp = CInt(_resumeHp.Value), .FarmRadius = CInt(_farmRadius.Value), .SpawnRadius = CInt(_spawnRadius.Value)}
+        Dim plan As New RespawnPlan With {.Enabled = _enableReturn.Checked, .Route = _returnPlan.Route, .Message = _returnPlan.Message,
+            .Button = _returnPlan.Button, .ResumeHp = CInt(_resumeHp.Value), .FarmRadius = _returnPlan.FarmRadius, .SpawnRadius = _returnPlan.SpawnRadius,
+            .OtherMaps = New Dictionary(Of String, ReturnMap)(_returnPlan.OtherMaps)}
+        If EditingMap = RespawnPlan.BuiltInMap Then
+            plan.FarmRadius = CInt(_farmRadius.Value)
+            plan.SpawnRadius = CInt(_spawnRadius.Value)
+        Else
+            Dim old = _returnPlan.ForMap(EditingMap)
+            plan.OtherMaps(EditingMap) = New ReturnMap With {.Landmark = old.Landmark, .Route = old.Route,
+                .FarmRadius = CInt(_farmRadius.Value), .SpawnRadius = CInt(_spawnRadius.Value)}
+        End If
+        Return plan
     End Function
+
+    Private Sub LoadMapFields()
+        Dim selected = _returnPlan.ForMap(EditingMap)
+        _updatingReturn = True
+        _spawnRadius.Value = Math.Clamp(selected.SpawnRadius, 1, 15)
+        _farmRadius.Value = Math.Clamp(selected.FarmRadius, 1, 15)
+        _updatingReturn = False
+        ShowReturnPlan()
+    End Sub
 
     Private Sub EditPlan()
         If _updatingReturn Then Return
@@ -103,7 +160,8 @@ Partial Friend NotInheritable Class MapNavigator
 
     Private Sub StorePlan(plan As RespawnPlan)
         Try
-            If plan.Enabled AndAlso Not plan.Ready() Then
+            Dim edited = plan.ForMap(EditingMap)
+            If plan.Enabled AndAlso (Not plan.Ready() OrElse (edited.Route IsNot Nothing AndAlso edited.Route.Count > 0 AndAlso Not edited.HasRoute())) Then
                 _notice.Text = "Learn the death message and button, then select a route with separate spawn and farm areas."
                 Return
             End If
@@ -119,31 +177,106 @@ Partial Friend NotInheritable Class MapNavigator
             _updatingReturn = True
             _enableReturn.Checked = _returnPlan.Enabled
             _resumeHp.Value = Math.Clamp(_returnPlan.ResumeHp, 1, 100)
-            _spawnRadius.Value = Math.Clamp(_returnPlan.SpawnRadius, 1, 15)
-            _farmRadius.Value = Math.Clamp(_returnPlan.FarmRadius, 1, 15)
             _updatingReturn = False
-            ShowReturnPlan()
+            LoadMapFields()
         End Try
     End Sub
 
     Private Sub ShowReturnPlan()
         Dim message = If(_returnPlan.Message Is Nothing, "Learn the prompt when the character dies.", "Death prompt learned.")
-        If _returnPlan.RouteValid() Then
-            Dim a = _returnPlan.Route.First(), b = _returnPlan.Route.Last()
-            _planLabel.Text = $"Spawn {a.X}/{a.Y} → farm {b.X}/{b.Y} · {_returnPlan.Route.Count} waypoints. {message}"
+        Dim selected = _returnPlan.ForMap(EditingMap)
+        If selected.HasRoute() Then
+            Dim a = selected.Route.First(), b = selected.Route.Last()
+            _planLabel.Text = $"{EditingMap} · safe zone {a.X}/{a.Y} → farm {b.X}/{b.Y} · {selected.Route.Count} waypoints. {message}"
         Else
-            _planLabel.Text = "Record a safe path from the spawn to the farming area, then use it as the return route. " & message
+            _planLabel.Text = $"{EditingMap} · Record a path from its safe zone to its farming area. {message}"
         End If
     End Sub
 
     Private Sub UseRecordedRoute()
         Dim plan = EditedPlan()
-        plan.Route = _saved.Waypoints.ToList()
-        If Not plan.RouteValid() Then
+        If EditingMap <> _saved.RouteMap Then
+            _notice.Text = $"The recorded route belongs to {_saved.RouteMap}. Record a route on {EditingMap} first."
+            Return
+        End If
+        If EditingMap = RespawnPlan.BuiltInMap Then
+            plan.Route = _saved.Waypoints.ToList()
+        Else
+            plan.OtherMaps(EditingMap).Route = _saved.Waypoints.ToList()
+        End If
+        If Not plan.ForMap(EditingMap).HasRoute() Then
             _notice.Text = "Record from spawn to farm. Areas must be separate and each waypoint within 30 units of the previous one."
             Return
         End If
         StorePlan(plan)
+    End Sub
+
+    Private Function CaptureSetupFrame() As Task(Of GameTextReading)
+        Return Task.Run(Function()
+            Using capture As New BackgroundPixelCapture(_window.Handle, _window.Pid)
+                Return CharacterNameReader.CaptureRegion(capture, New Rectangle(MapPoint.Empty, GameSize), GameSize)
+            End Using
+        End Function)
+    End Function
+
+    Private Async Sub LearnMap()
+        If _learningPrompt OrElse (_combatRunning IsNot Nothing AndAlso _combatRunning()) Then Return
+        _learningPrompt = True
+        Halt("Select a landmark unique to this map.")
+        Dim generation = _generation
+        _setup.Enabled = False
+        Try
+            Dim frame = Await CaptureSetupFrame()
+            If IsDisposed OrElse generation <> _generation Then Return
+            If frame Is Nothing OrElse Not ReadMapPosition(Crop(frame, MapArea)).HasValue Then
+                _notice.Text = "Open the map on the right at 1024 × 768 with its X/Y readout visible."
+                Return
+            End If
+            If Coordinates(Crop(frame, MapArea)).HasValue Then
+                _mapChoice.SelectedItem = RespawnPlan.BuiltInMap
+                _notice.Text = "Mandara is already recognized. Record from its safe zone to its farming area."
+                Return
+            End If
+            Dim name = Microsoft.VisualBasic.Interaction.InputBox("Name this map. To update a landmark, enter its saved name.", "Learn map").Trim()
+            If name = "" OrElse IsDisposed OrElse generation <> _generation Then Return
+            If name.Length > 50 OrElse name.Equals(RespawnPlan.BuiltInMap, StringComparison.OrdinalIgnoreCase) Then
+                _notice.Text = "Choose a map name of up to 50 characters. Mandara is built in."
+                Return
+            End If
+            Dim priorName = _returnPlan.OtherMaps.Keys.FirstOrDefault(Function(label) String.Equals(label, name, StringComparison.OrdinalIgnoreCase))
+            If priorName IsNot Nothing Then name = priorName
+            Using bitmap = frame.CreateBitmap(), picker As New PixelPickerForm(bitmap, "Mark a fixed label unique to " & name, markBar:=True, textArea:=True)
+                If picker.ShowDialog(FindForm()) <> DialogResult.OK OrElse IsDisposed OrElse generation <> _generation Then Return
+                Dim artwork = New Rectangle(510, 0, GameSize.Width - 510, 503)
+                If Not artwork.Contains(picker.BarArea) Then
+                    _notice.Text = "Mark a fixed label inside the right-hand map, above the coordinate readout."
+                    Return
+                End If
+                Dim landmark = PromptPattern.Learn(bitmap, picker.BarArea)
+                If landmark Is Nothing Then
+                    _notice.Text = "Mark a tightly framed, high-contrast map label, up to 420 × 100 pixels."
+                    Return
+                End If
+                Dim plan = EditedPlan()
+                Dim old = If(plan.ForMap(name), New ReturnMap())
+                plan.OtherMaps(name) = New ReturnMap With {.Landmark = landmark, .Route = old.Route, .SpawnRadius = old.SpawnRadius, .FarmRadius = old.FarmRadius}
+                If IdentifyMap(frame, Crop(frame, MapArea), plan) <> name Then
+                    _notice.Text = "This view also matches another saved map. Relearn its landmark using text unique to that map."
+                    Return
+                End If
+                StorePlan(plan)
+                If _returnPlan Is plan Then
+                    If priorName Is Nothing Then _mapChoice.Items.Add(name)
+                    _mapChoice.SelectedItem = name
+                    _notice.Text = $"Learned {name}. Record a path from its safe zone to the farming zone."
+                End If
+            End Using
+        Catch ex As Exception
+            If Not IsDisposed Then _notice.Text = "Could not learn map: " & ex.Message
+        Finally
+            _learningPrompt = False
+            If Not IsDisposed Then _setup.Enabled = _combatRunning Is Nothing OrElse Not _combatRunning()
+        End Try
     End Sub
 
     Private Async Sub LearnPrompt()
@@ -153,11 +286,7 @@ Partial Friend NotInheritable Class MapNavigator
         _setup.Enabled = False
         Dim generation = _generation
         Try
-            Dim frame = Await Task.Run(Function()
-                Using capture As New BackgroundPixelCapture(_window.Handle, _window.Pid)
-                    Return CharacterNameReader.CaptureRegion(capture, New Rectangle(MapPoint.Empty, GameSize), GameSize)
-                End Using
-            End Function)
+            Dim frame = Await CaptureSetupFrame()
             If IsDisposed OrElse generation <> _generation Then Return
             If frame Is Nothing Then
                 _notice.Text = "Restore window 6 at 1024 × 768 with the death prompt visible."
@@ -197,6 +326,7 @@ Partial Friend NotInheritable Class MapNavigator
 
     Private Class NavigationReading
         Public Character As String = ""
+        Public MapName As String = ""
         Public Hp As Integer?
         Public Prompt As Boolean?
         Public Position As MapPoint?
@@ -214,11 +344,20 @@ Partial Friend NotInheritable Class MapNavigator
             If readMap Then region = Rectangle.Union(region, MapArea)
         End If
         ' One native read consumes one frame. Compare all recovery evidence from that frame.
+        If readMap Then
+            For Each known In plan.OtherMaps.Values
+                region = Rectangle.Union(region, known.Landmark.Area)
+            Next
+        End If
         Dim frame = CharacterNameReader.CaptureRegion(capture, region, GameSize)
         If frame Is Nothing Then Return reading
         reading.CapturedAt = Environment.TickCount64
         If returning Then reading.Prompt = plan.Message.Matches(frame) AndAlso plan.Button.Matches(frame)
-        If readMap Then reading.Position = Coordinates(Crop(frame, MapArea))
+        If readMap Then
+            Dim mapFrame = Crop(frame, MapArea)
+            reading.MapName = IdentifyMap(frame, mapFrame, plan)
+            If reading.MapName <> "" Then reading.Position = ReadMapPosition(mapFrame)
+        End If
         If returning AndAlso Not hud.IsEmpty Then
             Dim panel = HudBarProposal.Find(Crop(frame, hud))
             If panel IsNot Nothing Then
@@ -227,6 +366,17 @@ Partial Friend NotInheritable Class MapNavigator
             End If
         End If
         Return reading
+    End Function
+
+    Friend Shared Function IdentifyMap(frame As GameTextReading, mapFrame As GameTextReading, plan As RespawnPlan) As String
+        Dim name = If(Coordinates(mapFrame).HasValue, RespawnPlan.BuiltInMap, "")
+        For Each entry In plan.OtherMaps
+            If entry.Value.Landmark.Matches(frame) Then
+                If name <> "" Then Return ""
+                name = entry.Key
+            End If
+        Next
+        Return name
     End Function
 
     Private Shared Function Crop(frame As GameTextReading, box As Rectangle) As GameTextReading
@@ -246,7 +396,7 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         If now - sample.CapturedAt > 1500 Then sample = New NavigationReading()
         Dim previouslyBlocked = BlocksCombat
-        Dim action = _returnState.Observe(_returnPlan, now, sample.Character, sample.Hp, sample.Prompt, sample.Position)
+        Dim action = _returnState.Observe(_returnPlan, now, sample.Character, sample.Hp, sample.Prompt, sample.Position, sample.MapName)
         Select Case action
             Case RespawnAction.ClickRespawn
                 Dim box = _returnPlan.Button.Area
@@ -263,7 +413,7 @@ Partial Friend NotInheritable Class MapNavigator
             Case RespawnAction.StartRoute
                 _steering = Nothing
                 _stepFrom = Nothing
-                _targets = New Queue(Of MapPoint)(_returnPlan.Route)
+                _targets = New Queue(Of MapPoint)(_returnState.ActiveRoute.Route)
             Case RespawnAction.AdvanceRoute
                 Await Advance(sample.Position.Value, now)
         End Select

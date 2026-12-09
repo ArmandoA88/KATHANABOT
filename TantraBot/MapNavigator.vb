@@ -8,6 +8,7 @@ Partial Friend NotInheritable Class MapNavigator
 
     Public Class SavedRoute
         Public Property Spot As MapPoint?
+        Public Property RouteMap As String = "Mandara"
         Public Property Waypoints As New List(Of MapPoint)
     End Class
 
@@ -29,6 +30,8 @@ Partial Friend NotInheritable Class MapNavigator
     Private _capture As BackgroundPixelCapture
     Private _busy As Boolean
     Private _position As MapPoint?
+    Private _currentMap As String = ""
+    Private _manualMap As String = ""
     Private _readAt As Long
     Private _draft As List(Of MapPoint)
     Private _targets As Queue(Of MapPoint)
@@ -68,7 +71,13 @@ Partial Friend NotInheritable Class MapNavigator
         coords.Controls.AddRange({New Label With {.Text = "X", .AutoSize = True}, _x, New Label With {.Text = "Y", .AutoSize = True}, _y, go, spot})
         Dim actions As New FlowLayoutPanel With {.AutoSize = True}
         AddHandler _record.Click, Sub() ToggleRecording()
-        actions.Controls.AddRange({_record, ActionButton("Follow route", Sub() StartWalk(_saved.Waypoints)),
+        actions.Controls.AddRange({_record, ActionButton("Follow route", Sub()
+            If _currentMap = _saved.RouteMap Then
+                StartWalk(_saved.Waypoints)
+            Else
+                _notice.Text = $"Open the recorded map: {_saved.RouteMap}."
+            End If
+        End Sub),
             ActionButton("Stop navigation", Sub()
                 If BlocksCombat Then
                     HaltReturn("Return stopped manually. Stop and start the account to reset.")
@@ -78,7 +87,7 @@ Partial Friend NotInheritable Class MapNavigator
             End Sub)})
         AddHandler _useKeys.CheckedChanged, Sub() Halt("Movement mode changed.")
         layout.Controls.AddRange({_reading, coords, actions, _useKeys, New Label With {.AutoSize = True, .MaximumSize = New Size(690, 0), .Tag = "muted",
-            .Text = "Keep the Mandara map open on the right at 1024 × 768 and pause combat. Ground clicks use the calibrated camera view. WASD measures your facing as you walk."}, _notice})
+            .Text = "Keep the map open on the right at 1024 × 768. Record each map separately. Ground clicks use the calibrated camera view."}, _notice})
         Controls.Add(layout)
         BuildReturnControls(layout)
         If _notice.Text = "" Then _notice.Text = $"Saved route: {_saved.Waypoints.Count} waypoints."
@@ -125,7 +134,7 @@ Partial Friend NotInheritable Class MapNavigator
         Dim target = If(_targets IsNot Nothing AndAlso _targets.Count > 0, _targets.Peek(), Destination())
         Dim current = If(_position.HasValue, $"{_position.GetValueOrDefault().X} / {_position.GetValueOrDefault().Y}", "—")
         Dim remaining = If(_position.HasValue, Distance(_position.GetValueOrDefault(), target).ToString("0.0"), "—")
-        _reading.Text = $"Current {current}     Destination {target.X} / {target.Y}     Distance {remaining}"
+        _reading.Text = $"Map {If(_currentMap = "", "—", _currentMap)}     Current {current}     Destination {target.X} / {target.Y}     Distance {remaining}"
         Dim forward = _steering?.ForwardDelta
         If forward.HasValue Then _reading.Text &= $"     Forward ΔX {forward.Value.X:+0;-0;0}  ΔY {forward.Value.Y:+0;-0;0}"
     End Sub
@@ -137,7 +146,13 @@ Partial Friend NotInheritable Class MapNavigator
         If (pixels(36) And &HFFFFFF) <> &HD8CDAB OrElse (pixels(2 * w + 42) And &HFFFFFF) <> &HE6E6D8 OrElse
             (pixels(6 * w + 112) And &HFFFFFF) <> &HD8DBC8 OrElse (pixels(287 * w) And &HFFFFFF) <> &H8D7E64 OrElse
             (pixels(289 * w) And &HFFFFFF) <> &H564D46 Then Return Nothing
-        Dim words = CharacterNameReader.ReadHudText(pixels, w, 273 * w + 10, 80)
+        Return ReadMapPosition(frame)
+    End Function
+
+    Friend Shared Function ReadMapPosition(frame As GameTextReading) As MapPoint?
+        If frame Is Nothing OrElse frame.Pixels Is Nothing OrElse frame.ClientSize <> GameSize OrElse frame.CapturedArea <> MapArea Then Return Nothing
+        Dim w = MapArea.Width
+        Dim words = CharacterNameReader.ReadHudText(frame.Pixels, w, 273 * w + 10, 80)
         Dim m = Regex.Match(words, "^([0-9]{1,4})/([0-9]{1,4})$")
         If Not m.Success Then Return Nothing
         Return New MapPoint(Integer.Parse(m.Groups(1).Value), Integer.Parse(m.Groups(2).Value))
@@ -145,7 +160,7 @@ Partial Friend NotInheritable Class MapNavigator
 
     Private Function Ready() As Boolean
         If _position.HasValue AndAlso Environment.TickCount64 - _readAt < 1600 Then Return True
-        _notice.Text = "Waiting for readable Mandara coordinates."
+        _notice.Text = "Open a recognized map with readable coordinates."
         Return False
     End Function
 
@@ -166,7 +181,7 @@ Partial Friend NotInheritable Class MapNavigator
     Private Sub SaveSpot()
         If Not Ready() Then Return
         Dim p = _position.Value
-        If Persist(New SavedRoute With {.Spot = p, .Waypoints = _saved.Waypoints}) Then
+        If Persist(New SavedRoute With {.Spot = p, .RouteMap = _saved.RouteMap, .Waypoints = _saved.Waypoints}) Then
             SetDestination(p)
             _notice.Text = $"Saved spot {p.X} / {p.Y}."
         End If
@@ -177,6 +192,7 @@ Partial Friend NotInheritable Class MapNavigator
         If Not Ready() Then Return
         If _draft Is Nothing Then
             Halt("")
+            _manualMap = _currentMap
             _draft = New List(Of MapPoint) From {_position.Value}
             _record.Text = "Finish and save"
             _notice.Text = "Recording. Walk the route in window 6."
@@ -185,13 +201,18 @@ Partial Friend NotInheritable Class MapNavigator
             If points.Last() <> _position.Value Then points.Add(_position.Value)
             If points.Count < 2 Then
                 _notice.Text = "Walk to another point before saving."
-            ElseIf Persist(New SavedRoute With {.Spot = _saved.Spot, .Waypoints = points}) Then
-                Halt($"Saved {points.Count} waypoints.")
+            ElseIf Persist(New SavedRoute With {.Spot = _saved.Spot, .RouteMap = _manualMap, .Waypoints = points}) Then
+                _mapChoice.SelectedItem = _manualMap
+                Halt($"Saved {points.Count} waypoints on {_manualMap}. Use recorded return route to assign them to this map.")
             End If
         End If
     End Sub
 
     Private Sub StartWalk(points As IEnumerable(Of MapPoint))
+        BeginWalk(points, _useKeys.Checked)
+    End Sub
+
+    Private Sub BeginWalk(points As IEnumerable(Of MapPoint), useKeyboard As Boolean)
         If ReturnPolling() Then Return
         If Not Ready() Then Return
         Halt("")
@@ -202,8 +223,9 @@ Partial Friend NotInheritable Class MapNavigator
             _notice.Text = "Record a route first."
         Else
             _targets = route
+            _manualMap = _currentMap
             _notice.Text = "Following coordinates…"
-            If _useKeys.Checked Then
+            If useKeyboard Then
                 _steering = New MapKeyboardSteering()
                 _focusDeadline = Environment.TickCount64 + 15000
                 _notice.Text = "Activate window 6 within 15 seconds to begin WASD navigation."
@@ -241,10 +263,14 @@ Partial Friend NotInheritable Class MapNavigator
             Dim hud = If(returning, _hudLocation(), Rectangle.Empty)
             Dim plan = _returnPlan
             Dim tolerance = If(returning, _hpTolerance(), 45)
-            Dim readMap = Visible OrElse (returning AndAlso _returnState.Phase <> RespawnPhase.Monitoring)
+            Dim readMap = Visible OrElse returning
             Dim sample = Await Task.Run(Function() ReadNavigation(capture, readMap, returning, hud, plan, tolerance))
             If IsDisposed OrElse (Not Visible AndAlso Not ReturnPolling()) OrElse generation <> _generation Then Return
             _position = sample.Position
+            _currentMap = sample.MapName
+            If Not returning AndAlso (_draft IsNot Nothing OrElse _targets IsNot Nothing) AndAlso _currentMap <> _manualMap Then
+                Halt("Map changed or became unreadable. Record and follow one map at a time.")
+            End If
             Dim now = Environment.TickCount64
             If _position.HasValue Then
                 _readAt = now
@@ -260,7 +286,7 @@ Partial Friend NotInheritable Class MapNavigator
                 End If
             Else
                 _lastPosition = Nothing
-                If Not returning Then Halt("Waiting for the open Mandara map in window 6.")
+                If Not returning AndAlso (_draft IsNot Nothing OrElse _targets IsNot Nothing) Then Halt("Waiting for a readable map in window 6.")
             End If
             If returning Then
                 Await HandleReturn(sample, now)
@@ -309,7 +335,7 @@ Partial Friend NotInheritable Class MapNavigator
             End If
             _stepFrom = Nothing
         End If
-        While Distance(current, _targets.Peek()) <= If(_returnState.Phase = RespawnPhase.Walking AndAlso _targets.Count = 1, _returnPlan.FarmRadius, ArrivalRadius)
+        While Distance(current, _targets.Peek()) <= If(_returnState.Phase = RespawnPhase.Walking AndAlso _targets.Count = 1, _returnState.ActiveRoute.FarmRadius, ArrivalRadius)
             _targets.Dequeue()
             If _targets.Count = 0 Then
                 If _returnState.Phase = RespawnPhase.Walking Then _returnState.Arrived(now)

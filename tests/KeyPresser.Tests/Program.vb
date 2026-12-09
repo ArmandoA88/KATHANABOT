@@ -20,12 +20,43 @@ Friend Module Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware)
         Application.EnableVisualStyles()
         Application.SetCompatibleTextRenderingDefault(False)
+        If args.Contains("--freeze-probe") OrElse (Environment.ProcessPath IsNot Nothing AndAlso
+            Path.GetFileName(Environment.ProcessPath).StartsWith("NeoFreezeTest-", StringComparison.Ordinal)) Then
+            FreezeChecks.RunProbe(args.Contains("--ignore-close"))
+            If args.Contains("--slow-exit") Then Threading.Thread.Sleep(5000)
+            Return
+        End If
+        If args.Contains("--freeze-monitor") Then
+            FreezeChecks.Run(AddressOf Check, args.Contains("--freeze-relaunch"))
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--respawn-monitor") Then
+            RespawnMonitorChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--native-expiry") Then
+            DisconnectChecks.CheckExpiredDialog(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If Environment.ProcessPath IsNot Nothing AndAlso Path.GetFileName(Environment.ProcessPath).StartsWith("NeoDisconnectTest-", StringComparison.Ordinal) Then
             DisconnectChecks.RunProbe(args.Contains("--original"))
             Return
         End If
         If args.Contains("--reconnect") Then
             DisconnectChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--character-selection") Then
+            CharacterSelectionChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--death-dialog") Then
+            DeathDialogChecks.Run(AddressOf Check)
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
@@ -47,6 +78,8 @@ Friend Module Program
               "INPUT layout matches the Windows native ABI")
         RunScheduleChecks()
         AccountMonitoringChecks.Run(AddressOf Check)
+        CharacterSelectionChecks.Run(AddressOf Check)
+        DeathDialogChecks.Run(AddressOf Check)
         RunCtrlShiftChecks()
         RunSettingsChecks()
         PixelTriggerChecks.Run(AddressOf Check)
@@ -54,6 +87,7 @@ Friend Module Program
         CaptureRegressionChecks.Run(AddressOf Check)
         MovingHudChecks.Run(AddressOf Check)
         RespawnChecks.Run(AddressOf Check)
+        GameTabChecks.CheckCharacterStart(AddressOf Check)
         FloatingToggleChecks.Run(AddressOf Check)
         GameOverlayChecks.Run(AddressOf Check)
         LiveEditingChecks.Run(AddressOf Check)

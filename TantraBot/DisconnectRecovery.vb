@@ -3,7 +3,7 @@ Imports System.Runtime.InteropServices
 Imports System.Text
 
 ' One monitor owns one launcher process, even if its numbered tab disappears.
-Friend NotInheritable Class DisconnectRecovery
+Partial Friend NotInheritable Class DisconnectRecovery
     Implements IDisposable
 
     Private ReadOnly _process As Process
@@ -12,7 +12,12 @@ Friend NotInheritable Class DisconnectRecovery
     Private _read As Task(Of DialogReading)
     Private _readAt, _nextRead As Long
     Private _previous As DialogReading
+    Private _previousReadAt As Long
+    Private _readMayRespawn As Boolean
+    Private _respawnClicked As Boolean
+    Private _deathAbsentReads As Integer
     Private _clickedAt As Long?
+    Private _lastExpiryButton As IntPtr
     Private _previousPixels As Integer()
     Private _previousArea As Rectangle
     Private _cachedDialog As DialogReading
@@ -25,6 +30,7 @@ Friend NotInheritable Class DisconnectRecovery
         None
         Disconnect
         PartyInvite
+        Death
     End Enum
 
     Private Enum OcrPass
@@ -41,13 +47,16 @@ Friend NotInheritable Class DisconnectRecovery
     End Class
 
     Public Sub New(window As LauncherWindowNumbering.NumberedLauncher)
-        _window = window
-        _process = Process.GetProcessById(window.Pid)
-        If _process.StartTime.ToUniversalTime().Ticks <> window.Started Then
+        _window = New LauncherWindowNumbering.NumberedLauncher With {
+            .Number = window.Number, .Pid = window.Pid, .Started = window.Started, .Handle = window.Handle,
+            .ProcessName = window.ProcessName, .LaunchedPath = window.LaunchedPath}
+        _process = Process.GetProcessById(_window.Pid)
+        If _process.StartTime.ToUniversalTime().Ticks <> _window.Started Then
             _process.Dispose()
             Throw New InvalidOperationException("Game instance changed.")
         End If
-        _capture = New BackgroundPixelCapture(window.Handle, window.Pid)
+        _freeze = New FreezeMonitor(_window)
+        _capture = New BackgroundPixelCapture(_window.Handle, _window.Pid)
     End Sub
 
     Public Function Matches(window As LauncherWindowNumbering.NumberedLauncher) As Boolean
@@ -62,7 +71,10 @@ Friend NotInheritable Class DisconnectRecovery
 
     Public ReadOnly Property ReadyToLaunch As Boolean
         Get
-            Return Clicked AndAlso _process.HasExited
+            If Environment.TickCount64 < _retryLaunchAfter Then Return False
+            Return (Clicked AndAlso _process.HasExited) OrElse
+                (_freezeTask IsNot Nothing AndAlso _freezeTask.IsCompletedSuccessfully AndAlso _freezeTask.Result = FreezeState.Closed AndAlso
+                 Not _freezeCancel.IsCancellationRequested)
         End Get
     End Property
 
@@ -72,37 +84,116 @@ Friend NotInheritable Class DisconnectRecovery
         End Get
     End Property
 
-    Public Function Poll(reconnect As Boolean, acceptParty As Boolean) As DialogKind
-        If Clicked Then Return DialogKind.None
+    ' A stop or preference change invalidates any death evidence already in flight.
+    Public Sub ResetRespawn()
+        _readMayRespawn = False
+        If _previous IsNot Nothing AndAlso _previous.Kind = DialogKind.Death Then _previous = Nothing
+        _deathAbsentReads = 0
+    End Sub
+
+    Public Function Poll(reconnect As Boolean, acceptParty As Boolean, Optional autoRespawn As Boolean = False) As DialogKind
+        If Clicked OrElse FreezePending Then Return DialogKind.None
+        If Not (reconnect OrElse acceptParty OrElse autoRespawn) Then
+            _previous = Nothing
+            _readAt = -10000
+            _lastExpiryButton = IntPtr.Zero
+            Return DialogKind.None
+        End If
         Dim now = Environment.TickCount64
+        Dim expiryButton = If(reconnect AndAlso Not _process.HasExited, FindExpiryButton(_window.Handle, _window.Pid), IntPtr.Zero)
+        If expiryButton <> IntPtr.Zero Then
+            If expiryButton = _lastExpiryButton AndAlso NativeMethods.PostMessage(expiryButton, &HF5, IntPtr.Zero, IntPtr.Zero) Then ' BM_CLICK
+                _clickedAt = now
+                Return DialogKind.Disconnect
+            End If
+            _lastExpiryButton = expiryButton
+            _previous = Nothing
+            Return DialogKind.None
+        End If
+        _lastExpiryButton = IntPtr.Zero
         Dim size = ClientSize()
         If size.IsEmpty Then
             _previous = Nothing
             _readAt = -10000
+            _deathAbsentReads = 0
             Return DialogKind.None
         End If
         If _read IsNot Nothing Then
             If Not _read.IsCompleted Then Return DialogKind.None
             Dim reading = If(_read.Status = TaskStatus.RanToCompletion AndAlso now - _readAt < 5000, _read.Result, Nothing)
             _read = Nothing
+            If reading IsNot Nothing AndAlso reading.Size <> size Then reading = Nothing
+            If reading Is Nothing OrElse reading.Kind = DialogKind.Death Then
+                _deathAbsentReads = 0
+            ElseIf _respawnClicked Then
+                _deathAbsentReads += 1
+                If _deathAbsentReads >= 2 Then _respawnClicked = False
+            End If
             If reading IsNot Nothing AndAlso ((reading.Kind = DialogKind.PartyInvite AndAlso Not acceptParty) OrElse
-                (reading.Kind = DialogKind.Disconnect AndAlso Not reconnect)) Then reading = Nothing
-            If reading IsNot Nothing AndAlso reading.Size = size AndAlso _previous IsNot Nothing AndAlso
+                (reading.Kind = DialogKind.Disconnect AndAlso Not reconnect) OrElse reading.Kind = DialogKind.None OrElse
+                (reading.Kind = DialogKind.Death AndAlso (Not autoRespawn OrElse Not _readMayRespawn OrElse _respawnClicked))) Then reading = Nothing
+            If reading IsNot Nothing AndAlso _previous IsNot Nothing AndAlso now - _previousReadAt < 5000 AndAlso
                 reading.Kind = _previous.Kind AndAlso reading.Size = _previous.Size AndAlso
-                reading.Button = _previous.Button AndAlso ClickButton(reading.Button) Then
+                reading.Button = _previous.Button AndAlso KeyPresserInput.TryClickBackground(_window.Handle, _window.Pid, reading.Button) Then
                 If reading.Kind = DialogKind.Disconnect Then _clickedAt = now
+                If reading.Kind = DialogKind.Death Then _respawnClicked = True
                 _previous = Nothing
-                _nextRead = now + 2000
+                _nextRead = now + If(reading.Kind = DialogKind.Death, 1000, 2000)
                 Return reading.Kind
             End If
             _previous = reading
+            _previousReadAt = _readAt
         End If
-        If _previous IsNot Nothing OrElse now >= _nextRead Then
+        If _previous IsNot Nothing OrElse (_respawnClicked AndAlso _deathAbsentReads = 1) OrElse now >= _nextRead Then
             _readAt = now
             _nextRead = now + 3000
-            _read = Task.Run(Function() ReadDialog(size))
+            _readMayRespawn = autoRespawn
+            _read = Task.Run(Function() ReadDialog(size, reconnect OrElse acceptParty))
         End If
         Return DialogKind.None
+    End Function
+
+    <DllImport("user32.dll", ExactSpelling:=True)>
+    Private Shared Function GetLastActivePopup(owner As IntPtr) As IntPtr
+    End Function
+
+    <DllImport("user32.dll", ExactSpelling:=True)>
+    Private Shared Function GetAncestor(hwnd As IntPtr, flags As UInteger) As IntPtr
+    End Function
+
+    <DllImport("user32.dll", EntryPoint:="GetClassNameW", CharSet:=CharSet.Unicode)>
+    Private Shared Function GetClassName(hwnd As IntPtr, name As StringBuilder, capacity As Integer) As Integer
+    End Function
+
+    <DllImport("user32.dll", EntryPoint:="SendMessageTimeoutW", CharSet:=CharSet.Unicode)>
+    Private Shared Function ReadControlText(hwnd As IntPtr, message As UInteger, capacity As UIntPtr, text As StringBuilder,
+                                           flags As UInteger, timeout As UInteger, ByRef result As UIntPtr) As IntPtr
+    End Function
+
+    Private Shared Function ControlText(hwnd As IntPtr) As String
+        Dim text As New StringBuilder(128), result As UIntPtr
+        If ReadControlText(hwnd, &HDUI, New UIntPtr(CUInt(text.Capacity)), text, &H22UI, 100UI, result) = IntPtr.Zero Then Return ""
+        Return text.ToString().Trim()
+    End Function
+
+    Friend Shared Function FindExpiryButton(game As IntPtr, pid As Integer) As IntPtr
+        If Not KeyPresserInput.IsValidTarget(game, pid) Then Return IntPtr.Zero
+        Dim dialog = GetLastActivePopup(game)
+        If Not KeyPresserInput.IsValidTarget(dialog, pid) OrElse Not NativeMethods.IsWindowVisible(dialog) OrElse
+            (dialog <> game AndAlso GetAncestor(dialog, 3UI) <> game) Then Return IntPtr.Zero
+        Dim className As New StringBuilder(32)
+        If GetClassName(dialog, className, className.Capacity) = 0 OrElse className.ToString() <> "#32770" Then Return IntPtr.Zero
+        Dim button = NativeMethods.FindWindowEx(dialog, IntPtr.Zero, "Button", Nothing)
+        If Not KeyPresserInput.IsValidTarget(button, pid) OrElse Not NativeMethods.IsWindowVisible(button) OrElse
+            NativeMethods.FindWindowEx(dialog, button, "Button", Nothing) <> IntPtr.Zero OrElse ControlText(button) <> "OK" Then Return IntPtr.Zero
+        Dim label = NativeMethods.FindWindowEx(dialog, IntPtr.Zero, "Static", Nothing)
+        Const expired = "El tiempo de Juego se a excedido, el Juego a terminado"
+        While label <> IntPtr.Zero
+            If KeyPresserInput.IsValidTarget(label, pid) AndAlso NativeMethods.IsWindowVisible(label) AndAlso
+                String.Equals(ControlText(label), expired, StringComparison.OrdinalIgnoreCase) Then Return button
+            label = NativeMethods.FindWindowEx(dialog, label, "Static", Nothing)
+        End While
+        Return IntPtr.Zero
     End Function
 
     Private Function ClientSize() As Size
@@ -126,10 +217,11 @@ Friend NotInheritable Class DisconnectRecovery
         Return DialogKind.None
     End Function
 
-    Private Function ReadDialog(size As Size) As DialogReading
+    Private Function ReadDialog(size As Size, readOtherDialogs As Boolean) As DialogReading
         Dim width = Math.Min(size.Width, Math.Clamp(size.Width \ 2, 520, 800))
         Dim height = Math.Min(size.Height, Math.Clamp(size.Height \ 3, 200, 250))
         Dim area As New Rectangle((size.Width - width) \ 2, (size.Height - height) \ 2, width, height)
+        If Not readOtherDialogs Then area = DeathDialogReader.CaptureArea(size)
         Dim frame = _capture.ReadRegion(area)
         ' The periodic scan may first drain frames older than the capture
         ' freshness limit. Give the game time to supply a current frame.
@@ -150,6 +242,9 @@ Friend NotInheritable Class DisconnectRecovery
             End Using
         End If
         If frame.ClientSize <> size OrElse frame.Pixels Is Nothing Then Return Nothing
+        Dim deathButton = DeathDialogReader.FindButton(frame)
+        If deathButton.HasValue Then Return New DialogReading With {.Kind = DialogKind.Death, .Size = size, .Button = deathButton.Value}
+        If Not readOtherDialogs Then Return New DialogReading With {.Size = size}
         If area <> _previousArea OrElse (_cachedDialog IsNot Nothing AndAlso _cachedDialog.Size <> size) OrElse
             _previousPixels Is Nothing OrElse Not frame.Pixels.SequenceEqual(_previousPixels) Then
             Dim words As New StringBuilder(8192)
@@ -157,14 +252,14 @@ Friend NotInheritable Class DisconnectRecovery
             _cachedDialog = Nothing
             For Each pass In {OcrPass.Original, OcrPass.NeutralLettering, OcrPass.Bright}
                 words.Clear()
-                If ReadGameDialog(frame.Pixels, width, height, words, words.Capacity, hit, pass) <> 0 Then Return Nothing
+                If ReadGameDialog(frame.Pixels, width, height, words, words.Capacity, hit, pass) <> 0 Then Return New DialogReading With {.Size = size}
                 Dim kind = Classify(words.ToString())
                 Dim hasButton = hit.X >= 0 AndAlso hit.X < width AndAlso hit.Y >= 0 AndAlso hit.Y < height
                 If hasButton Then
                     If kind = DialogKind.None AndAlso pass <> OcrPass.Original Then
                         ' Filtering may clean up the label but erase part of the message.
                         words.Clear()
-                        If ReadGameDialog(frame.Pixels, width, height, words, words.Capacity, hit, OcrPass.AboveKnownButton) <> 0 Then Return Nothing
+                        If ReadGameDialog(frame.Pixels, width, height, words, words.Capacity, hit, OcrPass.AboveKnownButton) <> 0 Then Return New DialogReading With {.Size = size}
                         kind = Classify(words.ToString())
                     End If
                     If kind <> DialogKind.None Then
@@ -177,34 +272,12 @@ Friend NotInheritable Class DisconnectRecovery
             _previousArea = area
             _previousPixels = frame.Pixels
         End If
-        Return _cachedDialog
-    End Function
-
-    <DllImport("user32.dll")>
-    Private Shared Function ChildWindowFromPointEx(parent As IntPtr, point As NativeMethods.POINT, flags As UInteger) As IntPtr
-    End Function
-
-    <DllImport("user32.dll")>
-    Private Shared Function MapWindowPoints(source As IntPtr, destination As IntPtr, ByRef point As NativeMethods.POINT, count As UInteger) As Integer
-    End Function
-
-    Private Function ClickButton(button As Drawing.Point) As Boolean
-        Dim receiver = _window.Handle
-        Dim p As New NativeMethods.POINT With {.X = button.X, .Y = button.Y}
-        Do
-            Dim child = ChildWindowFromPointEx(receiver, p, 7UI)
-            If child = receiver OrElse child = IntPtr.Zero Then Exit Do
-            If Not KeyPresserInput.IsValidTarget(child, _window.Pid) Then Return False
-            MapWindowPoints(receiver, child, p, 1UI)
-            receiver = child
-        Loop
-        If Not KeyPresserInput.IsValidTarget(receiver, _window.Pid) OrElse
-            (receiver <> _window.Handle AndAlso Not NativeMethods.IsChild(_window.Handle, receiver)) Then Return False
-        Dim location As New IntPtr((p.Y << 16) Or (p.X And &HFFFF))
-        Return NativeMethods.PostMessage(receiver, &H201, New IntPtr(1), location) AndAlso NativeMethods.PostMessage(receiver, &H202, IntPtr.Zero, location)
+        ' A readable scene without a warning can re-arm the next death. A failed capture cannot.
+        Return If(_cachedDialog, New DialogReading With {.Size = size})
     End Function
 
     Public Sub Dispose() Implements IDisposable.Dispose
+        ResetFreeze()
         _process.Dispose()
         If _read IsNot Nothing AndAlso Not _read.IsCompleted Then
             _read.ContinueWith(Sub(t) _capture.Dispose(), TaskScheduler.Default)

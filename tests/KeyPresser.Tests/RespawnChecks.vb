@@ -73,6 +73,89 @@ Friend Module RespawnChecks
             Dim restored = System.Text.Json.JsonSerializer.Deserialize(Of RespawnPlan)(stored)
             check(restored.Ready() AndAlso restored.Route.SequenceEqual(plan.Route) AndAlso restored.Button.Matches(frame),
                   "Return route and learned button survive persistence")
+            CheckMapRoutes(check, plan, frame)
         End Using
+    End Sub
+
+    Private Sub CheckMapRoutes(check As Action(Of Boolean, String), plan As RespawnPlan, frame As GameTextReading)
+        Const map = "Second map"
+        Dim safe = plan.Route.First(), farm As New Drawing.Point(safe.X, safe.Y + 18)
+        Dim path As New ReturnMap With {.Landmark = plan.Button, .SpawnRadius = 2, .FarmRadius = 3,
+            .Route = New List(Of Drawing.Point) From {safe, farm}}
+        plan.OtherMaps.Add(map, path)
+        check(MapNavigator.IdentifyMap(frame, Nothing, plan) = map, "A learned landmark identifies its map without Mandara artwork")
+        plan.OtherMaps.Add("Conflicting map", path)
+        check(MapNavigator.IdentifyMap(frame, Nothing, plan) = "", "Ambiguous landmarks never select a route")
+        plan.OtherMaps.Remove("Conflicting map")
+        Dim dead As Func(Of RespawnState) = Function()
+            Dim result As New RespawnState()
+            result.Observe(plan, 1000, "Test", 90, False, farm, map)
+            result.Observe(plan, 1400, "Test", 0, True, Nothing, "")
+            result.Observe(plan, 1800, "Test", 0, True, Nothing, "")
+            Return result
+        End Function
+        Dim state = dead()
+        state.Observe(plan, 2200, "Test", 50, False, safe, "Mandara")
+        check(state.Observe(plan, 2600, "Test", 50, False, safe, map) = RespawnAction.None,
+              "Identical coordinates on two different maps cannot confirm a spawn")
+        check(state.Observe(plan, 3000, "Test", 50, False, safe, map) = RespawnAction.StartRoute AndAlso
+              state.ActiveRoute Is path AndAlso state.ActiveMap = map, "Respawn selects the safe-zone route for the detected map")
+        state.Arrived(3400)
+        Dim edge As New Drawing.Point(farm.X + 3, farm.Y)
+        state.Observe(plan, 3800, "Test", 80, False, edge, map)
+        state.Observe(plan, 4200, "Test", 80, False, edge, map)
+        check(state.Phase = RespawnPhase.Monitoring, "Arrival uses the selected map's farming area and radius")
+        state = dead()
+        Dim outside As New Drawing.Point(safe.X + 3, safe.Y)
+        state.Observe(plan, 2200, "Test", 50, False, outside, map)
+        state.Observe(plan, 2600, "Test", 50, False, outside, map)
+        check(state.Phase = RespawnPhase.Paused, "Another map's larger spawn radius cannot authorize a return")
+        state = dead()
+        state.Observe(plan, 2200, "Test", 70, False, safe, map)
+        state.Observe(plan, 2600, "Test", 70, False, safe, map)
+        state.Observe(plan, 3000, "Test", 70, False, safe, "Mandara")
+        check(state.Phase = RespawnPhase.Paused, "Changing map during the walk blocks further movement")
+        state = dead()
+        state.Observe(plan, 2200, "Test", 70, False, safe, "Mandara")
+        state.Observe(plan, 2600, "Test", 70, False, safe, "Mandara")
+        check(state.Phase = RespawnPhase.Paused, "An unexpected map after death cannot select a different farming zone")
+        Dim restored = System.Text.Json.JsonSerializer.Deserialize(Of RespawnPlan)(System.Text.Json.JsonSerializer.Serialize(plan))
+        check(restored.Ready() AndAlso restored.ForMap(map).Route.Last() = farm AndAlso restored.ForMap("Mandara").Route.Last() <> farm AndAlso
+              restored.ForMap(map).Landmark.Matches(frame), "Each map retains its own waypoints, zones, and landmark after restart")
+        CheckRouteEditor(check, restored, map)
+    End Sub
+
+    Private Sub CheckRouteEditor(check As Action(Of Boolean, String), plan As RespawnPlan, name As String)
+        Dim folder = IO.Directory.CreateTempSubdirectory("NeoMapRoutes-")
+        Try
+            Dim planFile = IO.Path.Combine(folder.FullName, "return-6.json")
+            Dim recording = IO.Path.Combine(folder.FullName, "map-6.json")
+            IO.File.WriteAllText(planFile, System.Text.Json.JsonSerializer.Serialize(plan))
+            Dim original = plan.Route.ToArray()
+            Dim newFarm As New Drawing.Point(original(0).X + 20, original(0).Y)
+            Dim route As New MapNavigator.SavedRoute With {.RouteMap = name, .Waypoints = New List(Of Drawing.Point) From {original(0), newFarm}}
+            IO.File.WriteAllText(recording, System.Text.Json.JsonSerializer.Serialize(route))
+            Using nav As New MapNavigator(New LauncherWindowNumbering.NumberedLauncher(), recording, Function() True)
+                Dim flags = Reflection.BindingFlags.Instance Or Reflection.BindingFlags.NonPublic
+                Dim choice = DirectCast(GetType(MapNavigator).GetField("_mapChoice", flags).GetValue(nav), System.Windows.Forms.ComboBox)
+                Dim assign = GetType(MapNavigator).GetMethod("UseRecordedRoute", flags)
+                assign.Invoke(nav, Nothing)
+                check(System.Text.Json.JsonSerializer.Deserialize(Of RespawnPlan)(IO.File.ReadAllText(planFile)).Route.SequenceEqual(original),
+                      "The editor rejects a recording made on another map")
+                choice.SelectedItem = name
+                assign.Invoke(nav, Nothing)
+                Dim loaded = System.Text.Json.JsonSerializer.Deserialize(Of RespawnPlan)(IO.File.ReadAllText(planFile))
+                check(loaded.Route.SequenceEqual(original) AndAlso loaded.ForMap(name).Route.SequenceEqual(route.Waypoints),
+                      "Assigning a recording changes only its map's return route")
+                Dim radius = DirectCast(GetType(MapNavigator).GetField("_spawnRadius", flags).GetValue(nav), System.Windows.Forms.NumericUpDown)
+                radius.Value = 5
+                choice.SelectedItem = RespawnPlan.BuiltInMap
+                check(radius.Value = plan.SpawnRadius, "Switching maps restores the selected safe-zone radius")
+                choice.SelectedItem = name
+                check(radius.Value = 5, "The learned map retains its edited radius")
+            End Using
+        Finally
+            folder.Delete(True)
+        End Try
     End Sub
 End Module

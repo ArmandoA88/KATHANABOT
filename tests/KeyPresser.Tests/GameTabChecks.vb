@@ -16,6 +16,101 @@ Friend Module GameTabChecks
         End Sub
     End Class
 
+    Public Sub CheckCharacterStart(check As Action(Of Boolean, String))
+        Dim directory = IO.Directory.CreateTempSubdirectory("NeoBotEntry-")
+        Try
+            Using root As New SimpleKeyPresserForm, first As New Receiver, second As New Receiver, replacement As New Receiver
+                Dim t = root.GetType()
+                t.GetField("_settingsPath", Members).SetValue(root, Path.Combine(directory.FullName, "settings.json"))
+                t.GetMethod("InitializeGameTabs", Members).Invoke(root, Nothing)
+                t.GetField("_watchStarted", Members).SetValue(root, Long.MaxValue)
+                Dim general = DirectCast(t.GetField("_settings", Members).GetValue(root), KeyPresserSettings)
+                general.LauncherAccounts(1) = "unused for an existing window"
+                general.LauncherAccounts(2) = "unused for an existing window"
+                Dim windows As New LauncherWindowNumbering.ScanResult
+                windows.OpenWindows.AddRange({Launcher(1, first.Handle), Launcher(2, second.Handle)})
+                windows.NewLaunchers.AddRange(windows.OpenWindows)
+                Sync(root, windows.OpenWindows.ToArray())
+                Dim tabs = DirectCast(t.GetField("_gameTabs", Members).GetValue(root), TabControl)
+                Dim one = DirectCast(tabs.TabPages(1).Tag, SimpleKeyPresserForm)
+                Dim two = DirectCast(tabs.TabPages(2).Tag, SimpleKeyPresserForm)
+                Configure(one, "1")
+                Configure(two, "2")
+                DirectCast(t.GetField("_settings", Members).GetValue(one), KeyPresserSettings).ExpectedCharacterName = "First"
+                DirectCast(t.GetField("_settings", Members).GetValue(two), KeyPresserSettings).ExpectedCharacterName = "Second"
+                Dim names As New List(Of String)
+                Dim pending As New TaskCompletionSource(Of String)
+                Dim entryToken As Threading.CancellationToken
+                Dim verify As Func(Of LauncherWindowNumbering.NumberedLauncher, String, Threading.CancellationToken, Task(Of String)) =
+                    Function(window, name, token)
+                        names.Add(name)
+                        If window.Handle = first.Handle Then Return Task.FromResult("")
+                        entryToken = token
+                        Return pending.Task
+                    End Function
+                Dim scan As Action(Of Long()) =
+                    Sub(requested) t.GetMethod("CheckLoginWindows", Members).Invoke(root, New Object() {windows, requested, Threading.CancellationToken.None, verify})
+                Dim running = t.GetField("_running", Members)
+                Dim stopButton = DirectCast(t.GetField("_stop", Members).GetValue(two), Button)
+                scan(Nothing)
+                scan(Nothing)
+                check(names.SequenceEqual({"First", "Second"}) AndAlso CBool(running.GetValue(one)) AndAlso Not CBool(running.GetValue(two)) AndAlso stopButton.Enabled,
+                      "Existing accounts check each expected name once and only a verified HUD starts that profile")
+                t.GetMethod("StartPressing", Members).Invoke(two, Nothing)
+                check(Not CBool(running.GetValue(two)), "A manual Start during character selection leaves combat gated")
+                t.GetMethod("StopPressing", Members).Invoke(two, {"Stopped."})
+                pending.SetResult("")
+                check(entryToken.IsCancellationRequested AndAlso WaitFor(Function() Not stopButton.Enabled) AndAlso Not CBool(running.GetValue(two)),
+                      "Stop cancels pending character entry even if a delayed verification returns success")
+
+                pending = New TaskCompletionSource(Of String)
+                scan({2L})
+                pending.SetResult("Different character")
+                check(WaitFor(Function() Not stopButton.Enabled) AndAlso Not CBool(running.GetValue(two)),
+                      "An explicitly retried window stays stopped when the character check reports a mismatch")
+                pending = New TaskCompletionSource(Of String)
+                scan({2L})
+                Dim stopAll = Message.Create(root.Handle, NativeMethods.WM_HOTKEY, New IntPtr(4102), IntPtr.Zero)
+                t.GetMethod("WndProc", Members).Invoke(root, New Object() {stopAll})
+                pending.SetResult("")
+                check(entryToken.IsCancellationRequested AndAlso WaitFor(Function() Not stopButton.Enabled) AndAlso
+                      Not CBool(running.GetValue(one)) AndAlso Not CBool(running.GetValue(two)),
+                      "F10 cancels pending character entry and stops accounts already running")
+
+                t.GetField("_reconnectPaused", Members).SetValue(root, False)
+                pending = New TaskCompletionSource(Of String)
+                scan({2L})
+                Sync(root, windows.OpenWindows(0), Launcher(2, replacement.Handle))
+                pending.SetResult("")
+                Application.DoEvents()
+                check(entryToken.IsCancellationRequested AndAlso two.IsDisposed AndAlso Not CBool(running.GetValue(tabs.TabPages(2).Tag)),
+                      "Replacing a game cancels its character check and a late result cannot start the replacement")
+                windows.OpenWindows(1) = Launcher(2, replacement.Handle)
+                windows.NewLaunchers.Clear()
+                Dim checksBeforeDiscovery = names.Count
+                scan(Nothing)
+                check(names.Count = checksBeforeDiscovery, "F10 before discovery keeps an existing window stopped even when another monitor resumes")
+
+                Dim login = DirectCast(t.GetField("_launcherLogin", Members).GetValue(root), LauncherLoginControl)
+                login.SetNotice("Stopped")
+                t.GetField("_launcherWatch", Members).SetValue(root, New Threading.CancellationTokenSource())
+                root.LaunchSavedAccounts()
+                check(DirectCast(login.GetType().GetField("_notice", Members).GetValue(login), Label).Text = "Stopped",
+                      "F10 also cancels a deferred startup launch that has not run yet")
+                Dim reopened = DirectCast(tabs.TabPages(2).Tag, SimpleKeyPresserForm)
+                Dim bound = DirectCast(t.GetField("_boundLauncher", Members).GetValue(reopened), LauncherWindowNumbering.NumberedLauncher)
+                general.LoginLauncherPath = Environment.ProcessPath
+                bound.LaunchedPath = Path.Combine(Path.GetDirectoryName(general.LoginLauncherPath), "UnrelatedSlot.exe")
+                t.GetMethod("RunLauncherLogin", Members).Invoke(root, New Object() {reopened, "unused", Threading.CancellationToken.None, verify})
+                check(ModernUiChecks.Descendants(login).OfType(Of Label)().Any(Function(label) label.Text = "Launcher name belongs to a different slot"),
+                      "An externally numbered named copy cannot receive credentials assigned to a different executable")
+                Sync(root)
+            End Using
+        Finally
+            directory.Delete(recursive:=True)
+        End Try
+    End Sub
+
     Public Sub Run(check As Action(Of Boolean, String), render As Boolean)
         Dim directory = IO.Directory.CreateTempSubdirectory("NeoBotTabs-")
         Try
@@ -36,6 +131,13 @@ Friend Module GameTabChecks
                       "Two numbered windows create matching tabs in numeric order")
                 Dim game1 = DirectCast(tabs.TabPages(1).Tag, SimpleKeyPresserForm)
                 Dim game2 = DirectCast(tabs.TabPages(2).Tag, SimpleKeyPresserForm)
+                Dim respawn1 = DirectCast(formType.GetField("_autoRespawn", Members).GetValue(game1), CheckBox)
+                Dim respawn2 = DirectCast(formType.GetField("_autoRespawn", Members).GetValue(game2), CheckBox)
+                check(respawn1.Checked AndAlso respawn2.Checked AndAlso respawn2.Parent.Parent.Text = "Profile",
+                      "Each numbered profile exposes auto-respawn enabled by default")
+                respawn2.Checked = False
+                check(respawn1.Checked AndAlso Not KeyPresserSettings.Load(Path.Combine(directory.FullName, "games", "2.json")).AutoRespawn,
+                      "Disabling auto-respawn immediately saves only the selected slot")
                 check(Not DirectCast(formType.GetField("_settings", Members).GetValue(game1), KeyPresserSettings).Rules.Any(Function(r) r.Enabled),
                       "A new game does not copy General repeat keys before an explicit match")
                 If render Then
@@ -105,6 +207,17 @@ Friend Module GameTabChecks
                 nickname.Text = "Mage"
                 check(tabs.TabPages(2).Text = "2 · Mage" AndAlso tabs.TabPages(1).Text = "1",
                     "A nickname updates only the chosen account tab")
+                Dim expectedBox = DirectCast(formType.GetField("_expectedCharacter", Members).GetValue(game2), TextBox)
+                Dim saveEditedProfile = formType.GetMethod("SaveEditedProfile", Members)
+                Dim secondProfile = Path.Combine(directory.FullName, "games", "2.json")
+                expectedBox.Text = "Archer"
+                saveEditedProfile.Invoke(game2, Nothing)
+                check(KeyPresserSettings.Load(secondProfile).ExpectedCharacterName = "Archer" AndAlso tabs.TabPages(2).Text = "2 · Mage",
+                      "Saving an exact launch name keeps its separate profile nickname")
+                expectedBox.Text = "Invalid Name"
+                saveEditedProfile.Invoke(game2, Nothing)
+                check(KeyPresserSettings.Load(secondProfile).ExpectedCharacterName = "Archer", "An invalid edit preserves the saved launch name")
+                expectedBox.Text = "Archer"
                 one.ClientSize = New Drawing.Size(213, 127)
                 two.ClientSize = New Drawing.Size(319, 159)
                 Dim firstSize = one.Size, secondSize = two.Size
@@ -142,13 +255,44 @@ Friend Module GameTabChecks
                     For Each game In {game1, game2}
                         formType.GetField("_characterRead", Members).SetValue(game, Nothing)
                         formType.GetField("_nextCharacterRead", Members).SetValue(game, Long.MaxValue)
+                    Next
+                    Dim balance = formType.GetField("_oro", Members)
+                    Dim inventoryToggle = DirectCast(formType.GetField("_openInventoryForOro", Members).GetValue(root), CheckBox)
+                    Dim checkOro = formType.GetMethod("CheckMissingOro", Members)
+                    Dim waitFrom = formType.GetField("_oroWaitFrom", Members)
+                    Dim startedAt = Environment.TickCount64
+                    checkOro.Invoke(game1, {CObj(startedAt + 180001)})
+                    Application.DoEvents()
+                    check(Not inventoryToggle.Checked AndAlso Not one.Received.Contains(CInt(Keys.I)), "Missing Oro recovery defaults to off")
+                    inventoryToggle.Checked = True
+                    startedAt = CLng(waitFrom.GetValue(game1))
+                    formType.GetField("_characterRead", Members).SetValue(game2, Task.FromResult(
+                        New CharacterNameReader.HudReading With {.Oro = 0L, .ObservedAt = startedAt + 120000}))
+                    formType.GetMethod("PollCharacterHud", Members).Invoke(game2, Nothing)
+                    checkOro.Invoke(game1, {CObj(startedAt + 180000)})
+                    Application.DoEvents()
+                    check(Not one.Received.Contains(CInt(Keys.I)), "Three full minutes must pass before the first inventory key")
+                    For Each game In {game1, game2}
+                        checkOro.Invoke(game, {CObj(startedAt + 180001)})
+                        checkOro.Invoke(game, {CObj(startedAt + 180002)})
+                    Next
+                    Application.DoEvents()
+                    check(one.Received.Where(Function(key) key = CInt(Keys.I)).Count() = 1 AndAlso Not two.Received.Contains(CInt(Keys.I)),
+                          "Only the account missing Oro receives I once; a zero balance resets the other account's timer")
+                    checkOro.Invoke(game1, {CObj(startedAt + 360002)})
+                    inventoryToggle.Checked = False
+                    checkOro.Invoke(game1, {CObj(startedAt + 540003)})
+                    Application.DoEvents()
+                    check(one.Received.Where(Function(key) key = CInt(Keys.I)).Count() = 2, "Missing Oro retries after another three minutes and stops when disabled")
+                    For Each game In {game1, game2}
+                        formType.GetField("_characterRead", Members).SetValue(game, Nothing)
+                        formType.GetField("_nextCharacterRead", Members).SetValue(game, Long.MaxValue)
                         formType.GetField("_oroReadAt", Members).SetValue(game, Environment.TickCount64)
                         Dim tracker = DirectCast(formType.GetField("_oroProgress", Members).GetValue(game), OroProgress)
                         For i = 0 To 3
                             tracker.Observe("test", i * If(game Is game1, 10L, 5L), i * 10000L)
                         Next
                     Next
-                    Dim balance = formType.GetField("_oro", Members)
                     balance.SetValue(game1, 27930L)
                     balance.SetValue(game2, 10L)
                     formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
@@ -161,6 +305,17 @@ Friend Module GameTabChecks
                           DirectCast(formType.GetField("_accountSummary", Members).GetValue(root), Label).Text.Contains("2 running"),
                           "The dashboard shows both bots with hours and minutes and the compact column set")
                     Dim footer = DirectCast(formType.GetField("_oroSummary", Members).GetValue(root), Label)
+                    Dim savedAccounts = DirectCast(formType.GetField("_settings", Members).GetValue(root), KeyPresserSettings).LauncherAccounts
+                    Dim nicknames = DirectCast(formType.GetField("_knownNicknames", Members).GetValue(root), Dictionary(Of Long, String))
+                    nicknames(7) = "Former character"
+                    savedAccounts.Add(7, launchSettings.LauncherAccounts(2))
+                    formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
+                    check(dashboard.Items("7").Text = "7 · Former character" AndAlso dashboard.Items("7").SubItems(1).Text = "Closed",
+                          "A saved Launcher login account stays visible after its window closes")
+                    savedAccounts.Remove(7)
+                    formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
+                    check(dashboard.Items.Count = 2 AndAlso Not dashboard.Items.ContainsKey("7"),
+                          "Removing the launcher account removes its closed row even with a cached nickname")
                     check(dashboard.Items("1").SubItems(8).Text = "3,600" AndAlso dashboard.Items("2").SubItems(8).Text = "1,800" AndAlso
                           footer.Text.Contains("Oro/hora  5,400"), "Oro/hora shows each rate and their combined hourly rate")
                     check(dashboard.Items("1").SubItems(7).Text = "27,930" AndAlso dashboard.Items("1").SubItems(7).ForeColor = UiTheme.Warning AndAlso
@@ -443,20 +598,40 @@ Friend Module GameTabChecks
 
     Private Sub CheckBackup(directory As String, check As Action(Of Boolean, String))
         Dim path = IO.Path.Combine(directory, "profile.json")
-        Dim source As New KeyPresserSettings With {.Nickname = "Healer", .LoginLauncherPath = "local-path"}
+        Dim source As New KeyPresserSettings With {.Nickname = "Healer", .ExpectedCharacterName = "One", .LoginLauncherPath = "local-path"}
+        Dim slotPath = IO.Path.Combine(directory, "character-slot.json")
+        File.WriteAllText(slotPath, "{""Nickname"":""Healer""}")
+        check(KeyPresserSettings.Load(slotPath).AutoRespawn, "Existing slots without an auto-respawn preference default to enabled")
+        check(KeyPresserSettings.Load(slotPath).ExpectedCharacterName = "", "Legacy slot nicknames do not become character names")
+        source.Save(slotPath)
+        check(KeyPresserSettings.Load(slotPath).ExpectedCharacterName = "One", "Expected character survives a settings reload")
+        Dim names As New CharacterNameConfirmation()
+        check(Not names.Observe("One", 100, 101) AndAlso Not names.Observe("One", 100, 110) AndAlso
+              Not names.Observe("Two", 200, 202) AndAlso Not names.Observe("", 300, 301) AndAlso
+              Not names.Observe("Two", 400, 410) AndAlso Not names.Observe("Two", 500, 8000) AndAlso
+              Not names.Observe("Two", 9000, 9100) AndAlso names.Observe("Two", 14100, 14200),
+              "Learning a slot needs two consecutive matching, fresh in-world readings")
         source.LauncherAccounts(1) = "fake-account-data"
         source.CriticalPixel.Enabled = True
         source.CriticalPixel.HasPoint = True
         source.CriticalPixel.UsePixelCoordinates = True
         source.CriticalPixel.PixelX = 52
         source.Rules(0).IntervalSeconds = 3.5D
+        source.AutoRespawn = False
         ProfileBackup.Export(path, source)
         Dim json = File.ReadAllText(path)
         check(Not json.Contains("LauncherAccounts") AndAlso Not json.Contains("local-path") AndAlso Not json.Contains("fake-account-data"),
             "Portable profiles exclude credential storage and machine-specific launcher paths")
-        Dim target As New KeyPresserSettings With {.LoginLauncherPath = "destination-path"}
+        Dim target As New KeyPresserSettings With {.LoginLauncherPath = "destination-path", .ExpectedCharacterName = "Two"}
         target.LauncherAccounts(8) = "keep"
         ProfileBackup.Restore(path, target)
+        check(Not target.AutoRespawn, "A profile backup restores an explicit auto-respawn opt-out")
+        Dim legacy = System.Text.Json.Nodes.JsonNode.Parse(json).AsObject()
+        legacy.Remove("AutoRespawn")
+        File.WriteAllText(path, legacy.ToJsonString())
+        ProfileBackup.Restore(path, target)
+        check(Not target.AutoRespawn, "A legacy profile backup preserves the destination's auto-respawn choice")
+        check(target.ExpectedCharacterName = "Two" AndAlso Not json.Contains("ExpectedCharacterName"), "Restoring a portable profile preserves the slot's character")
         check(target.Nickname = "Healer" AndAlso target.CriticalPixel.PixelX = 52 AndAlso target.CriticalPixel.Enabled AndAlso
             target.Rules(0).IntervalSeconds = 3.5D AndAlso target.LauncherAccounts(8) = "keep" AndAlso target.LoginLauncherPath = "destination-path",
             "Profile restore transfers pixel and key settings and preserves destination login data")

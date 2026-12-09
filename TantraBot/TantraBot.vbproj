@@ -22,7 +22,10 @@
     <InternalsVisibleTo Include="KeyPresser.Tests" />
     <EmbeddedResource Include="NeoBot.ico" LogicalName="TantraBot.NeoBot.ico" />
     <EmbeddedResource Include="CharacterGlyphs.txt" LogicalName="TantraBot.CharacterGlyphs.txt" />
+    <EmbeddedResource Include="DeathDialogGlyphs.png" LogicalName="TantraBot.DeathDialogGlyphs.png" />
     <Compile Include="CharacterNameReader.vb" />
+    <Compile Include="CharacterEntry.vb" />
+    <Compile Include="CharacterSelectionReader.vb" />
     <Compile Include="MapNavigator.vb" />
     <Compile Include="RespawnReturn.vb" />
     <Compile Include="MapReturnControls.vb" />
@@ -43,6 +46,9 @@
     <Compile Include="KeyPresserSettings.vb" />
     <Compile Include="LauncherWindowNumbering.vb" />
     <Compile Include="DisconnectRecovery.vb" />
+    <Compile Include="FreezeMonitor.vb" />
+    <Compile Include="FreezeRecovery.vb" />
+    <Compile Include="DeathDialogReader.vb" />
     <Compile Include="LauncherLogin.vb" />
     <Compile Include="LauncherLoginControl.vb" />
     <Compile Include="KeyPressSchedule.vb" />

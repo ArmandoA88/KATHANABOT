@@ -29,6 +29,7 @@ Public NotInheritable Class LauncherLoginControl
     Private _savedPath As String
     Public Event SaveRequested As EventHandler
     Friend ReadOnly ReconnectBox As New CheckBox With {.Text = "Click Aceptar and reopen disconnected saved accounts", .AutoSize = True, .Checked = True}
+    Friend ReadOnly FreezeBox As New CheckBox With {.Text = "Reopen saved games that stop responding for over 1 minute", .AutoSize = True, .Checked = True}
     Friend ReadOnly PartyInviteBox As New CheckBox With {.Text = "Accept party invitations in numbered games", .AutoSize = True, .Checked = True}
     Public Event LaunchRequested(slots As Long())
 
@@ -57,6 +58,7 @@ Public NotInheritable Class LauncherLoginControl
             End Sub
         layout.Controls.Add(_showCredentials)
         layout.Controls.Add(ReconnectBox)
+        layout.Controls.Add(FreezeBox)
         layout.Controls.Add(PartyInviteBox)
         AddHandler _path.TextChanged, Sub() UpdateLaunchButtons()
         _table.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
@@ -158,6 +160,7 @@ Public NotInheritable Class LauncherLoginControl
 
     Public Sub LoadAccounts(settings As KeyPresserSettings)
         ReconnectBox.Checked = settings.ReopenDisconnectedAccounts
+        FreezeBox.Checked = settings.ReopenFrozenAccounts
         PartyInviteBox.Checked = settings.AcceptPartyInvitations
         _path.Text = settings.LoginLauncherPath
         If String.IsNullOrEmpty(_path.Text) Then

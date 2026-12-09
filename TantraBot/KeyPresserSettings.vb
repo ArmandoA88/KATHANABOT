@@ -1,6 +1,7 @@
 Imports System.IO
 Imports System.Linq
 Imports System.Text.Json
+Imports System.Text.RegularExpressions
 
 Public Class KeyPresserRule
     Public Property Key As String
@@ -16,6 +17,8 @@ Public Class KeyPresserSettings
     Public Property TargetWindowTitle As String = ""
     Public Property BackgroundMode As Boolean = True
     Public Property FollowCharacterHud As Boolean = True
+    Public Property AutoRespawn As Boolean = True
+    Public Property OpenInventoryForMissingOro As Boolean
     Public Property NumberLauncherWindows As Boolean = True
     Public Property DashboardColumnOrder As String() = Array.Empty(Of String)()
     Public Property DashboardColumnWidths As New Dictionary(Of String, Integer)
@@ -23,6 +26,7 @@ Public Class KeyPresserSettings
     Public Property LauncherProcessNames As New Dictionary(Of Long, String)
     Public Property LoginLauncherPath As String = ""
     Public Property ReopenDisconnectedAccounts As Boolean = True
+    Public Property ReopenFrozenAccounts As Boolean = True
     Public Property AcceptPartyInvitations As Boolean = True
     Public Property AccentColorHex As String = UiTheme.DefaultAccentHex
     Public Property FloatingButtonVisible As Boolean = True
@@ -35,6 +39,7 @@ Public Class KeyPresserSettings
     Public Property FloatingButtonWidth As Integer?
     Public Property FloatingButtonHeight As Integer?
     Public Property Nickname As String = ""
+    Public Property ExpectedCharacterName As String = ""
     Public Property CriticalPixel As PixelTriggerRule = PixelTriggerRule.CriticalDefault()
     Public Property DisconnectPixel As PixelTriggerRule = New PixelTriggerRule()
     Public Property HealthPixel As PixelTriggerRule = PixelTriggerRule.HealthDefault()
@@ -58,6 +63,10 @@ Public Class KeyPresserSettings
         Return SupportedKeys.Select(Function(key) New KeyPresserRule With {.Key = key}).ToList()
     End Function
 
+    Friend Shared Function IsCharacterName(value As String) As Boolean
+        Return value IsNot Nothing AndAlso Regex.IsMatch(value, "\A[\p{L}\p{N}_-]{1,32}\z")
+    End Function
+
     Public Function EffectiveRepeatRules() As IEnumerable(Of KeyPresserRule)
         Dim automaticKeys As New HashSet(Of String)(StringComparer.Ordinal)
         If CriticalPixel.Enabled Then automaticKeys.Add(CriticalPixel.Key)
@@ -79,6 +88,8 @@ Public Class KeyPresserSettings
         If LauncherProcessNames Is Nothing Then LauncherProcessNames = New Dictionary(Of Long, String)
         Nickname = If(Nickname, "").Trim()
         If Nickname.Length > 32 Then Nickname = Nickname.Substring(0, 32)
+        ExpectedCharacterName = If(ExpectedCharacterName, "").Trim()
+        If Not IsCharacterName(ExpectedCharacterName) Then ExpectedCharacterName = ""
         If CriticalPixel Is Nothing Then CriticalPixel = PixelTriggerRule.CriticalDefault()
         If DisconnectPixel Is Nothing Then DisconnectPixel = New PixelTriggerRule()
         DisconnectPixel.Bar = Nothing

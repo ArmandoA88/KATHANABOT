@@ -74,7 +74,11 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _launcherLogin As LauncherLoginControl
     Private ReadOnly _recoveries As New Dictionary(Of Long, DisconnectRecovery)
     Private ReadOnly _loginCancellation As New Dictionary(Of Long, CancellationTokenSource)
+    Private _entryConsidered As Boolean
+    Private _entryWaitingForCharacter As Boolean
+    Private _entryStoppedThrough As Long
     Private _recoveryCancel As CancellationTokenSource
+    Private _freezeCancel As CancellationTokenSource
     Private _reconnectPaused As Boolean
     Private ReadOnly _settingsSaveTimer As New System.Windows.Forms.Timer With {.Interval = 500}
     Private ReadOnly _rows As New Dictionary(Of String, KeyControls)
@@ -178,8 +182,26 @@ Partial Public Class SimpleKeyPresserForm
             AddHandler _launcherLogin.SaveRequested, Sub() SaveLauncherAccounts()
             AddHandler _launcherLogin.LaunchRequested, AddressOf QueueLauncherAccounts
             AddHandler _launcherLogin.ReconnectBox.CheckedChanged, Sub()
-                _reconnectPaused = False
-                If Not _launcherLogin.ReconnectBox.Checked Then ClearRecoveries()
+                If _launcherLogin.ReconnectBox.Checked Then
+                    _reconnectPaused = False
+                Else
+                    CancelRecoveryToken(_recoveryCancel)
+                    For Each slot In _recoveries.Where(Function(entry) entry.Value.Clicked).Select(Function(entry) entry.Key).ToArray()
+                        _recoveries(slot).Dispose()
+                        _recoveries.Remove(slot)
+                    Next
+                End If
+                QueueSettingsSave()
+            End Sub
+            AddHandler _launcherLogin.FreezeBox.CheckedChanged, Sub()
+                If _launcherLogin.FreezeBox.Checked Then
+                    _reconnectPaused = False
+                Else
+                    CancelRecoveryToken(_freezeCancel)
+                    For Each monitor In _recoveries.Values
+                        monitor.ResetFreeze()
+                    Next
+                End If
                 QueueSettingsSave()
             End Sub
             AddHandler _launcherLogin.PartyInviteBox.CheckedChanged, Sub()
@@ -382,7 +404,8 @@ Partial Public Class SimpleKeyPresserForm
             _map.BindReturn(Function() _running AndAlso Not IsDisposed,
                 Function() If(_observedHud Is Nothing, Rectangle.Empty, _observedHud.Frame.CapturedArea),
                 Function() _settings.HealthPixel.Tolerance,
-                Function() _disconnectActive OrElse _loginWindows.Values.Any(Function(w) w.Handle = _boundLauncher.Handle AndAlso w.Pid = _boundLauncher.Pid))
+                Function() FreezePending OrElse _disconnectActive OrElse _loginWindows.Values.Any(Function(w) w.Handle = _boundLauncher.Handle AndAlso w.Pid = _boundLauncher.Pid),
+                Function() _settings.AutoRespawn)
             featureTabs.TabPages.Add(_map)
         End If
         featureTabs.TabPages.Add(BuildProfileTab())
@@ -442,6 +465,8 @@ Partial Public Class SimpleKeyPresserForm
             _settings = KeyPresserSettings.Load(source)
             If source <> _settingsPath Then
                 _settings.Nickname = ""
+                _settings.ExpectedCharacterName = ""
+                _settings.AutoRespawn = True
                 _settings.Rules = KeyPresserSettings.CreateDefaultRules()
                 _settings.HealthPixel = PixelTriggerRule.HealthDefault()
                 _settings.ManaPixel = PixelTriggerRule.ManaDefault()
@@ -451,15 +476,6 @@ Partial Public Class SimpleKeyPresserForm
                 _settings.NoProgressMinutes = 0
                 _settings.TextWatch = New TextWatchSettings()
             End If
-            If _workspace Is Nothing Then
-                Dim folder = Path.Combine(Path.GetDirectoryName(_settingsPath), "games")
-                If Directory.Exists(folder) Then
-                    For Each file In Directory.EnumerateFiles(folder, "*.json")
-                        Dim slot As Long
-                        If Long.TryParse(Path.GetFileNameWithoutExtension(file), slot) AndAlso slot > 0 Then _knownNicknames(slot) = Nothing
-                    Next
-                End If
-            End If
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is System.Text.Json.JsonException
             _status.Text = "Saved settings could not be loaded. Using defaults."
         End Try
@@ -468,6 +484,7 @@ Partial Public Class SimpleKeyPresserForm
         _numberLaunchers.Checked = _settings.NumberLauncherWindows
         If _workspace Is Nothing Then
             RestoreDashboardColumns()
+            _openInventoryForOro.Checked = _settings.OpenInventoryForMissingOro
             _launcherLogin.LoadAccounts(_settings)
         Else
             _settings.DashboardColumnOrder = Array.Empty(Of String)()
@@ -516,14 +533,38 @@ Partial Public Class SimpleKeyPresserForm
         _launcherWatch = Nothing
     End Sub
 
+    Private Shared Sub CancelRecoveryToken(ByRef source As CancellationTokenSource)
+        source?.Cancel()
+        source?.Dispose()
+        source = Nothing
+    End Sub
+
     Private Sub ClearRecoveries()
-        _recoveryCancel?.Cancel()
-        _recoveryCancel?.Dispose()
-        _recoveryCancel = Nothing
+        CancelRecoveryToken(_recoveryCancel)
+        CancelRecoveryToken(_freezeCancel)
         For Each recovery In _recoveries.Values
             recovery.Dispose()
         Next
         _recoveries.Clear()
+    End Sub
+
+    Private ReadOnly Property FreezePending As Boolean
+        Get
+            Return _boundLauncher IsNot Nothing AndAlso If(_workspace._recoveries.GetValueOrDefault(_boundLauncher.Number)?.FreezePending, False)
+        End Get
+    End Property
+
+    Private ReadOnly Property RespawnMonitoring As Boolean
+        Get
+            Return _running AndAlso _boundLauncher IsNot Nothing AndAlso _settings.AutoRespawn AndAlso Not LoginPending AndAlso
+                Not _disconnectActive AndAlso Not If(_map?.ReturnPolling(), False)
+        End Get
+    End Property
+
+    Private Sub AutoRespawnChanged()
+        If _boundLauncher Is Nothing Then Return
+        _workspace._recoveries.GetValueOrDefault(_boundLauncher.Number)?.ResetRespawn()
+        _map?.AutoRespawnChanged()
     End Sub
 
     Private Sub PollGameDialogs(windows As List(Of LauncherWindowNumbering.NumberedLauncher), paths As Dictionary(Of Long, String))
@@ -532,16 +573,24 @@ Partial Public Class SimpleKeyPresserForm
         Dim bySlot = windows.ToDictionary(Function(w) w.Number)
         For Each slot In _recoveries.Keys.ToArray()
             Dim monitor = _recoveries(slot)
-            Dim reconnect = _launcherLogin.ReconnectBox.Checked AndAlso paths.ContainsKey(slot) AndAlso _launcherLogin.IsSavedAccount(slot)
-            If reconnect AndAlso monitor.Clicked Then Continue For
-            If Not monitor.Clicked AndAlso (acceptParty OrElse reconnect) AndAlso monitor.Matches(bySlot.GetValueOrDefault(slot)) Then Continue For
+            Dim saved = paths.ContainsKey(slot) AndAlso _launcherLogin.IsSavedAccount(slot)
+            Dim reconnect = saved AndAlso _launcherLogin.ReconnectBox.Checked
+            Dim freeze = saved AndAlso _launcherLogin.FreezeBox.Checked
+            If Not freeze Then monitor.ResetFreeze()
+            If (reconnect AndAlso monitor.Clicked) OrElse (freeze AndAlso monitor.FreezePending) Then Continue For
+            Dim respawn = If(_sessions.GetValueOrDefault(slot)?.RespawnMonitoring, False)
+            If Not monitor.Clicked AndAlso (acceptParty OrElse reconnect OrElse respawn OrElse freeze) AndAlso monitor.Matches(bySlot.GetValueOrDefault(slot)) Then Continue For
             monitor.Dispose()
             _recoveries.Remove(slot)
         Next
         For Each window In windows
             Dim slot = window.Number
-            Dim reconnect = _launcherLogin.ReconnectBox.Checked AndAlso paths.ContainsKey(slot) AndAlso _launcherLogin.IsSavedAccount(slot)
-            If Not reconnect AndAlso Not acceptParty Then Continue For
+            Dim saved = paths.ContainsKey(slot) AndAlso _launcherLogin.IsSavedAccount(slot)
+            Dim reconnect = saved AndAlso _launcherLogin.ReconnectBox.Checked
+            Dim freeze = saved AndAlso _launcherLogin.FreezeBox.Checked
+            Dim game = _sessions.GetValueOrDefault(slot)
+            Dim respawn = If(game?.RespawnMonitoring, False)
+            If Not reconnect AndAlso Not acceptParty AndAlso Not respawn AndAlso Not freeze Then Continue For
             Try
                 Dim monitor As DisconnectRecovery = Nothing
                 If Not _recoveries.TryGetValue(slot, monitor) Then
@@ -549,14 +598,33 @@ Partial Public Class SimpleKeyPresserForm
                     _recoveries.Add(slot, monitor)
                 End If
                 If Not monitor.Matches(window) Then Continue For
-                Dim clicked = monitor.Poll(reconnect, acceptParty)
+                If freeze AndAlso Not monitor.Clicked Then
+                    Dim executable = If(window.LaunchedPath, _settings.LoginLauncherPath)
+                    If window.LaunchedPath Is Nothing OrElse String.Equals(paths(slot), executable, StringComparison.OrdinalIgnoreCase) Then
+                        Select Case monitor.PollFreeze(executable, _freezeCancel.Token)
+                            Case DisconnectRecovery.FreezeState.Closing
+                                If game IsNot Nothing AndAlso game.LoginPending Then
+                                    _loginCancellation.GetValueOrDefault(slot)?.Cancel()
+                                    game._entryConsidered = False
+                                End If
+                                _launcherLogin.SetSlotStatus(slot, "Game frozen · waiting for exit")
+                                Continue For
+                            Case DisconnectRecovery.FreezeState.Recovered
+                                _launcherLogin.SetSlotStatus(slot, "Game responding again")
+                            Case DisconnectRecovery.FreezeState.Failed
+                                _launcherLogin.SetSlotStatus(slot, "Could not close frozen game · check window")
+                        End Select
+                    End If
+                End If
+                Dim clicked = monitor.Poll(reconnect, acceptParty, respawn)
                 If clicked = DisconnectRecovery.DialogKind.Disconnect Then
                     _loginCancellation.GetValueOrDefault(slot)?.Cancel()
-                    Dim game = _sessions.GetValueOrDefault(slot)
                     If game IsNot Nothing AndAlso game._running Then game.StopPressing("Disconnected. Waiting for the game to close.")
                     _launcherLogin.SetSlotStatus(slot, "Accepted disconnect · waiting for exit")
                 ElseIf clicked = DisconnectRecovery.DialogKind.PartyInvite Then
                     _launcherLogin.SetSlotStatus(slot, "Party invitation accepted")
+                ElseIf clicked = DisconnectRecovery.DialogKind.Death Then
+                    _launcherLogin.SetSlotStatus(slot, "Respawn requested")
                 ElseIf monitor.ExitDelayed Then
                     _launcherLogin.SetSlotStatus(slot, "Game still open · check Aceptar")
                 End If
@@ -573,6 +641,11 @@ Partial Public Class SimpleKeyPresserForm
         _launcherWatch = New CancellationTokenSource()
         _launcherTimer.Start()
         Dim initialScan = ScanLaunchersAsync()
+    End Sub
+
+    Friend Sub LaunchSavedAccounts()
+        If _entryStoppedThrough > 0 Then Return
+        QueueLauncherAccounts(_settings.LauncherAccounts.Keys.OrderBy(Function(number) number).ToArray())
     End Sub
 
     Private Async Sub QueueLauncherAccounts(slots As Long())
@@ -609,21 +682,32 @@ Partial Public Class SimpleKeyPresserForm
                 Next
             End If
             If _recoveryCancel Is Nothing Then _recoveryCancel = New CancellationTokenSource()
-            Dim recoveryToken = _recoveryCancel.Token
-            Dim reopen = _recoveries.Where(Function(entry) paths.ContainsKey(entry.Key) AndAlso _launcherLogin.IsSavedAccount(entry.Key) AndAlso entry.Value.ReadyToLaunch).Select(Function(entry) entry.Key).ToArray()
-            Dim reserved = _recoveries.Where(Function(entry) entry.Value.Clicked).Select(Function(entry) entry.Key).ToArray()
-            Dim requested = If(slots, Array.Empty(Of Long)()).Except(reserved).Union(reopen).ToArray()
-            Dim result = Await Task.Run(Function() _launcherNumbers.Scan(token, assignNumbers:=numbering, launchSlots:=requested, reservedSlots:=reserved,
+            If _freezeCancel Is Nothing Then _freezeCancel = New CancellationTokenSource()
+            Dim reopen = _recoveries.Where(Function(entry) paths.ContainsKey(entry.Key) AndAlso _launcherLogin.IsSavedAccount(entry.Key) AndAlso
+                entry.Value.ReadyToLaunch AndAlso If(entry.Value.FreezePending, _launcherLogin.FreezeBox.Checked, _launcherLogin.ReconnectBox.Checked)).
+                ToDictionary(Function(entry) entry.Key, Function(entry) If(entry.Value.FreezePending, _freezeCancel.Token, _recoveryCancel.Token))
+            Dim reserved = _recoveries.Where(Function(entry) entry.Value.Clicked OrElse entry.Value.FreezePending).Select(Function(entry) entry.Key).ToArray()
+            Dim requested = If(slots, Array.Empty(Of Long)()).Except(reserved).Union(reopen.Keys).ToArray()
+            Dim processName = If(String.IsNullOrWhiteSpace(executable), "HTLauncher", Path.GetFileNameWithoutExtension(executable))
+            Dim result = Await Task.Run(Function() _launcherNumbers.Scan(token, processName:=processName, assignNumbers:=numbering, launchSlots:=requested, reservedSlots:=reserved,
                 launcherPaths:=paths, sourceExecutable:=executable, startInstance:=Function(slot)
-                    If reopen.Contains(slot) AndAlso recoveryToken.IsCancellationRequested Then Throw New IOException("Reconnect canceled.")
+                    Dim recoveryToken As CancellationToken
+                    If reopen.TryGetValue(slot, recoveryToken) AndAlso recoveryToken.IsCancellationRequested Then Throw New IOException("Recovery canceled.")
                     Dim path As String = Nothing
                     If Not paths.TryGetValue(slot, path) Then Throw New IOException("Check the launcher path and process name.")
                     Return ProcessRenameService.StartLauncher(executable, path)
                 End Function))
             If token.IsCancellationRequested OrElse IsDisposed OrElse Disposing Then Return
-            For Each slot In reopen
-                Dim monitor As DisconnectRecovery = Nothing
-                If _recoveries.Remove(slot, monitor) Then monitor.Dispose()
+            For Each slot In reopen.Keys
+                Dim monitor = _recoveries.GetValueOrDefault(slot)
+                If monitor Is Nothing Then Continue For
+                Dim status = result.LaunchStatus.GetValueOrDefault(slot)
+                If status = "Starting" OrElse status = "Already open or starting" Then
+                    _recoveries.Remove(slot)
+                    monitor.Dispose()
+                Else
+                    monitor.DeferRelaunch()
+                End If
             Next
             _numberLaunchers.Text = If(result.FailedCount = 0, NumberLaunchersLabel,
                 NumberLaunchersLabel & " — could not rename a window")
@@ -636,12 +720,7 @@ Partial Public Class SimpleKeyPresserForm
                 Dim started = result.LaunchStatus.Values.Where(Function(status) status = "Starting").Count()
                 _launcherLogin.SetNotice($"Started {started} of {slots.Length} requested. See each window’s status.")
             End If
-            For Each launcher In result.NewLaunchers
-                Dim encrypted As String = Nothing
-                If launcher.Started >= _watchStarted AndAlso _settings.LauncherAccounts.TryGetValue(launcher.Number, encrypted) Then
-                    RunLauncherLogin(launcher, encrypted, token)
-                End If
-            Next
+            CheckLoginWindows(result, slots, token, AddressOf CharacterEntry.RunAsync)
             PollGameDialogs(result.OpenWindows, paths)
         Catch ex As ComponentModel.Win32Exception
             If Not token.IsCancellationRequested Then _numberLaunchers.Text = NumberLaunchersLabel & " — scan unavailable"
@@ -651,24 +730,106 @@ Partial Public Class SimpleKeyPresserForm
         End Try
     End Function
 
-    Private Async Sub RunLauncherLogin(launcher As LauncherWindowNumbering.NumberedLauncher, encrypted As String, token As CancellationToken)
-        Dim loginCancel = CancellationTokenSource.CreateLinkedTokenSource(token)
-        _loginCancellation(launcher.Number) = loginCancel
-        _loginWindows(launcher.Number) = launcher
-        Try
-            _launcherLogin.SetSlotStatus(launcher.Number, "Waiting for game")
-            Dim sent = Await LauncherLogin.SendAsync(launcher, If(launcher.LaunchedPath, _settings.LoginLauncherPath), encrypted, loginCancel.Token)
-            If Not IsDisposed AndAlso Not token.IsCancellationRequested AndAlso _loginWindows.GetValueOrDefault(launcher.Number) Is launcher Then
-                _launcherLogin.SetSlotStatus(launcher.Number, If(sent, "Sequence sent", "Check launcher"))
+    Private Sub CheckLoginWindows(result As LauncherWindowNumbering.ScanResult, requested As Long(), token As CancellationToken,
+                                  verify As Func(Of LauncherWindowNumbering.NumberedLauncher, String, CancellationToken, Task(Of String)))
+        For Each window In result.OpenWindows
+            Dim slot = window.Number
+            Dim game = _sessions.GetValueOrDefault(slot)
+            Dim encrypted As String = Nothing
+            If game Is Nothing OrElse Not _settings.LauncherAccounts.TryGetValue(slot, encrypted) Then Continue For
+            If game.FreezePending Then Continue For
+            Dim retry = requested IsNot Nothing AndAlso requested.Contains(slot)
+            If game._entryConsidered AndAlso Not retry Then Continue For
+            game._entryConsidered = True
+            If _reconnectPaused OrElse (Not retry AndAlso window.Started <= _entryStoppedThrough) OrElse
+                game._running OrElse game.LoginPending Then Continue For
+            ' Existing numbered windows can already be in the world. Only newly discovered
+            ' processes launched during this watch should receive credentials and the login Enters.
+            Dim needsLogin = window.Started >= _watchStarted AndAlso result.NewLaunchers.Contains(window)
+            If Not needsLogin AndAlso String.IsNullOrWhiteSpace(game._settings.ExpectedCharacterName) Then
+                game._entryWaitingForCharacter = True
+                _launcherLogin.SetSlotStatus(slot, "Set the usual character in Profile")
+                Continue For
             End If
-        Catch ex As OperationCanceledException
-            If Not IsDisposed AndAlso _loginWindows.GetValueOrDefault(launcher.Number) Is launcher AndAlso
-                Not If(_recoveries.GetValueOrDefault(launcher.Number)?.Clicked, False) Then _launcherLogin.SetSlotStatus(launcher.Number, "Canceled")
+            RunLauncherLogin(game, If(needsLogin, encrypted, Nothing), token, verify)
+        Next
+    End Sub
+
+    Private ReadOnly Property LoginPending As Boolean
+        Get
+            Return _boundLauncher IsNot Nothing AndAlso _loginWindows.GetValueOrDefault(_boundLauncher.Number) Is _boundLauncher
+        End Get
+    End Property
+
+    Private Async Sub RunLauncherLogin(game As SimpleKeyPresserForm, encrypted As String, token As CancellationToken,
+                                       verify As Func(Of LauncherWindowNumbering.NumberedLauncher, String, CancellationToken, Task(Of String)))
+        Dim launcher = game._boundLauncher
+        Dim slot = launcher.Number
+        game._entryWaitingForCharacter = False
+        Dim loginCancel = CancellationTokenSource.CreateLinkedTokenSource(token)
+        _loginCancellation(slot) = loginCancel
+        _loginWindows(slot) = launcher
+        game.UpdateRunButtons()
+        UpdateRunButtons()
+        Dim startVerified As Boolean
+        Try
+            If encrypted IsNot Nothing Then
+                Dim executable = _settings.LoginLauncherPath
+                If launcher.LaunchedPath IsNot Nothing Then
+                    executable = ProcessRenameService.LauncherPath(executable, slot, _settings.LauncherProcessNames.GetValueOrDefault(slot))
+                    If Not String.Equals(executable, launcher.LaunchedPath, StringComparison.OrdinalIgnoreCase) Then
+                        _launcherLogin.SetSlotStatus(slot, "Launcher name belongs to a different slot")
+                        Return
+                    End If
+                End If
+                _launcherLogin.SetSlotStatus(slot, "Waiting for game")
+                Dim sent = Await LauncherLogin.SendAsync(launcher, executable, encrypted, loginCancel.Token,
+                    sendFollowUp:=String.IsNullOrWhiteSpace(game._settings.ExpectedCharacterName))
+                loginCancel.Token.ThrowIfCancellationRequested()
+                If Not sent Then
+                    _launcherLogin.SetSlotStatus(slot, "Check launcher")
+                    Return
+                End If
+            End If
+            Dim expected = game._settings.ExpectedCharacterName
+            If String.IsNullOrWhiteSpace(expected) Then
+                game._entryWaitingForCharacter = True
+                _launcherLogin.SetSlotStatus(slot, "Set the usual character in Profile")
+                Return
+            End If
+            _launcherLogin.SetSlotStatus(slot, "Checking for " & expected)
+            Dim issue = Await verify(launcher, expected, loginCancel.Token)
+            loginCancel.Token.ThrowIfCancellationRequested()
+            If game.IsDisposed OrElse _sessions.GetValueOrDefault(slot) IsNot game Then Return
+            If Not String.Equals(expected, game._settings.ExpectedCharacterName, StringComparison.Ordinal) Then
+                _launcherLogin.SetSlotStatus(slot, "Character changed · launch again")
+            ElseIf issue Is Nothing OrElse issue.Length > 0 Then
+                _launcherLogin.SetSlotStatus(slot, If(issue, "Character could not be verified"))
+            Else
+                startVerified = True
+            End If
+        Catch ex As Exception When loginCancel.IsCancellationRequested OrElse TypeOf ex Is OperationCanceledException
+            If Not IsDisposed AndAlso Not Disposing AndAlso _sessions.GetValueOrDefault(slot) Is game AndAlso
+                _loginCancellation.GetValueOrDefault(slot) Is loginCancel AndAlso
+                Not If(_recoveries.GetValueOrDefault(slot)?.Clicked, False) Then _launcherLogin.SetSlotStatus(slot, "Canceled")
+        Catch ex As Exception
+            If Not IsDisposed AndAlso Not Disposing AndAlso _sessions.GetValueOrDefault(slot) Is game AndAlso
+                _loginCancellation.GetValueOrDefault(slot) Is loginCancel Then _launcherLogin.SetSlotStatus(slot, "Could not check game window")
         Finally
-            If _loginCancellation.GetValueOrDefault(launcher.Number) Is loginCancel Then _loginCancellation.Remove(launcher.Number)
+            If _loginCancellation.GetValueOrDefault(slot) Is loginCancel Then
+                _loginWindows.Remove(slot)
+                _loginCancellation.Remove(slot)
+            End If
             loginCancel.Dispose()
-            If _loginWindows.GetValueOrDefault(launcher.Number) Is launcher Then _loginWindows.Remove(launcher.Number)
+            If Not IsDisposed AndAlso Not Disposing AndAlso _sessions.GetValueOrDefault(slot) Is game Then
+                game.UpdateRunButtons()
+                UpdateRunButtons()
+            End If
         End Try
+        If startVerified Then
+            game.StartPressing()
+            _launcherLogin.SetSlotStatus(slot, If(game._running, "Running · " & game._settings.ExpectedCharacterName, game._status.Text))
+        End If
     End Sub
 
     Private Sub SaveLauncherAccounts()
@@ -807,7 +968,7 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub TogglePressing()
         If _pickingPixel OrElse IsDisposed OrElse Disposing Then Return
-        If _running Then
+        If _running OrElse LoginPending Then
             StopPressing("Stopped.")
         Else
             StartPressing()
@@ -881,10 +1042,12 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub CaptureSettings()
         If _accountList IsNot Nothing Then
+            _settings.OpenInventoryForMissingOro = _openInventoryForOro.Checked
             _settings.DashboardColumnOrder = _accountList.Columns.Cast(Of ColumnHeader)().OrderBy(Function(c) c.DisplayIndex).Select(Function(c) c.Name).ToArray()
         End If
         If _launcherLogin IsNot Nothing Then
             _settings.ReopenDisconnectedAccounts = _launcherLogin.ReconnectBox.Checked
+            _settings.ReopenFrozenAccounts = _launcherLogin.FreezeBox.Checked
             _settings.AcceptPartyInvitations = _launcherLogin.PartyInviteBox.Checked
         End If
         _settings.BackgroundMode = _background.Checked
@@ -966,7 +1129,7 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Private Sub StartPressing()
-        If _running OrElse _pickingPixel Then Return
+        If _running OrElse _pickingPixel OrElse LoginPending Then Return
         If _followHud.Checked AndAlso _observedHud IsNot Nothing Then ApplyObservedHud()
         CaptureSettings()
         Dim selected = TryCast(_targets.SelectedItem, WindowChoice)
@@ -975,8 +1138,9 @@ Partial Public Class SimpleKeyPresserForm
             Return
         End If
         Dim textEnabled = Enumerable.Range(0, 4).Any(AddressOf _settings.TextWatch.Active)
-        If Not textEnabled AndAlso Not _settings.Rules.Any(Function(rule) rule.Enabled) AndAlso Not PixelRules().Any(Function(rule) rule.NeedsSample()) Then
-            _status.Text = "Enable a key, pixel check or text trigger, or mark a bar area to monitor."
+        If Not (_boundLauncher IsNot Nothing AndAlso _settings.AutoRespawn) AndAlso Not OroRecoveryEnabled AndAlso Not textEnabled AndAlso
+            Not _settings.Rules.Any(Function(rule) rule.Enabled) AndAlso Not PixelRules().Any(Function(rule) rule.NeedsSample()) Then
+            _status.Text = "Enable an action or mark a bar area to monitor."
             Return
         End If
         Dim buffs = _settings.BuffRules()
@@ -1057,6 +1221,9 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Private Sub StopPressing(message As String)
+        If _boundLauncher IsNot Nothing Then _workspace._recoveries.GetValueOrDefault(_boundLauncher.Number)?.ResetRespawn()
+        _entryWaitingForCharacter = False
+        If LoginPending Then _workspace._loginCancellation.GetValueOrDefault(_boundLauncher.Number)?.Cancel()
         _timer.Stop()
         ReleaseTextSession()
         ReleaseBackgroundCapture()
@@ -1125,6 +1292,15 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub OnTimerTick(sender As Object, e As EventArgs)
         If Not _running Then Return
+        If FreezePending Then
+            If _wasReady Then
+                PausePixelChecks("Waiting for frozen game to close.")
+                InterruptText()
+                _wasReady = False
+            End If
+            _status.Text = "Waiting for frozen game to close."
+            Return
+        End If
         If _map IsNot Nothing AndAlso _map.BlocksCombat Then
             If _wasReady Then
                 PausePixelChecks("Combat paused for respawn recovery.")
@@ -1162,6 +1338,7 @@ Partial Public Class SimpleKeyPresserForm
         End If
         Dim now = _clock.ElapsedMilliseconds
         If Not _wasReady Then
+            _oroWaitFrom = Environment.TickCount64
             _dashboardBars.Reset()
             _schedule.Reset(now)
             _wasReady = True
@@ -1177,7 +1354,9 @@ Partial Public Class SimpleKeyPresserForm
             If Not SendRecovery(_settings.ManaPixel, False) Then Return
         End If
         If Not _pauseBuffs AndAlso Not SendDueBuff(now) Then Return
-        If Not CheckTextTriggers(now) OrElse _pauseRepeats Then Return
+        If Not CheckTextTriggers(now) Then Return
+        CheckMissingOro(Environment.TickCount64)
+        If _pauseRepeats Then Return
         ' Each enabled key may fire once per tick, including keys with equal intervals.
         For index = 1 To KeyPresserSettings.SupportedKeys.Count
             Dim key = _schedule.NextDueKey(now, ReservedKeys(now))
@@ -1654,13 +1833,15 @@ Partial Public Class SimpleKeyPresserForm
                 Case ToggleHotkeyId
                     HotkeyController().TogglePressing()
                 Case StopHotkeyId
+                    _entryStoppedThrough = DateTime.UtcNow.Ticks
                     _reconnectPaused = True
-                    _launcherLogin?.SetNotice("Disconnect and party monitoring paused. Start a bot or launch an account to resume.")
+                    _launcherLogin?.SetNotice("Game recovery and party monitoring paused. Start a bot or launch an account to resume.")
                     If _launcherWatch IsNot Nothing Then UpdateLauncherWatch()
                     If _running Then StopPressing("Stopped with F10.")
                     For Each game In _sessions.Values
+                        game._entryWaitingForCharacter = False
                         game._map?.Halt("Navigation stopped.")
-                        If game._running Then game.StopPressing("Stopped with F10.")
+                        If game._running OrElse game.LoginPending Then game.StopPressing("Stopped with F10.")
                     Next
             End Select
         End If

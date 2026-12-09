@@ -2,8 +2,35 @@ Imports System.IO
 Imports System.Runtime.InteropServices
 Imports System.Text.Json
 
+Friend Class CharacterNameConfirmation
+    Private _name As String
+    Private _observedAt As Long
+
+    Friend Sub Reset()
+        _name = Nothing
+        _observedAt = 0
+    End Sub
+
+    Friend Function Observe(name As String, observedAt As Long, now As Long) As Boolean
+        ' HUD reads are scheduled five seconds apart. Ignore stale, repeated or missing frames.
+        If Not KeyPresserSettings.IsCharacterName(name) OrElse observedAt <= 0 OrElse observedAt > now OrElse now - observedAt > 6000 Then
+            Reset()
+            Return False
+        End If
+        Dim confirmed = String.Equals(name, _name, StringComparison.Ordinal) AndAlso
+            observedAt > _observedAt AndAlso observedAt - _observedAt <= 12000
+        _name = name
+        _observedAt = observedAt
+        Return confirmed
+    End Function
+End Class
+
 Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _nickname As New TextBox With {.Width = 225, .MaxLength = 32, .AccessibleName = "Profile nickname"}
+    Private ReadOnly _expectedCharacter As New TextBox With {.Width = 225, .MaxLength = 32, .AccessibleName = "Character to select on launch"}
+    Private ReadOnly _autoRespawn As New CheckBox With {.Text = "Auto-respawn on death", .AutoSize = True,
+        .AccessibleDescription = "Click Aceptar on the death warning to return this character to its last saved location."}
+    Private ReadOnly _learnCharacter As New CharacterNameConfirmation()
     Private ReadOnly _restoreProfile As New ModernButton With {.AutoSize = True, .Text = "Restore profile…"}
     Private _accountList As ListView
     Private _sizingDashboardColumn As Boolean
@@ -17,6 +44,9 @@ Partial Public Class SimpleKeyPresserForm
     Private _oro As Long?
     Private ReadOnly _oroProgress As New OroProgress
     Private _oroReadAt As Long
+    Private _openInventoryForOro As CheckBox
+    Private Const OroInventoryDelayMs As Long = 180000
+    Private _oroWaitFrom As Long
     Private _nextCharacterRead As Long
     Private _observedHud As HudBarProposal
     Private ReadOnly _dashboardBars As New DashboardBarActivity
@@ -26,14 +56,39 @@ Partial Public Class SimpleKeyPresserForm
     Private _flashTimer As System.Windows.Forms.Timer
     Private _flashLit As Boolean
 
+    Private Sub LearnExpectedCharacter(detected As CharacterNameReader.HudReading, now As Long)
+        If _boundLauncher Is Nothing OrElse _settings.ExpectedCharacterName.Length > 0 Then Return
+        If _expectedCharacter.Focused OrElse _expectedCharacter.Text.Length > 0 Then
+            _learnCharacter.Reset()
+            Return
+        End If
+        Dim name = If(detected?.Panel Is Nothing, Nothing, detected.CharacterName)
+        If Not _learnCharacter.Observe(name, If(detected?.ObservedAt, 0), now) Then Return
+        _settings.ExpectedCharacterName = name
+        If SaveSettings() Then
+            _expectedCharacter.Text = name
+            RetryEntryWithSavedCharacter()
+        Else
+            _settings.ExpectedCharacterName = ""
+        End If
+    End Sub
+
+    Private Sub RetryEntryWithSavedCharacter()
+        If Not _entryWaitingForCharacter OrElse _settings.ExpectedCharacterName.Length = 0 Then Return
+        _entryWaitingForCharacter = False
+        _entryConsidered = False
+    End Sub
+
     Private Sub PollCharacterHud()
         Dim now = Environment.TickCount64
         If _characterRead IsNot Nothing AndAlso _characterRead.IsCompleted Then
+            Dim completed = If(_characterRead.IsCompletedSuccessfully, _characterRead.Result, Nothing)
+            LearnExpectedCharacter(completed, now)
             _oro = Nothing
             _characterName = ""
             _observedHud = Nothing
-            If _characterRead.IsCompletedSuccessfully AndAlso _characterRead.Result IsNot Nothing Then
-                Dim detected = _characterRead.Result
+            If completed IsNot Nothing Then
+                Dim detected = completed
                 _characterName = detected.CharacterName
                 If _characterName.Length > 0 AndAlso _characterName <> _dashboardCharacter Then
                     If _dashboardCharacter.Length > 0 Then _dashboardBars.Reset()
@@ -47,6 +102,7 @@ Partial Public Class SimpleKeyPresserForm
                 End If
                 _oro = detected.Oro
                 _oroReadAt = detected.ObservedAt
+                If _oro.HasValue Then _oroWaitFrom = Math.Max(_oroWaitFrom, detected.ObservedAt)
             End If
             _oroProgress.Observe(_characterName, _oro, _oroReadAt)
             _characterRead = Nothing
@@ -56,6 +112,23 @@ Partial Public Class SimpleKeyPresserForm
             Dim window = _boundLauncher
             _characterRead = Task.Run(Function() CharacterNameReader.Read(window))
         End If
+    End Sub
+
+    Private ReadOnly Property OroRecoveryEnabled As Boolean
+        Get
+            Return _boundLauncher IsNot Nothing AndAlso _workspace._openInventoryForOro.Checked
+        End Get
+    End Property
+
+    Private Sub CheckMissingOro(now As Long)
+        If Not OroRecoveryEnabled OrElse now - _oroWaitFrom <= OroInventoryDelayMs Then Return
+        If _disconnectActive OrElse NativeMethods.IsIconic(_target.Handle) Then Return
+        _oroWaitFrom = now
+        Dim reason As String = Nothing
+        Dim sent = If(_settings.BackgroundMode,
+            KeyPresserInput.TryPressBackgroundKey(_target.Handle, _target.ProcessId, CUInt(Keys.I), reason),
+            KeyPresserInput.TryPressForegroundKey(_target.Handle, _target.ProcessId, CUInt(Keys.I), reason))
+        If Not sent Then _status.Text = "Could not open inventory for Oro. " & reason
     End Sub
 
     Private Shared Function SameHudBar(existing As BarCalibration, detected As BarCalibration) As Boolean
@@ -210,6 +283,8 @@ Partial Public Class SimpleKeyPresserForm
         _loadingUi = True
         Try
             _nickname.Text = _settings.Nickname
+            _expectedCharacter.Text = _settings.ExpectedCharacterName
+            _autoRespawn.Checked = _settings.AutoRespawn
             LoadTextControls(_settings.TextWatch)
             _criticalWatch.LoadRule(_settings.CriticalPixel)
             _healthWatch.LoadRule(_settings.HealthPixel)
@@ -244,6 +319,20 @@ Partial Public Class SimpleKeyPresserForm
         layout.Controls.Add(New Label With {.Text = If(_boundLauncher Is Nothing, "General profile nickname",
             $"Nickname for account {_boundLauncher?.Number}"), .AutoSize = True})
         layout.Controls.Add(_nickname)
+        If _boundLauncher IsNot Nothing Then
+            layout.Controls.Add(New Label With {.Text = "Character to select on launch", .AutoSize = True})
+            layout.Controls.Add(_expectedCharacter)
+            layout.Controls.Add(New Label With {.Text = "Enter the exact name and choose Save profile, or leave it empty to learn from the game HUD.",
+                .MaximumSize = New Size(490, 0), .AutoSize = True})
+            layout.Controls.Add(_autoRespawn)
+            _optionTips.SetToolTip(_autoRespawn, _autoRespawn.AccessibleDescription)
+            AddHandler _autoRespawn.CheckedChanged, Sub()
+                                                        If _loadingUi Then Return
+                                                        _settings.AutoRespawn = _autoRespawn.Checked
+                                                        AutoRespawnChanged()
+                                                        SaveSettings()
+                                                    End Sub
+        End If
         layout.Controls.Add(actions)
         layout.Controls.Add(New Label With {.Text = "Backups include this profile’s nickname, keys, timers and pixel rules. Login details stay on this PC.",
             .MaximumSize = New Size(490, 0), .AutoSize = True})
@@ -260,14 +349,33 @@ Partial Public Class SimpleKeyPresserForm
                                               UpdateProfileCaption()
                                               QueueSettingsSave()
                                           End Sub
-        AddHandler save.Click, Sub()
-                                   If SaveSettings() Then _status.Text = AccountLabel() & " profile saved."
-                               End Sub
+        AddHandler save.Click, Sub() SaveEditedProfile()
         AddHandler export.Click, Sub() TransferProfile(False)
         AddHandler _restoreProfile.Click, Sub() TransferProfile(True)
         page.Controls.Add(layout)
         Return page
     End Function
+
+    Private Sub SaveEditedProfile()
+        Dim previous = _settings.ExpectedCharacterName
+        If _boundLauncher IsNot Nothing Then
+            Dim name = _expectedCharacter.Text.Trim()
+            If name.Length > 0 AndAlso Not KeyPresserSettings.IsCharacterName(name) Then
+                _status.Text = "Use letters, numbers, underscores or hyphens for the character name."
+                _expectedCharacter.Focus()
+                Return
+            End If
+            _settings.ExpectedCharacterName = name
+            _expectedCharacter.Text = name
+            _learnCharacter.Reset()
+        End If
+        If SaveSettings() Then
+            If Not String.Equals(previous, _settings.ExpectedCharacterName, StringComparison.Ordinal) Then RetryEntryWithSavedCharacter()
+            _status.Text = AccountLabel() & " profile saved."
+        Else
+            _settings.ExpectedCharacterName = previous
+        End If
+    End Sub
 
     Private Sub TransferProfile(restore As Boolean)
         If restore AndAlso (_running OrElse _pickingPixel) Then Return
@@ -283,8 +391,10 @@ Partial Public Class SimpleKeyPresserForm
             Try
                 If restore Then
                     If _running OrElse _pickingPixel Then Return
+                    Dim wasAutoRespawn = _settings.AutoRespawn
                     ProfileBackup.Restore(picker.FileName, _settings)
                     LoadProfileControls()
+                    If _boundLauncher IsNot Nothing AndAlso wasAutoRespawn <> _settings.AutoRespawn Then AutoRespawnChanged()
                     If SaveSettings() Then _status.Text = AccountLabel() & " profile restored."
                 Else
                     CaptureSettings()
@@ -345,6 +455,14 @@ Partial Public Class SimpleKeyPresserForm
         AddHandler _jumpToGame.Click, AddressOf ActivateDashboardGame
         AddHandler _accountList.ItemActivate, AddressOf ActivateDashboardGame
         actions.Controls.AddRange({_jumpToGame, grid, split})
+        _openInventoryForOro = New CheckBox With {.Text = "Press I after 3 min without Oro", .AutoSize = True, .Anchor = AnchorStyles.Left}
+        actions.Controls.Add(_openInventoryForOro)
+        AddHandler _openInventoryForOro.CheckedChanged, Sub()
+            For Each session In _sessions.Values
+                session._oroWaitFrom = Environment.TickCount64
+            Next
+            QueueSettingsSave()
+        End Sub
         AddHandler grid.Click, Sub() TileGames(False)
         AddHandler split.Click, Sub() TileGames(True)
         AddHandler page.VisibleChanged, Sub()
@@ -487,7 +605,6 @@ Partial Public Class SimpleKeyPresserForm
         If _accountList Is Nothing OrElse Not _accountList.Visible Then Return
         Dim slots As New SortedSet(Of Long)(_sessions.Keys)
         slots.UnionWith(_settings.LauncherAccounts.Keys)
-        slots.UnionWith(_knownNicknames.Keys)
         ' Launcher slots start at one. Include General when it controls a manual target.
         Dim manual = _running OrElse TypeOf _targets.SelectedItem Is WindowChoice
         If manual Then slots.Add(0)
@@ -517,11 +634,12 @@ Partial Public Class SimpleKeyPresserForm
                 caption = game.DashboardAccountLabel()
                 status = If(game._disconnectActive, "Reconnect", If(_loginWindows.ContainsKey(slot), "Logging in",
                     If(game._running, If(game._wasReady, "Running", "Waiting"), If(info.Activity = "ERROR", "Error", "Stopped"))))
+                If game.FreezePending Then status = "Restarting"
                 If status = "Running" Then runningCount += 1
                 If game._disconnectActive Then reconnectCount += 1
                 elapsed = DashboardDuration(info.Elapsed)
             Else
-                If Not _knownNicknames.ContainsKey(slot) OrElse _knownNicknames(slot) Is Nothing Then
+                If Not _knownNicknames.ContainsKey(slot) Then
                     Dim path = IO.Path.Combine(IO.Path.GetDirectoryName(_settingsPath), "games", id & ".json")
                     Try
                         _knownNicknames(slot) = KeyPresserSettings.Load(path).Nickname

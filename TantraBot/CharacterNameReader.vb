@@ -11,7 +11,7 @@ Friend Module CharacterNameReader
     Private Const TextWidth As Integer = 160
     Private Const TextTop As Integer = 3
     Private Const TextHeight As Integer = 13
-    Private ReadOnly Glyphs As New Lazy(Of Dictionary(Of String, String))(AddressOf LoadGlyphs)
+    Friend ReadOnly Glyphs As New Lazy(Of Dictionary(Of String, String))(AddressOf LoadGlyphs)
 
     Private Function LoadGlyphs() As Dictionary(Of String, String)
         ' Each four-digit hex column encodes the ink at the HUD baseline in 11-pixel Arial.

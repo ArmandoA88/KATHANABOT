@@ -2,6 +2,7 @@ Imports System.Diagnostics
 Imports System.Drawing
 Imports System.IO
 Imports System.Reflection
+Imports System.Runtime.InteropServices
 Imports System.Threading
 Imports System.Windows.Forms
 Imports TantraBot
@@ -9,6 +10,49 @@ Imports TantraBot
 Friend Module DisconnectChecks
     Private Const Members As BindingFlags = BindingFlags.NonPublic Or BindingFlags.Instance
     Private Const Slot As Long = 76001
+
+    <DllImport("user32.dll", EntryPoint:="CreateWindowExW", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Private Function CreateWindowEx(styles As Integer, className As String, title As String, windowStyle As UInteger,
+                                    x As Integer, y As Integer, width As Integer, height As Integer,
+                                    parent As IntPtr, id As IntPtr, instance As IntPtr, data As IntPtr) As IntPtr
+    End Function
+
+    <DllImport("user32.dll")>
+    Private Function DestroyWindow(handle As IntPtr) As Boolean
+    End Function
+
+    <DllImport("user32.dll", EntryPoint:="SetWindowTextW", CharSet:=CharSet.Unicode)>
+    Private Function SetWindowText(handle As IntPtr, title As String) As Boolean
+    End Function
+
+    Public Sub CheckExpiredDialog(check As Action(Of Boolean, String))
+        ' A native, non-activating fixture outside the desktop, with the numbered game caption.
+        Dim dialog = CreateWindowEx(&H8000080, "#32770", Slot.ToString(), &H90000000UI, -20000, -20000, 330, 105,
+                                    IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero)
+        If dialog = IntPtr.Zero Then Throw New System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error())
+        Try
+            Dim label = CreateWindowEx(0, "Static", "Session details", &H50000000UI, 3, 3, 315, 25, dialog, New IntPtr(100), IntPtr.Zero, IntPtr.Zero)
+            Dim button = CreateWindowEx(0, "Button", "OK", &H50000000UI, 235, 65, 75, 24, dialog, New IntPtr(1), IntPtr.Zero, IntPtr.Zero)
+            check(button <> IntPtr.Zero AndAlso label <> IntPtr.Zero AndAlso DisconnectRecovery.FindExpiryButton(dialog, Environment.ProcessId) = IntPtr.Zero,
+                  "A numbered native dialog with an unrelated OK stays open")
+            SetWindowText(label, "El tiempo de Juego se a excedido, el Juego a terminado")
+            check(DisconnectRecovery.FindExpiryButton(dialog, Environment.ProcessId) = button AndAlso
+                  DisconnectRecovery.FindExpiryButton(dialog, Environment.ProcessId + 1) = IntPtr.Zero, "The exact game-expired message identifies only its own native OK")
+            Dim other = CreateWindowEx(0, "Button", "Cancel", &H50000000UI, 130, 65, 75, 24, dialog, New IntPtr(2), IntPtr.Zero, IntPtr.Zero)
+            check(DisconnectRecovery.FindExpiryButton(dialog, Environment.ProcessId) = IntPtr.Zero, "An expiry-shaped dialog with another choice is left alone")
+            DestroyWindow(other)
+            Using instance = Process.GetCurrentProcess(),
+                  monitor As New DisconnectRecovery(New LauncherWindowNumbering.NumberedLauncher With {
+                      .Number = Slot, .Pid = instance.Id, .Started = instance.StartTime.ToUniversalTime().Ticks, .Handle = dialog})
+                check(monitor.Poll(False, False) = DisconnectRecovery.DialogKind.None AndAlso Not monitor.Clicked, "Turning off reconnect leaves the native expiry dialog open")
+                check(monitor.Poll(True, False) = DisconnectRecovery.DialogKind.None AndAlso
+                      monitor.Poll(True, False) = DisconnectRecovery.DialogKind.Disconnect AndAlso monitor.Clicked AndAlso Not monitor.ReadyToLaunch,
+                      "Two verified expiry observations click OK once and wait for the original process to exit")
+            End Using
+        Finally
+            DestroyWindow(dialog)
+        End Try
+    End Sub
 
     Private Class DialogGame
         Inherits Form
@@ -94,6 +138,7 @@ Friend Module DisconnectChecks
     End Sub
 
     Public Sub Run(check As Action(Of Boolean, String))
+        CheckExpiredDialog(check)
         Dim classifier = GetType(SimpleKeyPresserForm).Assembly.GetType("TantraBot.DisconnectRecovery").
             GetMethod("Classify", BindingFlags.NonPublic Or BindingFlags.Static)
         Dim classify As Func(Of String, String) = Function(message) classifier.Invoke(Nothing, {message}).ToString()

@@ -1,0 +1,44 @@
+Imports System.Drawing
+Imports TantraBot
+
+Friend Module DeathDialogChecks
+    Public Sub Run(check As Action(Of Boolean, String))
+        Using stream = GetType(DeathDialogChecks).Assembly.GetManifestResourceStream("DeathDialogSample.png"),
+              sample As New Bitmap(stream)
+            Dim client As New Size(1024, 768)
+            Dim full = SampleFrame(sample, client, New Rectangle(Point.Empty, client), Point.Empty)
+            Dim expected As New Point(595, 424)
+            check(DeathDialogReader.FindButton(full).Equals(expected), "The complete Spanish death warning locates its Aceptar in client coordinates")
+
+            Dim larger As New Size(1366, 768), offset As New Point(2, -1)
+            Dim center As New Rectangle(larger.Width \ 2 - 260, larger.Height \ 2 - 125, 520, 250)
+            Dim cropped = SampleFrame(sample, larger, center, offset)
+            check(DeathDialogReader.FindButton(cropped).Equals(New Point(768, 423)), "The monitor's centered crop locates a slightly shifted death dialog on a wider client")
+            Dim small = SampleFrame(sample, client, DeathDialogReader.CaptureArea(client), Point.Empty)
+            check(DeathDialogReader.FindButton(small).Equals(expected), "The compact capture returns the same client coordinates")
+
+            Dim missingText = SampleFrame(sample, client, New Rectangle(Point.Empty, client), Point.Empty)
+            For y = 370 To 386
+                Array.Clear(missingText.Pixels, y * client.Width + 588, 64)
+            Next
+            check(Not DeathDialogReader.FindButton(missingText).HasValue, "Aceptar and a partial death message do not confirm respawn")
+            For y = 417 To 431
+                Array.Clear(full.Pixels, y * client.Width + 574, 45)
+            Next
+            check(Not DeathDialogReader.FindButton(full).HasValue, "The complete warning requires the Aceptar label beneath it")
+            check(Not DeathDialogReader.FindButton(Nothing).HasValue, "A missing frame produces no respawn click")
+        End Using
+    End Sub
+
+    Private Function SampleFrame(sample As Bitmap, client As Size, area As Rectangle, offset As Point) As GameTextReading
+        Dim frame As New GameTextReading With {.ClientSize = client, .CapturedArea = area, .Pixels = New Integer(area.Width * area.Height - 1) {}}
+        Dim left = client.Width \ 2 - 165 + offset.X, top = client.Height \ 2 - 64 + offset.Y
+        Dim copy = Rectangle.Intersect(area, New Rectangle(left, top, sample.Width, sample.Height))
+        For y = copy.Top To copy.Bottom - 1
+            For x = copy.Left To copy.Right - 1
+                frame.Pixels((y - area.Top) * area.Width + x - area.Left) = sample.GetPixel(x - left, y - top).ToArgb()
+            Next
+        Next
+        Return frame
+    End Function
+End Module

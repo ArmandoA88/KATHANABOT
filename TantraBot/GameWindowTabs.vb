@@ -56,15 +56,15 @@ Partial Public Class SimpleKeyPresserForm
     Private Sub UpdateRunButtons()
         If _sessions.Count = 0 Then
             _accountRunScope.Visible = False
-            _start.Enabled = Not _running AndAlso Not _pickingPixel
-            _stop.Enabled = _running
+            _start.Enabled = Not _running AndAlso Not _pickingPixel AndAlso Not LoginPending
+            _stop.Enabled = _running OrElse LoginPending
             Return
         End If
         Dim runningCount = _sessions.Values.Where(Function(game) game._running).Count()
         _accountRunScope.Text = $"All accounts · {runningCount}/{_sessions.Count} running"
         _accountRunScope.Visible = True
-        _start.Enabled = _sessions.Values.Any(Function(game) Not game._running AndAlso Not game._pickingPixel)
-        _stop.Enabled = runningCount > 0
+        _start.Enabled = _sessions.Values.Any(Function(game) Not game._running AndAlso Not game._pickingPixel AndAlso Not game.LoginPending)
+        _stop.Enabled = runningCount > 0 OrElse _sessions.Values.Any(Function(game) game.LoginPending)
     End Sub
 
     Private Sub RunFromGeneral(startAccounts As Boolean)
@@ -83,8 +83,9 @@ Partial Public Class SimpleKeyPresserForm
                 If game._running Then Continue For
                 game.StartPressing()
                 If Not game._running Then skipped.Add(game.AccountLabel())
-            ElseIf game._running Then
-                game.StopPressing("Stopped from General.")
+            Else
+                game._entryWaitingForCharacter = False
+                If game._running OrElse game.LoginPending Then game.StopPressing("Stopped from General.")
             End If
         Next
         _status.Text = If(startAccounts, _accountRunScope.Text & ".", "Stopped all numbered accounts.")
@@ -94,6 +95,7 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub RemoveGameTab(slot As Long)
         Dim game = _sessions(slot)
+        _loginCancellation.GetValueOrDefault(slot)?.Cancel()
         _sessions.Remove(slot)
         Dim page = DirectCast(game.Parent, TabPage)
         game._timer.Stop()

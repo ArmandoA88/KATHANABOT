@@ -2,10 +2,11 @@ Imports System.IO
 Imports System.Text.Json
 Imports System.Text.Json.Serialization
 
-' Only portable profile fields belong in this file format.
+' The expected character belongs to its launcher slot and stays there when a profile is copied.
 Public NotInheritable Class ProfileBackup
     <JsonRequired> Public Property Format As String = "NeoBot.Profile.1"
     Public Property Nickname As String
+    Public Property AutoRespawn As Boolean?
     <JsonRequired> Public Property Rules As List(Of KeyPresserRule)
     <JsonRequired> Public Property Health As PixelTriggerRule
     <JsonRequired> Public Property Critical As PixelTriggerRule
@@ -19,6 +20,7 @@ Public NotInheritable Class ProfileBackup
 
     Public Shared Sub Export(path As String, settings As KeyPresserSettings)
         Dim backup As New ProfileBackup With {
+            .AutoRespawn = settings.AutoRespawn,
             .Nickname = settings.Nickname, .Rules = settings.Rules, .Health = settings.HealthPixel, .Buff = settings.BuffPixel, .NoProgressMinutes = settings.NoProgressMinutes, .TextWatch = settings.TextWatch,
             .Critical = settings.CriticalPixel, .Mana = settings.ManaPixel, .Exp = settings.ExpPixel, .Disconnect = settings.DisconnectPixel, .AdditionalBuffs = settings.AdditionalBuffs
         }
@@ -43,6 +45,7 @@ Public NotInheritable Class ProfileBackup
         }
         profile.Normalize()
         settings.Nickname = profile.Nickname
+        If backup.AutoRespawn.HasValue Then settings.AutoRespawn = backup.AutoRespawn.Value
         settings.Rules = profile.Rules
         settings.HealthPixel = profile.HealthPixel
         settings.CriticalPixel = profile.CriticalPixel

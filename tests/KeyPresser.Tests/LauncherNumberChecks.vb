@@ -176,8 +176,8 @@ Friend Module LauncherNumberChecks
                 check(window IsNot Nothing AndAlso window.Number = 7 AndAlso window.Pid = pid AndAlso window.LaunchedPath = destination AndAlso
                     child.ProcessName = name AndAlso Caption(child) = "7", "The Windows process name, numbered tab and login executable match the selected account")
                 Dim reopened = New LauncherWindowNumbering().Scan(CancellationToken.None, originalName, launcherPaths:=paths, sourceExecutable:=source)
-                check(reopened.OpenWindows.Any(Function(w) w.Number = 7 AndAlso w.Pid = pid AndAlso w.ProcessName = name),
-                      "A fresh scanner rediscovers a renamed game by its configured executable path")
+                check(reopened.OpenWindows.Any(Function(w) w.Number = 7 AndAlso w.Pid = pid AndAlso w.ProcessName = name AndAlso w.LaunchedPath = destination),
+                      "A fresh scanner rediscovers a renamed game and retains the verified executable for its login")
             End Using
         Finally
             If pid <> 0 Then
@@ -288,6 +288,11 @@ Friend Module LauncherNumberChecks
             check(Caption(first) = "1" AndAlso Caption(third) = "3" AndAlso Caption(replacement) = "2" AndAlso
                   replacementScan.NewLaunchers.Single().Number = 2 AndAlso replacementScan.NewLaunchers.Single().Pid = replacement.Id,
                   "Closing 2 preserves 1 and 3 and routes login slot 2 to the replacement process")
+            Dim submittedOnly = replacement.StandardOutput.ReadLineAsync()
+            Dim namedEntry = Task.Run(Function() LauncherLogin.SendAsync(replacementScan.NewLaunchers.Single(), executable, cipher2,
+                                                                          CancellationToken.None, sendFollowUp:=False))
+            check(namedEntry.Wait(7000) AndAlso namedEntry.Result AndAlso submittedOnly.Wait(2000) AndAlso submittedOnly.Result = "submitted",
+                  "A login with character verification returns after the credential Enter and leaves the picker to the screen reader")
             Dim fourth = StartProbe(executable, children)
             scanner.Scan(CancellationToken.None, name)
             check(Caption(fourth) = "4", "The next launcher gets 4 when 1, 2 and 3 are occupied")

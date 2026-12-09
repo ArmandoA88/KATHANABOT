@@ -9,7 +9,9 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="CharacterHud.png" LogicalName="CharacterHud.png" />
+    <EmbeddedResource Include="CharacterSelectionGlyphs.png" LogicalName="CharacterSelectionGlyphs.png" />
     <EmbeddedResource Include="PartyDialogButtons.png" LogicalName="PartyDialogButtons.png" />
+    <EmbeddedResource Include="DeathDialogSample.png" LogicalName="DeathDialogSample.png" />
     <ProjectReference Include="..\..\TantraBot\TantraBot.vbproj" />
   </ItemGroup>
 </Project>

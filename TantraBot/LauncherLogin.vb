@@ -38,8 +38,14 @@ Public NotInheritable Class LauncherLogin
     Private Const ProbeIntervalMs As Integer = 200
     Private Shared ReadOnly FollowUpDelay As TimeSpan = TimeSpan.FromSeconds(10)
 
+    Public Shared Function SendAsync(window As LauncherWindowNumbering.NumberedLauncher, executable As String,
+                                     protectedAccount As String, token As CancellationToken) As Task(Of Boolean)
+        Return SendAsync(window, executable, protectedAccount, token, sendFollowUp:=True)
+    End Function
+
     Public Shared Async Function SendAsync(window As LauncherWindowNumbering.NumberedLauncher, executable As String,
-                                           protectedAccount As String, token As CancellationToken) As Task(Of Boolean)
+                                           protectedAccount As String, token As CancellationToken,
+                                           sendFollowUp As Boolean) As Task(Of Boolean)
         token.ThrowIfCancellationRequested()
         Try
             Using instance = Process.GetProcessById(window.Pid)
@@ -71,6 +77,7 @@ Public NotInheritable Class LauncherLogin
                 Dim passwordField = KeyPresserInput.BackgroundReceiver(window.Handle, window.Pid)
                 If Not IsCurrent(window, instance) OrElse Not PrepareLoginField(window, passwordField, token, usernameField) Then Return False
                 If Not SendText(window, instance, account.Password, passwordField, token) OrElse Not press(Keys.Enter) Then Return False
+                If Not sendFollowUp Then Return True
                 Await Task.Delay(FollowUpDelay, token).ConfigureAwait(False)
                 If Not Await WaitForResponsiveWindowAsync(window, instance, token).ConfigureAwait(False) Then Return False
                 Return press(Keys.Enter)

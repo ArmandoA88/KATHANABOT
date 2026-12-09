@@ -55,7 +55,24 @@ Friend Class PromptPattern
     End Function
 End Class
 
+Friend Class ReturnMap
+    Public Property Landmark As PromptPattern
+    Public Property Route As List(Of MapPoint) = New List(Of MapPoint)
+    Public Property SpawnRadius As Integer = 4
+    Public Property FarmRadius As Integer = 2
+
+    Public Function HasRoute() As Boolean
+        If Route Is Nothing OrElse Route.Count < 2 OrElse SpawnRadius < 1 OrElse SpawnRadius > 15 OrElse FarmRadius < 1 OrElse FarmRadius > 15 OrElse
+            Route.Any(Function(p) p.X < 0 OrElse p.Y < 0 OrElse p.X > 9999 OrElse p.Y > 9999) Then Return False
+        Return RespawnPlan.Distance(Route.First(), Route.Last()) > SpawnRadius + FarmRadius AndAlso
+            Enumerable.Range(1, Route.Count - 1).All(Function(i) RespawnPlan.Distance(Route(i - 1), Route(i)) <= 30)
+    End Function
+End Class
+
 Friend Class RespawnPlan
+    ' The original fields hold Mandara so existing plans keep their recorded path.
+    Public Const BuiltInMap As String = "Mandara"
+    Public Property OtherMaps As New Dictionary(Of String, ReturnMap)
     Public Property Enabled As Boolean
     Public Property Message As PromptPattern
     Public Property Button As PromptPattern
@@ -69,14 +86,19 @@ Friend Class RespawnPlan
     End Function
 
     Public Function RouteValid() As Boolean
-        If Route Is Nothing OrElse Route.Count < 2 OrElse SpawnRadius < 1 OrElse SpawnRadius > 15 OrElse FarmRadius < 1 OrElse FarmRadius > 15 OrElse
-            ResumeHp < 1 OrElse ResumeHp > 100 OrElse Route.Any(Function(p) p.X < 0 OrElse p.Y < 0 OrElse p.X > 9999 OrElse p.Y > 9999) Then Return False
-        Return Distance(Route.First(), Route.Last()) > SpawnRadius + FarmRadius AndAlso
-            Enumerable.Range(1, Route.Count - 1).All(Function(i) Distance(Route(i - 1), Route(i)) <= 30)
+        Return ForMap(BuiltInMap).HasRoute()
+    End Function
+
+    Public Function ForMap(name As String) As ReturnMap
+        If name = BuiltInMap Then Return New ReturnMap With {.Route = Route, .SpawnRadius = SpawnRadius, .FarmRadius = FarmRadius}
+        If String.IsNullOrEmpty(name) OrElse OtherMaps Is Nothing Then Return Nothing
+        Return OtherMaps.GetValueOrDefault(name)
     End Function
 
     Public Function Ready() As Boolean
-        Return RouteValid() AndAlso Message IsNot Nothing AndAlso Message.Valid() AndAlso Button IsNot Nothing AndAlso Button.Valid() AndAlso
+        Return ResumeHp >= 1 AndAlso ResumeHp <= 100 AndAlso
+            (RouteValid() OrElse (OtherMaps IsNot Nothing AndAlso OtherMaps.Values.Any(Function(m) m IsNot Nothing AndAlso m.Landmark IsNot Nothing AndAlso m.Landmark.Valid() AndAlso m.HasRoute()))) AndAlso
+            Message IsNot Nothing AndAlso Message.Valid() AndAlso Button IsNot Nothing AndAlso Button.Valid() AndAlso
             Not Message.Area.IntersectsWith(Button.Area)
     End Function
 End Class
@@ -106,6 +128,11 @@ Friend Class RespawnState
     Private _lastPosition As MapPoint?
     Private _count As Integer
     Private _missingSince As Long?
+    Private _lastMap As String = ""
+    Private _livingMap As String = ""
+    Private _livingMapAt As Long
+    Public Property ActiveRoute As ReturnMap
+    Public Property ActiveMap As String = ""
 
     Public Sub Pause(reason As String)
         Phase = RespawnPhase.Paused
@@ -126,7 +153,7 @@ Friend Class RespawnState
     End Sub
 
     Public Function Observe(plan As RespawnPlan, now As Long, character As String, hp As Integer?, prompt As Boolean?,
-                            position As MapPoint?) As RespawnAction
+                            position As MapPoint?, Optional mapName As String = RespawnPlan.BuiltInMap) As RespawnAction
         If Phase = RespawnPhase.Paused Then Return RespawnAction.None
         If Phase <> RespawnPhase.Monitoring AndAlso now >= _deadline Then
             Pause(Notice & " timed out. Check window 6.")
@@ -137,8 +164,13 @@ Friend Class RespawnState
         If Phase = RespawnPhase.Monitoring Then
             If Not dead AndAlso Not prompt.GetValueOrDefault() Then
                 If alive Then
+                    If character <> _identity Then _livingMap = ""
                     _identity = character
                     _lastHealthy = now
+                    If position.HasValue AndAlso mapName <> "" Then
+                        _livingMap = mapName
+                        _livingMapAt = now
+                    End If
                 End If
                 Return RespawnAction.None
             End If
@@ -147,6 +179,9 @@ Friend Class RespawnState
                 Return RespawnAction.None
             End If
             Enter(RespawnPhase.ConfirmDeath, "Confirming death prompt", now + 30000)
+            If now - _livingMapAt > 15000 Then _livingMap = ""
+            ActiveRoute = Nothing
+            ActiveMap = ""
         End If
         If character <> "" AndAlso character <> _identity Then
             Pause("Character changed during recovery.")
@@ -164,33 +199,45 @@ Friend Class RespawnState
             Pause("Died during return")
             Return RespawnAction.None
         End If
-        If Not alive OrElse Not position.HasValue OrElse Not prompt.HasValue OrElse prompt.Value Then
+        If Not alive OrElse Not position.HasValue OrElse mapName = "" OrElse Not prompt.HasValue OrElse prompt.Value Then
             _count = 0
             _lastPosition = Nothing
             If Phase = RespawnPhase.Walking Then
                 If Not _missingSince.HasValue Then _missingSince = now
-                If now - _missingSince.Value >= 5000 Then Pause("Lost the character or Mandara map during return.")
+                If now - _missingSince.Value >= 5000 Then Pause("Lost the character or map during return.")
             End If
             Return RespawnAction.None
         End If
         _missingSince = Nothing
         Dim p = position.Value
+        If ActiveRoute IsNot Nothing AndAlso mapName <> ActiveMap Then
+            Pause($"Map changed from {ActiveMap} to {mapName} during return.")
+            Return RespawnAction.None
+        End If
         Select Case Phase
             Case RespawnPhase.AwaitSpawn
-                _count = If(_lastPosition.HasValue AndAlso _lastPosition.Value = p, _count + 1, 1)
+                _count = If(_lastMap = mapName AndAlso _lastPosition.HasValue AndAlso _lastPosition.Value = p, _count + 1, 1)
+                _lastMap = mapName
                 _lastPosition = p
                 If _count >= 2 Then
-                    If RespawnPlan.Distance(p, plan.Route.First()) > plan.SpawnRadius Then
-                        Pause($"Unknown Mandara spawn at {p.X} / {p.Y}.")
+                    Dim selected = plan.ForMap(mapName)
+                    If _livingMap <> "" AndAlso _livingMap <> mapName Then
+                        Pause($"Respawn map {mapName} differs from the character's last map, {_livingMap}.")
+                    ElseIf selected Is Nothing OrElse Not selected.HasRoute() Then
+                        Pause($"No return route for {mapName} at {p.X} / {p.Y}.")
+                    ElseIf RespawnPlan.Distance(p, selected.Route.First()) > selected.SpawnRadius Then
+                        Pause($"Unknown {mapName} spawn at {p.X} / {p.Y}.")
                     Else
-                        Enter(RespawnPhase.Walking, "Returning to farming area", now + 600000)
+                        ActiveMap = mapName
+                        ActiveRoute = selected
+                        Enter(RespawnPhase.Walking, $"Returning to farming area on {mapName}", now + 600000)
                         Return RespawnAction.StartRoute
                     End If
                 End If
             Case RespawnPhase.Walking
                 Return RespawnAction.AdvanceRoute
             Case RespawnPhase.AwaitArrival
-                If RespawnPlan.Distance(p, plan.Route.Last()) > plan.FarmRadius Then
+                If RespawnPlan.Distance(p, ActiveRoute.Route.Last()) > ActiveRoute.FarmRadius Then
                     Pause($"Left the farming area at {p.X} / {p.Y}.")
                 Else
                     _count = If(hp.Value >= plan.ResumeHp, _count + 1, 0)
