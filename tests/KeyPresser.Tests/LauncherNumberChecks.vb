@@ -166,6 +166,10 @@ Friend Module LauncherNumberChecks
                                End Function)
             check(started.LaunchStatus(7) = "Starting", "Launcher login starts the prepared account executable")
             Using child = Process.GetProcessById(pid)
+                If Not SpinWait.SpinUntil(Function() Caption(child) = "Starting", 8000) Then Throw New TimeoutException("Named launcher did not open.")
+                Dim external = New LauncherWindowNumbering().Scan(CancellationToken.None, originalName, launcherPaths:=paths, sourceExecutable:=source)
+                check(external.OpenWindows.Any(Function(w) w.Pid = pid AndAlso w.Number = 7 AndAlso w.LaunchedPath = destination),
+                      "Cold discovery reserves the saved slot from its verified executable before it has a numbered title")
                 Dim timeout = Stopwatch.StartNew()
                 Dim window As LauncherWindowNumbering.NumberedLauncher = Nothing
                 Do
@@ -325,6 +329,7 @@ Friend Module LauncherNumberChecks
                 check(discovered.Pid = child.Id AndAlso discovered.Number = expected AndAlso Caption(child) = expected.ToString(),
                       "Out-of-order batch window keeps its selected account and tab even with automatic numbering off")
             Next
+            CheckCharacterTitles(restarted, name, batchChildren(0), batchChildren(1), check)
             Dim failure = restarted.Scan(CancellationToken.None, name, launchSlots:={8L},
                 startInstance:=Function(slot) As Process
                                    Throw New System.ComponentModel.Win32Exception()
@@ -344,6 +349,47 @@ Friend Module LauncherNumberChecks
             Next
             File.Delete(executable)
         End Try
+    End Sub
+
+    Private Sub CheckCharacterTitles(scanner As LauncherWindowNumbering, processName As String, slot9 As Process, slot7 As Process,
+                                     check As Action(Of Boolean, String))
+        Dim window9 = (Pid:=slot9.Id, Started:=slot9.StartTime.ToUniversalTime().Ticks, Handle:=slot9.MainWindowHandle)
+        Dim window7 = (Pid:=slot7.Id, Started:=slot7.StartTime.ToUniversalTime().Ticks, Handle:=slot7.MainWindowHandle)
+        Dim names As New Dictionary(Of (Pid As Integer, Started As Long, Handle As IntPtr), String) From {
+            {window9, "xBlástX"}, {window7, "xMágEx"}}
+        Dim named = scanner.Scan(CancellationToken.None, processName, characterNames:=names)
+        check(Caption(slot9) = "xBlástX" AndAlso Caption(slot7) = "xMágEx" AndAlso named.NewLaunchers.Count = 0,
+              "Windows shows each confirmed character's exact name without repeating a launcher login")
+
+        names.Clear()
+        names.Add((window9.Pid, window9.Started + 1, window9.Handle), "OldProcess")
+        names.Add((window7.Pid, window7.Started, window9.Handle), "OldWindow")
+        Dim stale = scanner.Scan(CancellationToken.None, processName, characterNames:=names)
+        check(Caption(slot9) = "xBlástX" AndAlso Caption(slot7) = "xMágEx" AndAlso Not stale.WindowsChanged,
+              "Late character readings for a different process start or window handle leave the titles intact")
+
+        Dim restarted As New LauncherWindowNumbering()
+        Dim resumed = restarted.Scan(CancellationToken.None, processName)
+        check(resumed.OpenWindows.Any(Function(w) w.Number = 9 AndAlso w.Pid = slot9.Id) AndAlso
+              resumed.OpenWindows.Any(Function(w) w.Number = 7 AndAlso w.Pid = slot7.Id) AndAlso
+              Caption(slot9) = "xBlástX" AndAlso Caption(slot7) = "xMágEx",
+              "Restarting with character titles preserves slots 9 and 7 even though slot 9 started first")
+
+        names.Clear()
+        names.Add(window9, "xBLÁSTx")
+        Dim disabled = New LauncherWindowNumbering().Scan(CancellationToken.None, processName, assignNumbers:=False, characterNames:=names)
+        check(disabled.OpenWindows.Any(Function(w) w.Number = 9 AndAlso w.Pid = slot9.Id) AndAlso
+              disabled.OpenWindows.Any(Function(w) w.Number = 7 AndAlso w.Pid = slot7.Id) AndAlso
+              disabled.NewLaunchers.Count = 0 AndAlso Caption(slot9) = "xBlástX",
+              "With automatic naming off a fresh scanner retains existing character-titled tabs and leaves captions alone")
+        restarted.Scan(CancellationToken.None, processName, characterNames:=names)
+        check(Caption(slot9) = "xBLÁSTx" AndAlso Caption(slot7) = "xMágEx",
+              "A newly confirmed spelling updates only the matching character window, including case-only changes")
+        names(window7) = "9"
+        restarted.Scan(CancellationToken.None, processName, characterNames:=names)
+        Dim numericName = New LauncherWindowNumbering().Scan(CancellationToken.None, processName)
+        check(Caption(slot7) = "9" AndAlso numericName.OpenWindows.Any(Function(w) w.Pid = slot7.Id AndAlso w.Number = 7),
+              "A numeric character name cannot claim another account's slot after restarting")
     End Sub
 
     Private Sub CheckNativePasswordEntry(check As Action(Of Boolean, String))

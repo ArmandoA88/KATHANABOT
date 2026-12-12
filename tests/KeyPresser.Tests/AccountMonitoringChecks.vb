@@ -56,11 +56,17 @@ Friend Module AccountMonitoringChecks
         For second As Integer = 121 To 152
             exp.Observe(2, second * 1000L, True, 1)
         Next
-        check(exp.Stalled, "No EXP alert flags the account after its configured minute")
+        check(exp.StallAlertVisible, "No EXP alert flags the account after its configured minute")
+        exp.AcknowledgeStall()
+        check(exp.Stalled AndAlso Not exp.StallAlertVisible, "Acknowledging a no-EXP warning preserves the measured stall")
         exp.Observe(3, 153000, True, 1)
         exp.Observe(3, 154000, True, 1)
         check(Not exp.Stalled, "Confirmed EXP gain clears the no-progress alert")
-        exp.Observe(Nothing, 155000, True, 1)
+        For second As Integer = 155 To 215
+            exp.Observe(3, second * 1000L, True, 1)
+        Next
+        check(exp.StallAlertVisible, "A later stall after an EXP gain raises a new warning")
+        exp.Observe(Nothing, 216000, True, 1)
         check(Not exp.Rate.HasValue AndAlso Not exp.Stalled, "Unavailable EXP pauses measurement")
         For second As Integer = 500 To 570
             exp.Observe(60, second * 1000L, False, 1)
@@ -89,17 +95,25 @@ Friend Module AccountMonitoringChecks
             bars.Observe(t, 100, 55, If(t = 200000, CType(Nothing, Integer?), 20), 7)
         Next
         check(bars.AlertText(299999) = "", "No inactivity warning before five minutes")
+        bars.AcknowledgeAlert(299999)
         bars.Observe(300000, 100, 55, 20, 7)
         check(bars.AlertText(300000) = "HP/MP/EXP unchanged for 5 min", "All stationary tracked bars trigger one five-minute alert")
-        bars.Observe(300200, 100, 55, 21, 7)
-        check(bars.AlertText(300200) = "", "EXP movement alone clears the alert with full HP")
-        For t As Long = 301000 To 601000 Step 1000
+        bars.AcknowledgeAlert(300000)
+        For t As Long = 301000 To 360000 Step 1000
+            bars.Observe(t, 100, 55, 20, 7)
+        Next
+        check(bars.AlertText(360000) = "" AndAlso bars.Display(1, 360000, 4000).GetValueOrDefault(-1) = 55,
+              "Acknowledging inactivity hides its growing minute count and preserves the current bars")
+        bars.Observe(360200, 100, 55, 21, 7)
+        check(bars.AlertText(360200) = "", "EXP movement alone clears the alert with full HP")
+        For t As Long = 361000 To 661000 Step 1000
             bars.Observe(t, 100, 55, 21, 7)
         Next
-        bars.Observe(610000, Nothing, 55, 21, 7)
-        Dim missingAlert = bars.AlertText(610000)
-        bars.Observe(611000, 100, 55, 21, 7)
-        check(missingAlert = "" AndAlso bars.AlertText(611000) = "", "A long read gap cannot count as observed inactivity")
+        check(bars.AlertText(661000) = "HP/MP/EXP unchanged for 5 min", "A fresh inactivity episode alerts again after a tracked bar changes")
+        bars.Observe(670000, Nothing, 55, 21, 7)
+        Dim missingAlert = bars.AlertText(670000)
+        bars.Observe(671000, 100, 55, 21, 7)
+        check(missingAlert = "" AndAlso bars.AlertText(671000) = "", "A long read gap cannot count as observed inactivity")
         bars.Reset()
         For t As Long = 0 To 300000 Step 1000
             bars.Observe(t, 100, 55, Nothing, 3)

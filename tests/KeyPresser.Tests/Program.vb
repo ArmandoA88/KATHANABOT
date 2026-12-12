@@ -20,10 +20,34 @@ Friend Module Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware)
         Application.EnableVisualStyles()
         Application.SetCompatibleTextRenderingDefault(False)
+        If args.Contains("--background-movement") OrElse args.Contains("--foreground-movement") Then
+            BackgroundMovementChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--health-recovery") Then
+            CoveredGameChecks.Run(AddressOf Check, recoveryOnly:=True)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--skill-input") Then
+            BackgroundChecks.Run(AddressOf Check)
+            Using receiver As New KeyReceiver("Key Presser isolated test receiver")
+                AddHandler receiver.Shown, Async Sub() Await RunChecksAndClose(receiver)
+                Application.Run(receiver)
+            End Using
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--freeze-probe") OrElse (Environment.ProcessPath IsNot Nothing AndAlso
             Path.GetFileName(Environment.ProcessPath).StartsWith("NeoFreezeTest-", StringComparison.Ordinal)) Then
-            FreezeChecks.RunProbe(args.Contains("--ignore-close"))
+            FreezeChecks.RunProbe(args.Contains("--ignore-close"), args.Contains("--taskbar-probe"))
             If args.Contains("--slow-exit") Then Threading.Thread.Sleep(5000)
+            Return
+        End If
+        If args.Contains("--taskbar-alerts") Then
+            FreezeChecks.CheckTaskbar(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
         If args.Contains("--freeze-monitor") Then
@@ -31,8 +55,28 @@ Friend Module Program
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
+        If args.Contains("--mob-filter") Then
+            MobTargetReaderChecks.Run(AddressOf Check)
+            MobFilterSettingsChecks.Run(AddressOf Check)
+            MobFilterCombatChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--respawn-monitor") Then
             RespawnMonitorChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--map-visibility") Then
+            MapRequestFrameChecks.Run(AddressOf Check)
+            RespawnRouteRecordingChecks.Run(AddressOf Check, visibilityOnly:=True)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--respawn-routes") OrElse args.Contains("--respawn-replay") Then
+            DeathDialogChecks.Run(AddressOf Check)
+            RespawnChecks.Run(AddressOf Check)
+            RespawnRouteRecordingChecks.Run(AddressOf Check, replayOnly:=args.Contains("--respawn-replay"))
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
@@ -191,6 +235,16 @@ Friend Module Program
         Check(schedule.NextDueKey(201000) = "1", "Focus regain waits one full interval")
         Dim minimum As New KeyPressSchedule({New KeyPresserRule With {.Key = "R", .Enabled = True, .IntervalSeconds = 0.1D}}, 0)
         Check(minimum.NextDueKey(99) Is Nothing AndAlso minimum.NextDueKey(100) = "R", "Fractional seconds convert to milliseconds")
+        Dim skills As New KeyPressSchedule({
+            New KeyPresserRule With {.Key = "F", .Enabled = True, .IntervalSeconds = 2D},
+            New KeyPresserRule With {.Key = "F1", .Enabled = True, .IntervalSeconds = 1D},
+            New KeyPresserRule With {.Key = "F10", .Enabled = True, .IntervalSeconds = 1.5D}}, 0)
+        Check(skills.NextDueKey(1000) = "F1", "F1 has its own skill timer")
+        skills.RecordPress("F1", 1000)
+        Check(skills.NextDueKey(1500) = "F10", "F10 schedules independently of F1")
+        skills.RecordPress("F10", 1500)
+        Check(skills.NextDueKey(2000) = "F", "Function skills leave the letter F's timer intact")
+        CheckThrows(Of ArgumentException)(Sub() NewSchedule("F0", 1D), "F0 is not a separate keyboard key")
         CheckThrows(Of ArgumentException)(Sub() NewSchedule("A", 1D), "Unsupported scheduled keys are rejected")
         CheckThrows(Of ArgumentException)(Sub() NewSchedule("1", 0D), "Zero intervals are rejected")
         CheckThrows(Of ArgumentException)(Sub() NewSchedule("1", 86401D), "Excessive intervals are rejected")
@@ -202,8 +256,10 @@ Friend Module Program
 
     Private Sub RunSettingsChecks()
         Dim defaults As New KeyPresserSettings
-        Check(defaults.Rules.Select(Function(rule) rule.Key).SequenceEqual({"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "E", "R", "F"}),
-              "Defaults contain all thirteen requested keys in order")
+        Dim originalKeys = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "E", "R", "F"}
+        Dim expectedKeys = originalKeys.Concat(Enumerable.Range(1, 10).Select(Function(i) "F" & i)).ToArray()
+        Check(defaults.Rules.Select(Function(rule) rule.Key).SequenceEqual(expectedKeys),
+              "Defaults include the original keys followed by F1 through F10")
         Check(defaults.Rules.All(Function(rule) Not rule.Enabled), "New settings never enable input automatically")
         Check(defaults.BackgroundMode, "Background delivery is the default for new settings")
         Check(defaults.NumberLauncherWindows, "Launcher numbering defaults on for new settings")
@@ -221,7 +277,7 @@ Friend Module Program
             }
         }
         settings.Normalize()
-        Check(settings.Rules.Count = 13 AndAlso settings.Rules.Select(Function(rule) rule.Key).Distinct().Count() = 13,
+        Check(settings.Rules.Select(Function(rule) rule.Key).SequenceEqual(expectedKeys),
               "Malformed saved collections normalize to exactly the supported keys")
         Check(settings.Rules.Single(Function(rule) rule.Key = "E").IntervalSeconds = 2.5D,
               "Normalization preserves valid selected intervals")
@@ -231,7 +287,10 @@ Friend Module Program
         Dim testDirectory = Path.Combine(Path.GetTempPath(), "KeyPresser.Tests-" & Guid.NewGuid().ToString("N"))
         Dim filePath = Path.Combine(testDirectory, "settings.json")
         Try
-            Check(KeyPresserSettings.Load(filePath).Rules.Count = 13, "Missing settings load defaults")
+            Check(KeyPresserSettings.Load(filePath).Rules.Count = expectedKeys.Length, "Missing settings load defaults")
+            Dim skill = settings.Rules.Single(Function(rule) rule.Key = "F10")
+            skill.Enabled = True
+            skill.IntervalSeconds = 1.25D
             settings.Save(filePath)
             Dim loaded = KeyPresserSettings.Load(filePath)
             Check(loaded.TargetProcessName = settings.TargetProcessName AndAlso loaded.TargetWindowTitle = settings.TargetWindowTitle,
@@ -243,12 +302,22 @@ Friend Module Program
             Check(KeyPresserSettings.Load(filePath).BackgroundMode, "Settings preserve an explicitly selected background mode")
             Dim selectedRule = loaded.Rules.Single(Function(rule) rule.Key = "E")
             Check(selectedRule.Enabled AndAlso selectedRule.IntervalSeconds = 2.5D, "Settings round-trip enabled keys and decimal seconds")
+            skill = loaded.Rules.Single(Function(rule) rule.Key = "F10")
+            Check(skill.Enabled AndAlso skill.IntervalSeconds = 1.25D, "A selected F10 skill and its interval survive restart")
             Check(Not File.Exists(filePath & ".tmp"), "Saving replaces the settings file and leaves no temporary file")
             File.WriteAllText(filePath, "null")
-            Check(KeyPresserSettings.Load(filePath).Rules.Count = 13, "Null JSON loads defaults")
-            File.WriteAllText(filePath, "{""TargetProcessName"":""old-version"",""Rules"":[]}")
-            Check(KeyPresserSettings.Load(filePath).BackgroundMode, "Older settings without delivery mode default to background")
-            Check(KeyPresserSettings.Load(filePath).NumberLauncherWindows, "Existing settings begin with launcher numbering enabled")
+            Check(KeyPresserSettings.Load(filePath).Rules.Count = expectedKeys.Length, "Null JSON loads defaults")
+            Dim legacyRules = originalKeys.Select(Function(key, index) New KeyPresserRule With {
+                .Key = key, .Enabled = (index Mod 2 = 0), .IntervalSeconds = 1.5D + index}).ToArray()
+            File.WriteAllText(filePath, System.Text.Json.JsonSerializer.Serialize(New With {.TargetProcessName = "old-version", .Rules = legacyRules}))
+            Dim migrated = KeyPresserSettings.Load(filePath)
+            Check(migrated.Rules.Take(legacyRules.Length).Zip(legacyRules).All(Function(pair) pair.First.Key = pair.Second.Key AndAlso
+                      pair.First.Enabled = pair.Second.Enabled AndAlso pair.First.IntervalSeconds = pair.Second.IntervalSeconds) AndAlso
+                  migrated.Rules.Skip(legacyRules.Length).Select(Function(rule) rule.Key).SequenceEqual(expectedKeys.Skip(legacyRules.Length)) AndAlso
+                  migrated.Rules.Skip(legacyRules.Length).All(Function(rule) Not rule.Enabled),
+                  "Thirteen-key profiles keep every interval and enabled flag and gain ten disabled skill keys")
+            Check(migrated.BackgroundMode, "Older settings without delivery mode default to background")
+            Check(migrated.NumberLauncherWindows, "Existing settings begin with launcher numbering enabled")
             File.WriteAllText(filePath, "{")
             CheckThrows(Of System.Text.Json.JsonException)(Sub() KeyPresserSettings.Load(filePath), "Malformed JSON is reported for the UI to recover")
         Finally
@@ -274,6 +343,19 @@ Friend Module Program
         Await Task.Delay(200)
 
         Dim pid As Integer = Environment.ProcessId
+        If Not KeyPresserInput.IsTargetForeground(receiver.Handle, pid) Then
+            Dim otherProcess As UInteger
+            Dim foreground = NativeMethods.GetWindowThreadProcessId(NativeMethods.GetForegroundWindow(), otherProcess)
+            Dim target = NativeMethods.GetWindowThreadProcessId(receiver.Handle, otherProcess)
+            If foreground <> 0 AndAlso target <> foreground AndAlso AttachThreadInput(target, foreground, True) Then
+                Try
+                    NativeMethods.SetForegroundWindow(receiver.Handle)
+                    receiver.InputBox.Focus()
+                Finally
+                    AttachThreadInput(target, foreground, False)
+                End Try
+            End If
+        End If
         Check(KeyPresserInput.IsTargetForeground(receiver.Handle, pid), "Receiver is the selected foreground window")
         If Not KeyPresserInput.IsTargetForeground(receiver.Handle, pid) Then
             Throw New InvalidOperationException("Could not focus the isolated receiver; no input was sent.")
@@ -282,15 +364,26 @@ Friend Module Program
             Throw New InvalidOperationException("Release physical modifiers before running native input checks; no input was sent.")
         End If
 
-        Dim configuredKeys As String() = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "E", "R", "F"}
-        For Each key As String In configuredKeys
-            Dim message As String = Nothing
-            Check(KeyPresserInput.TryPress(receiver.Handle, pid, key, message), $"SendInput accepts {key}: {message}")
-            Await Task.Delay(40)
+        Dim configuredKeys = KeyPresserSettings.SupportedKeys
+        Dim registered As New List(Of Integer)
+        For Each shortcut In {Keys.F8, Keys.F10}
+            ' A running NeoBot may already own this hotkey. Otherwise the receiver stands in for it.
+            If NativeMethods.RegisterHotKey(receiver.Handle, CInt(shortcut), 0UI, CUInt(shortcut)) Then registered.Add(CInt(shortcut))
         Next
+        Try
+            For Each key As String In configuredKeys
+                Dim message As String = Nothing
+                Check(KeyPresserInput.TryPress(receiver.Handle, pid, key, message), $"Foreground delivery accepts {key}: {message}")
+                Await Task.Delay(40)
+            Next
+            Check(receiver.ShortcutEvents = 0, "Sending F8 and F10 skills does not invoke a registered global shortcut")
+        Finally
+            For Each id In registered
+                NativeMethods.UnregisterHotKey(receiver.Handle, id)
+            Next
+        End Try
 
-        Dim expected As Keys() = {Keys.D1, Keys.D2, Keys.D3, Keys.D4, Keys.D5, Keys.D6, Keys.D7,
-                                 Keys.D8, Keys.D9, Keys.D0, Keys.E, Keys.R, Keys.F}
+        Dim expected = configuredKeys.Select(AddressOf ExpectedVirtualKey).ToArray()
         Check(receiver.DownEvents.SequenceEqual(expected), "Receiver gets exactly one key-down for each configured key in order")
         Check(receiver.UpEvents.SequenceEqual(expected), "Receiver gets exactly one key-up for each configured key in order")
         Check(receiver.InputBox.Text.ToLowerInvariant() = "1234567890erf", "Receiver text confirms number-row and letter input")
@@ -332,6 +425,8 @@ Friend Module Program
             Check(KeyPresserInput.IsTargetForeground(other.Handle, pid), "Second receiver has foreground focus")
             Check(Not KeyPresserInput.IsTargetForeground(receiver.Handle, pid), "Background target is detected")
             Check(Not KeyPresserInput.TryPress(receiver.Handle, pid, "1", errorMessage), "Background target receives no SendInput")
+            Check(Not KeyPresserInput.TryPress(receiver.Handle, pid, "F8", errorMessage) AndAlso
+                  Not KeyPresserInput.TryPress(receiver.Handle, pid, "F10", errorMessage), "Foreground skill shortcuts also require the intended game to have focus")
             Await Task.Delay(50)
             Check(other.DownEvents.Count = 0 AndAlso receiver.DownEvents.Count = countBefore,
                   "Foreground guard prevents keys reaching either receiver")
@@ -343,6 +438,14 @@ Friend Module Program
         Await Task.Delay(50)
         Check(Not KeyPresserInput.IsTargetForeground(receiver.Handle, pid), "Minimized target is never ready")
         Check(Not KeyPresserInput.TryPress(receiver.Handle, pid, "1", errorMessage), "Minimized target receives no SendInput")
+    End Function
+
+    Friend Function ExpectedVirtualKey(key As String) As Keys
+        Return [Enum].Parse(Of Keys)(If(key.Length = 1 AndAlso Char.IsDigit(key(0)), "D" & key, key))
+    End Function
+
+    <DllImport("user32.dll")>
+    Private Function AttachThreadInput(source As UInteger, target As UInteger, attach As Boolean) As Boolean
     End Function
 
     Private Function SendTestKey(receiver As KeyReceiver, key As Keys, release As Boolean) As Boolean
@@ -370,6 +473,12 @@ Friend Module Program
         Public ReadOnly InputBox As New TextBox With {.Dock = DockStyle.Fill, .Multiline = True}
         Public ReadOnly DownEvents As New List(Of Keys)
         Public ReadOnly UpEvents As New List(Of Keys)
+        Public ShortcutEvents As Integer
+
+        Protected Overrides Sub WndProc(ByRef message As Message)
+            If message.Msg = NativeMethods.WM_HOTKEY Then ShortcutEvents += 1
+            MyBase.WndProc(message)
+        End Sub
 
         Public Sub New(caption As String)
             Text = caption

@@ -16,12 +16,17 @@ Friend Module DeathDialogChecks
             check(DeathDialogReader.FindButton(cropped).Equals(New Point(768, 423)), "The monitor's centered crop locates a slightly shifted death dialog on a wider client")
             Dim small = SampleFrame(sample, client, DeathDialogReader.CaptureArea(client), Point.Empty)
             check(DeathDialogReader.FindButton(small).Equals(expected), "The compact capture returns the same client coordinates")
+            Dim uncalibrated As New RespawnPlan With {.Route = New List(Of Point) From {New Point(100, 100), New Point(115, 100)}}
+            check(uncalibrated.Ready() AndAlso uncalibrated.PromptArea(client) = small.CapturedArea AndAlso
+                  uncalibrated.RespawnButton(small).Equals(expected),
+                  "A saved route recognizes the native Spanish death warning and Aceptar without a learned template")
 
             Dim missingText = SampleFrame(sample, client, New Rectangle(Point.Empty, client), Point.Empty)
             For y = 370 To 386
                 Array.Clear(missingText.Pixels, y * client.Width + 588, 64)
             Next
             check(Not DeathDialogReader.FindButton(missingText).HasValue, "Aceptar and a partial death message do not confirm respawn")
+            check(Not uncalibrated.RespawnButton(missingText).HasValue, "The default return plan rejects a partial death warning")
             For y = 417 To 431
                 Array.Clear(full.Pixels, y * client.Width + 574, 45)
             Next

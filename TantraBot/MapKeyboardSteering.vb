@@ -10,6 +10,7 @@ Friend NotInheritable Class MapKeyboardSteering
     Private _withoutProgress As Integer
     Private _stationary As Integer
     Private _lastKey As Keys
+    Private _millisecondsPerUnit As Double?
     Public Property HoldMilliseconds As Integer
     Public Property ForwardDelta As MapPoint?
 
@@ -23,11 +24,19 @@ Friend NotInheritable Class MapKeyboardSteering
         End If
         If _stationary >= 2 OrElse _withoutProgress >= 4 Then Return Keys.None
         _lastKey = Keys.W
-        HoldMilliseconds = If(distance <= 9, 320, 440)
+        HoldMilliseconds = 440
+        If distance <= 9 Then
+            ' Shorten the final steps to the measured speed of this character.
+            ' Give a short pulse a longer retry if it did not cross a coordinate.
+            Dim perUnit = _millisecondsPerUnit.GetValueOrDefault(160)
+            HoldMilliseconds = CInt(Math.Clamp(Math.Sqrt(distance) * perUnit + 70 * _stationary, 85, 440))
+        End If
         If _heading.HasValue Then
             Dim desired = Math.Atan2(dy, dx)
             Dim angle = Math.IEEERemainder(desired - _heading.Value, 2 * Math.PI) * 180 / Math.PI
-            If Math.Abs(angle) > 32 Then
+            If distance <= 9 AndAlso Math.Abs(angle) >= 148 Then
+                _lastKey = Keys.S
+            ElseIf Math.Abs(angle) > 32 Then
                 _lastKey = If(angle < 0, Keys.A, Keys.D)
                 HoldMilliseconds = CInt(Math.Clamp(Math.Abs(angle) * 1000 / TurnDegreesPerSecond, 120, 900))
             End If
@@ -52,8 +61,11 @@ Friend NotInheritable Class MapKeyboardSteering
             Return
         End If
         _stationary = 0
-        ForwardDelta = New MapPoint(current.X - previous.X, current.Y - previous.Y)
-        _heading = Math.Atan2(current.Y - previous.Y, current.X - previous.X)
+        Dim direction = If(_lastKey = Keys.S, -1, 1)
+        ForwardDelta = New MapPoint((current.X - previous.X) * direction, (current.Y - previous.Y) * direction)
+        Dim traveled = Math.Sqrt(CDbl(ForwardDelta.Value.X) ^ 2 + CDbl(ForwardDelta.Value.Y) ^ 2)
+        _millisecondsPerUnit = HoldMilliseconds / traveled
+        _heading = Math.Atan2(ForwardDelta.Value.Y, ForwardDelta.Value.X)
         Dim distance = CDbl(_waypoint.Value.X - current.X) ^ 2 + CDbl(_waypoint.Value.Y - current.Y) ^ 2
         If distance < _bestDistance Then
             _withoutProgress = 0

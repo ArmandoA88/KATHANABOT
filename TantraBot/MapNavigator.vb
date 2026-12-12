@@ -10,18 +10,16 @@ Partial Friend NotInheritable Class MapNavigator
         Public Property Spot As MapPoint?
         Public Property RouteMap As String = "Mandara"
         Public Property Waypoints As New List(Of MapPoint)
+        Public Property UseWasd As Boolean = True
     End Class
 
     ' Window 6's 1024 x 768 Mandara layout, measured in client pixels.
     Friend Shared ReadOnly GameSize As New Size(1024, 768)
     Friend Shared ReadOnly MapArea As New Rectangle(510, 230, 136, 290)
+    Friend Shared ReadOnly CompactMapSize As New Size(176, 174)
     Private Const ArrivalRadius As Double = 1.5
-    ' Pairs of ground clicks and observed world deltas for the calibrated camera in window 6.
-    Private Shared ReadOnly GroundSteps As (Click As MapPoint, Delta As MapPoint)() = {
-        (New MapPoint(420, 405), New MapPoint(1, -1)),
-        (New MapPoint(603, 405), New MapPoint(-1, 2)),
-        (New MapPoint(495, 325), New MapPoint(3, 2)),
-        (New MapPoint(495, 506), New MapPoint(-1, -1))}
+    Private ReadOnly _groundSteering As New MapGroundSteering()
+    Private _recordedLegOrigin As MapPoint?
     Private ReadOnly _window As LauncherWindowNumbering.NumberedLauncher
     Private ReadOnly _canWalk As Func(Of Boolean)
     Private ReadOnly _file As String
@@ -30,28 +28,55 @@ Partial Friend NotInheritable Class MapNavigator
     Private _capture As BackgroundPixelCapture
     Private _busy As Boolean
     Private _position As MapPoint?
+    Private _displayPosition As MapPoint?
+    Private _readoutArea As Rectangle
+    Private _mapPanelDetected As Boolean
+    Private _compactMapVisible As Boolean
+    Private _pendingMapAction As Action
+    Private _pendingNeedsMapName As Boolean
+    Private _pendingPathRecording As Boolean
+    Private _pendingWalk As Boolean
+    Private _latestReading As NavigationReading
+    Private _pendingMapUntil As Long
+    Private _fullReadoutAt As Long
+    Private _lastMapHud As Rectangle
+    Friend ReadOnly Property MapPanelVisible As Boolean
+        Get
+            Return _mapPanelDetected
+        End Get
+    End Property
     Private _currentMap As String = ""
     Private _manualMap As String = ""
+    Private _manualWalkOwner As String = ""
+    Private _lastManualWalkPoint As MapPoint?
+    Private _waitingForWalkReading As Boolean
+    Private _walkCandidate As MapPoint?
+    Private _walkSampleAt As Long
+    Private _gapWaypointSeenAt As Long?
     Private _readAt As Long
     Private _draft As List(Of MapPoint)
+    Private ReadOnly _manualRecordingGap As New RecordingReadGap()
+    Private _manualRecordingOwner As String = ""
+    Private _manualRecordedPoint As MapPoint
+    Private _manualRecordedAt As Long
     Private _targets As Queue(Of MapPoint)
     Private _stepFrom As MapPoint?
     Private _stepAt As Long
     Private _lastPosition As MapPoint?
     Private _stillSince As Long
     Private _generation As Integer
-    Private ReadOnly _useKeys As New CheckBox With {.Text = "Use WASD (window 6 in front)", .AutoSize = True}
+    Private ReadOnly _useKeys As New CheckBox With {.Text = "Use WASD in the background for movement", .AutoSize = True}
     Private _steering As MapKeyboardSteering
-    Private _heldScan As UShort
-    Private _focusDeadline As Long
+    Private _movementPulse As Threading.CancellationTokenSource
+    Private _heldGroundClick As IntPtr?
     Private ReadOnly _x As New NumericUpDown With {.Maximum = 9999, .Width = 70, .AccessibleName = "Destination X"}
     Private ReadOnly _y As New NumericUpDown With {.Maximum = 9999, .Width = 70, .AccessibleName = "Destination Y"}
     Private ReadOnly _reading As New Label With {.AutoSize = True, .Tag = "accent"}
     Private ReadOnly _notice As New Label With {.AutoSize = True, .MaximumSize = New Size(690, 0)}
-    Private ReadOnly _record As New ModernButton With {.Text = "Record route", .AutoSize = True}
+    Private ReadOnly _record As New ModernButton With {.Text = "Record navigation path", .AutoSize = True}
 
     Public Sub New(window As LauncherWindowNumbering.NumberedLauncher, file As String, canWalk As Func(Of Boolean))
-        MyBase.New("Map")
+        MyBase.New("Farm route")
         _window = window
         _file = file
         _canWalk = canWalk
@@ -65,47 +90,61 @@ Partial Friend NotInheritable Class MapNavigator
         If _saved.Spot.HasValue AndAlso Valid(_saved.Spot.Value) Then SetDestination(_saved.Spot.Value)
         Dim layout As New FlowLayoutPanel With {.Dock = DockStyle.Fill, .AutoScroll = True, .FlowDirection = FlowDirection.TopDown,
             .WrapContents = False, .Padding = New Padding(10)}
+        BuildFarmRecorder(layout)
         Dim coords As New FlowLayoutPanel With {.AutoSize = True}
         Dim spot = ActionButton("Save this spot", AddressOf SaveSpot)
         Dim go = ActionButton("Go to X/Y", Sub() StartWalk({Destination()}))
         coords.Controls.AddRange({New Label With {.Text = "X", .AutoSize = True}, _x, New Label With {.Text = "Y", .AutoSize = True}, _y, go, spot})
         Dim actions As New FlowLayoutPanel With {.AutoSize = True}
         AddHandler _record.Click, Sub() ToggleRecording()
-        actions.Controls.AddRange({_record, ActionButton("Follow route", Sub()
-            If _currentMap = _saved.RouteMap Then
-                StartWalk(_saved.Waypoints)
-            Else
-                _notice.Text = $"Open the recorded map: {_saved.RouteMap}."
-            End If
-        End Sub),
+        actions.Controls.AddRange({_record, ActionButton("Follow route", AddressOf FollowManualRoute),
             ActionButton("Stop navigation", Sub()
-                If BlocksCombat Then
+                If RecordingRespawnRoute Then
+                    CancelRespawnRecording()
+                ElseIf ReturnRecoveryActive Then
                     HaltReturn("Return stopped manually. Stop and start the account to reset.")
                 Else
                     Halt("Navigation stopped.")
                 End If
             End Sub)})
-        AddHandler _useKeys.CheckedChanged, Sub() Halt("Movement mode changed.")
+        _useKeys.Checked = _saved.UseWasd
+        AddHandler _useKeys.CheckedChanged, Sub()
+            If _targets IsNot Nothing Then Halt("Movement mode changed.")
+            Persist(_saved)
+        End Sub
         layout.Controls.AddRange({_reading, coords, actions, _useKeys, New Label With {.AutoSize = True, .MaximumSize = New Size(690, 0), .Tag = "muted",
-            .Text = "Keep the map open on the right at 1024 × 768. Record each map separately. Ground clicks use the calibrated camera view."}, _notice})
+            .Text = "NeoBot locates the map's X/Y readout at 1024 × 768. Record each map separately. Ground clicks use the calibrated camera view."}, _notice})
         Controls.Add(layout)
         BuildReturnControls(layout)
+        SyncFarmRecorder()
         If _notice.Text = "" Then _notice.Text = $"Saved route: {_saved.Waypoints.Count} waypoints."
         UpdateReading()
         AddHandler _x.ValueChanged, Sub() UpdateReading()
         AddHandler _y.ValueChanged, Sub() UpdateReading()
         AddHandler _timer.Tick, AddressOf Poll
         AddHandler VisibleChanged, Sub()
-            If (Visible OrElse ReturnPolling()) AndAlso Not IsDisposed Then
+            If Not Visible AndAlso Not _pendingPathRecording AndAlso Not _pendingWalk Then _pendingMapAction = Nothing
+            If ShouldPoll() Then
                 _timer.Start()
             Else
                 _timer.Stop()
-                Halt("Navigation stopped.")
+                ResetMapRequest()
+                If _targets IsNot Nothing OrElse _draft IsNot Nothing Then Halt("Navigation stopped.")
                 _position = Nothing
+                _displayPosition = Nothing
+                _mapPanelDetected = False
+                _compactMapVisible = False
+                _currentMap = ""
+                UpdateReading()
                 If Not _busy Then ReleaseCapture()
             End If
         End Sub
     End Sub
+
+    Private Function ShouldPoll() As Boolean
+        Return Not IsDisposed AndAlso Not Disposing AndAlso (Visible OrElse WantsFullMap OrElse _mapCleanupPending OrElse
+            (_combatRunning IsNot Nothing AndAlso _combatRunning()))
+    End Function
 
     Private Shared Function ActionButton(label As String, action As Action) As ModernButton
         Dim button As New ModernButton With {.Text = label, .AutoSize = True}
@@ -131,16 +170,37 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Sub UpdateReading()
-        Dim target = If(_targets IsNot Nothing AndAlso _targets.Count > 0, _targets.Peek(), Destination())
-        Dim current = If(_position.HasValue, $"{_position.GetValueOrDefault().X} / {_position.GetValueOrDefault().Y}", "—")
+        Dim target = Destination(), nextWaypoint = "", routeMap = ""
+        If _targets IsNot Nothing AndAlso _targets.Count > 0 Then
+            target = _targets.Last()
+            routeMap = If(_returnState.ActiveRoute IsNot Nothing AndAlso ReturnRecoveryActive, _returnState.ActiveMap, _manualMap)
+            If _targets.Count > 1 Then
+                Dim waypoint = _targets.Peek()
+                nextWaypoint = $"     Next waypoint {waypoint.X} / {waypoint.Y}"
+            End If
+        ElseIf _returnState.Phase = RespawnPhase.AwaitArrival AndAlso _returnState.ActiveRoute IsNot Nothing Then
+            target = _returnState.ActiveRoute.Route.Last()
+            routeMap = _returnState.ActiveMap
+        End If
+        Dim current = If(_displayPosition.HasValue, $"{_displayPosition.GetValueOrDefault().X} / {_displayPosition.GetValueOrDefault().Y}", "—")
         Dim remaining = If(_position.HasValue, Distance(_position.GetValueOrDefault(), target).ToString("0.0"), "—")
-        _reading.Text = $"Map {If(_currentMap = "", "—", _currentMap)}     Current {current}     Destination {target.X} / {target.Y}     Distance {remaining}"
+        Dim mapLabel = If(_currentMap = "", If(_compactMapVisible, "Compact map", If(_displayPosition.HasValue, "Unrecognized", "—")), _currentMap)
+        If _currentMap = "" AndAlso routeMap <> "" Then mapLabel = $"Waiting for {routeMap}"
+        _reading.Text = $"Map {mapLabel}     Current {current}{nextWaypoint}     Destination {target.X} / {target.Y}     Distance {remaining}"
         Dim forward = _steering?.ForwardDelta
         If forward.HasValue Then _reading.Text &= $"     Forward ΔX {forward.Value.X:+0;-0;0}  ΔY {forward.Value.Y:+0;-0;0}"
     End Sub
 
+    Friend ReadOnly Property FarmDestinationNotice As String
+        Get
+            If _targets Is Nothing OrElse _targets.Count = 0 Then Return "Checking the farming area and HP."
+            Dim nextPoint = _targets.Peek()
+            Return $"Next waypoint on {_returnState.ActiveMap} is {nextPoint.X} / {nextPoint.Y}."
+        End Get
+    End Property
+
     Friend Shared Function Coordinates(frame As GameTextReading) As MapPoint?
-        If frame Is Nothing OrElse frame.Pixels Is Nothing OrElse frame.ClientSize <> GameSize OrElse frame.CapturedArea <> MapArea Then Return Nothing
+        If frame Is Nothing OrElse frame.Pixels Is Nothing OrElse frame.ClientSize <> GameSize OrElse frame.CapturedArea.Size <> MapArea.Size Then Return Nothing
         Dim pixels = frame.Pixels, w = MapArea.Width
         ' Artwork in the Tomb of Avatara label and the coordinate frame identify Mandara.
         If (pixels(36) And &HFFFFFF) <> &HD8CDAB OrElse (pixels(2 * w + 42) And &HFFFFFF) <> &HE6E6D8 OrElse
@@ -150,23 +210,260 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Friend Shared Function ReadMapPosition(frame As GameTextReading) As MapPoint?
-        If frame Is Nothing OrElse frame.Pixels Is Nothing OrElse frame.ClientSize <> GameSize OrElse frame.CapturedArea <> MapArea Then Return Nothing
-        Dim w = MapArea.Width
-        Dim words = CharacterNameReader.ReadHudText(frame.Pixels, w, 273 * w + 10, 80)
-        Dim m = Regex.Match(words, "^([0-9]{1,4})/([0-9]{1,4})$")
+        If frame Is Nothing OrElse frame.Pixels Is Nothing OrElse frame.ClientSize <> GameSize Then Return Nothing
+        Dim compact = frame.CapturedArea.Size = CompactMapSize
+        If Not compact AndAlso frame.CapturedArea.Size <> MapArea.Size Then Return Nothing
+        Dim w = frame.CapturedArea.Width
+        Const format = "^([0-9]{1,4})/([0-9]{1,4})$"
+        Dim m = If(compact, Match.Empty, Regex.Match(CharacterNameReader.ReadHudText(frame.Pixels, w, 273 * w + 10, 80), format))
+        If Not m.Success Then m = Regex.Match(ReadCoordinateDigits(frame, If(compact, 164, 276), compact), format)
         If Not m.Success Then Return Nothing
         Return New MapPoint(Integer.Parse(m.Groups(1).Value), Integer.Parse(m.Groups(2).Value))
     End Function
 
-    Private Function Ready() As Boolean
-        If _position.HasValue AndAlso Environment.TickCount64 - _readAt < 1600 Then Return True
-        _notice.Text = "Open a recognized map with readable coordinates."
+    Private Shared ReadOnly CoordinateGlyphs As New Lazy(Of Dictionary(Of Char, Integer()))(
+        Function()
+            Dim glyphs As New Dictionary(Of Char, Integer())
+            For Each entry In CharacterNameReader.Glyphs.Value
+                If entry.Value.Length = 1 AndAlso Char.IsDigit(entry.Value(0)) Then glyphs.Add(entry.Value(0), CoordinateColumns(entry.Key))
+            Next
+            glyphs.Add("/"c, CoordinateColumns("060001E00018"))
+            Return glyphs
+        End Function)
+
+    Private Shared Function CoordinateColumns(encoded As String) As Integer()
+        Return Enumerable.Range(0, encoded.Length \ 4).Select(Function(i) Convert.ToInt32(encoded.Substring(i * 4, 4), 16) >> 3).ToArray()
+    End Function
+
+    Private Shared Function ReadCoordinateDigits(frame As GameTextReading, top As Integer, compact As Boolean) As String
+        ' Use only the eight rows of the native digit ink. The adjacent rows can contain inventory text.
+        Dim cols(67) As Integer
+        For x = 0 To cols.Length - 1
+            For y = 0 To 7
+                Dim index = (top + y) * frame.CapturedArea.Width + x + 6
+                If (frame.Pixels(index) And &HFFFFFF) = &HFFFFFF Then cols(x) = cols(x) Or (1 << y)
+            Next
+        Next
+        Dim word As New System.Text.StringBuilder(), column = 0
+        While column < cols.Length
+            If cols(column) = 0 Then
+                column += 1
+                Continue While
+            End If
+            Dim found As Char = ChrW(0), advance As Integer = 0
+            For Each entry In CoordinateGlyphs.Value
+                Dim glyph = entry.Value
+                If column + glyph.Length >= cols.Length Then Continue For
+                ' Compact glyphs keep their original ink and can also light the pixel immediately to its right.
+                Dim previous As Integer = 0, matches = True
+                For i = 0 To glyph.Length - 1
+                    Dim observed = cols(column + i), allowed = glyph(i) Or previous
+                    If (observed And glyph(i)) <> glyph(i) OrElse (observed And Not allowed) <> 0 Then
+                        matches = False
+                        Exit For
+                    End If
+                    previous = If(compact, glyph(i), 0)
+                Next
+                If Not matches OrElse (cols(column + glyph.Length) And Not previous) <> 0 Then Continue For
+                If advance > 0 Then Return ""
+                found = entry.Key
+                advance = glyph.Length + 1
+            Next
+            If advance = 0 Then Return ""
+            word.Append(found)
+            column += advance
+        End While
+        Return word.ToString()
+    End Function
+
+    ' The map's lower-left metal border stays in a fixed position relative to its coordinates.
+    Friend Shared Function FindMapReadout(frame As GameTextReading, Optional ByRef panelVisible As Boolean = False,
+                                         Optional ByRef compactVisible As Boolean = False, Optional ByRef ambiguousLayout As Boolean = False) As Rectangle
+        panelVisible = False
+        compactVisible = False
+        ambiguousLayout = False
+        If frame Is Nothing OrElse frame.Pixels Is Nothing OrElse frame.ClientSize <> GameSize Then Return Rectangle.Empty
+        Dim area = frame.CapturedArea
+        Dim found = Rectangle.Empty
+        For y = 0 To area.Height - MapArea.Height
+            Dim edge = (y + 287) * area.Width
+            For x = 0 To area.Width - MapArea.Width
+                If (frame.Pixels(edge + x) And &HFFFFFF) <> &H8D7E64 OrElse
+                    (frame.Pixels(edge + 2 * area.Width + x) And &HFFFFFF) <> &H564D46 Then Continue For
+                If x > 0 AndAlso (frame.Pixels(edge + x - 1) And &HFFFFFF) = &H8D7E64 AndAlso
+                    (frame.Pixels(edge + 2 * area.Width + x - 1) And &HFFFFFF) = &H564D46 Then Continue For
+                Dim candidate As New Rectangle(area.X + x, area.Y + y, MapArea.Width, MapArea.Height)
+                If Not ReadMapPosition(Crop(frame, candidate)).HasValue Then Continue For
+                panelVisible = True
+                If Not found.IsEmpty Then
+                    ambiguousLayout = True
+                    Return Rectangle.Empty
+                End If
+                found = candidate
+            Next
+        Next
+        ' The toolbar supplies an independent origin when the inventory hides a readout edge.
+        Dim toolbar As Rectangle = Rectangle.Empty
+        If Not FindMapToolbar(frame, toolbar) Then
+            panelVisible = True
+            ambiguousLayout = True
+            Return Rectangle.Empty
+        End If
+        If Not toolbar.IsEmpty Then
+            panelVisible = True
+            If Not found.IsEmpty AndAlso found <> toolbar Then
+                ' The two sizes share a footer and an overlay can cover its first pixels.
+                ' Recheck that same strip at the toolbar's origin; independent strips remain ambiguous.
+                If found.Bottom <> toolbar.Bottom OrElse Not found.IntersectsWith(toolbar) Then
+                    ambiguousLayout = True
+                    Return Rectangle.Empty
+                End If
+                found = Rectangle.Empty
+            End If
+            compactVisible = toolbar.Size = CompactMapSize
+            If found.IsEmpty AndAlso area.Contains(toolbar) AndAlso ReadMapPosition(Crop(frame, toolbar)).HasValue Then found = toolbar
+        End If
+        If Not panelVisible Then
+            panelVisible = HasMapCompass(frame)
+            ambiguousLayout = panelVisible
+        End If
+        Return found
+    End Function
+
+    Private Shared Function FindMapToolbar(frame As GameTextReading, ByRef readout As Rectangle) As Boolean
+        Dim w = frame.CapturedArea.Width, h = frame.CapturedArea.Height, pixels = frame.Pixels
+        For y = 0 To frame.CapturedArea.Height - 18
+            Dim row = y * w
+            For x = 0 To w - 22
+                Dim i = row + x
+                Dim candidate As Rectangle
+                If x + CompactMapSize.Width <= w AndAlso y + CompactMapSize.Height <= h AndAlso
+                    HasCompactMapBorder(pixels, i, w) Then
+                    candidate = New Rectangle(frame.CapturedArea.X + x, frame.CapturedArea.Y + y, CompactMapSize.Width, CompactMapSize.Height)
+                ElseIf NearMapColor(pixels(i), &HC08B59) AndAlso NearMapColor(pixels(i + w + 2), &H855320) Then
+                    ' Both sizes share a toolbar ornament. Buscar NPC sits in different positions.
+                    Dim origin As New MapPoint(frame.CapturedArea.X + x - 6, frame.CapturedArea.Y + y - 7)
+                    If x + 190 < w AndAlso (pixels(i + 15 * w + 49) And &HFFFFFF) = &HE5DBBA AndAlso
+                        (pixels(i + 17 * w + 25) And &HFFFFFF) = &HE5DBBA AndAlso
+                        (pixels(i + 13 * w + 190) And &HFFFFFF) = &H563F22 Then
+                        candidate = New Rectangle(origin.X, origin.Y + MapArea.Y, MapArea.Width, MapArea.Height)
+                    ElseIf IsCompactMapToolbar(frame, x, y) Then
+                        candidate = New Rectangle(origin, CompactMapSize)
+                    Else
+                        Continue For
+                    End If
+                Else
+                    Continue For
+                End If
+                If Not readout.IsEmpty AndAlso readout <> candidate Then Return False
+                readout = candidate
+            Next
+        Next
+        Return True
+    End Function
+
+    Private Shared Function NearMapColor(pixel As Integer, expected As Integer) As Boolean
+        Const tolerance As Integer = 5
+        Return Math.Abs(((pixel >> 16) And 255) - (expected >> 16)) <= tolerance AndAlso
+            Math.Abs(((pixel >> 8) And 255) - ((expected >> 8) And 255)) <= tolerance AndAlso
+            Math.Abs((pixel And 255) - (expected And 255)) <= tolerance
+    End Function
+
+    Private Shared Function HasCompactMapBorder(pixels As Integer(), i As Integer, w As Integer) As Boolean
+        ' Opposite native corners fix both the width and height even when the toolbar or digits are covered.
+        If NearMapColor(pixels(i), &H9C9793) AndAlso NearMapColor(pixels(i + 2), &H968E8B) AndAlso
+            NearMapColor(pixels(i + 8 * w), &H998E88) AndAlso NearMapColor(pixels(i + 173 * w + 175), &HB0000) AndAlso
+            NearMapColor(pixels(i + 168 * w + 168), &HC4A681) AndAlso NearMapColor(pixels(i + 166 * w + 170), &H9A875A) Then Return True
+        Return NearMapColor(pixels(i + 175), &HA0938D) AndAlso NearMapColor(pixels(i + 173), &H8F7C75) AndAlso
+            NearMapColor(pixels(i + 4 * w + 175), &H816F65) AndAlso NearMapColor(pixels(i + 171 * w), &H8D7E64) AndAlso
+            NearMapColor(pixels(i + 173 * w), &H564D46) AndAlso NearMapColor(pixels(i + 172 * w + 1), &H030100)
+    End Function
+
+    Private Shared Function IsCompactMapToolbar(frame As GameTextReading, x As Integer, y As Integer) As Boolean
+        Dim w = frame.CapturedArea.Width, pixels = frame.Pixels, i = y * w + x
+        If y + 26 < frame.CapturedArea.Height AndAlso x + 153 < w AndAlso
+            NearMapColor(pixels(i + 20 * w + 8), &HFCF4E4) AndAlso
+            NearMapColor(pixels(i + 20 * w + 153), &HC19967) AndAlso
+            NearMapColor(pixels(i + 25 * w + 137), &HFCE5B6) AndAlso
+            NearMapColor(pixels(i + 26 * w + 139), &H957247) Then Return True
+        ' Map labels can overlap the Buscar NPC text. The dropdown corners and arrow above
+        ' identify its compact layout when that happens. Also accept intact text on a clipped dropdown.
+        Return y + 32 < frame.CapturedArea.Height AndAlso x + 55 < w AndAlso
+            (pixels(i + 25 * w + 16) And &HFFFFFF) = &HE5DBBA AndAlso
+            (pixels(i + 26 * w + 21) And &HFFFFFF) = &HE5DBBA AndAlso
+            (pixels(i + 26 * w + 55) And &HFFFFFF) = &HE5DBBA AndAlso
+            (pixels(i + 32 * w + 20) And &HFFFFFF) = &HE5DBBA
+    End Function
+
+    ' The white compass letters at the top and bottom remain visible independently
+    ' when another panel covers the map toolbar and X/Y. Each row holds 24 pixels.
+    Private Shared ReadOnly CompassNorth As Integer() = {&H703800, &H783C00, &H183C00, &H083C00,
+        &H043A00, &H043A00, &H043A00, &H043900, &H023900, &H023900, &H027980, &H027080, &H017080}
+    Private Shared ReadOnly CompassSouth As Integer() = {&H01F800, &H038400, &H070200, &H060300,
+        &H020300, &H000300, &H000700, &H000F00, &H003E00, &H007C00, &H00F000, &H01E000, &H01C000}
+
+    Private Shared Function HasMapCompass(frame As GameTextReading) As Boolean
+        Dim w = frame.CapturedArea.Width, pixels = frame.Pixels
+        For y = 0 To frame.CapturedArea.Height - CompassNorth.Length
+            For x = 0 To w - 24
+                Dim start = y * w + x
+                ' Both glyphs start with white strokes at columns 11 through 13.
+                If (pixels(start + 11) And &HFFFFFF) <> &HFFFFFF OrElse (pixels(start + 13) And &HFFFFFF) <> &HFFFFFF OrElse
+                    (pixels(start + 10) And &HFFFFFF) = &HFFFFFF Then Continue For
+                Dim rows = If((pixels(start + 14) And &HFFFFFF) = &HFFFFFF, CompassSouth, CompassNorth)
+                If CompassMatches(pixels, w, start, rows) Then Return True
+            Next
+        Next
         Return False
     End Function
+
+    Private Shared Function CompassMatches(pixels As Integer(), stride As Integer, start As Integer, rows As Integer()) As Boolean
+        For Each expected In rows
+            Dim bits As Integer = 0
+            For x = 0 To 23
+                If (pixels(start + x) And &HFFFFFF) = &HFFFFFF Then bits = bits Or (1 << x)
+            Next
+            If bits <> expected Then Return False
+            start += stride
+        Next
+        Return True
+    End Function
+
+    Private Function Ready(retry As Action, Optional namedMap As Boolean = True, Optional forPathRecording As Boolean = False,
+                           Optional forWalking As Boolean = False) As Boolean
+        Dim now = Environment.TickCount64
+        If Not _sentFromLayout.HasValue AndAlso Not _compactMapVisible AndAlso If(namedMap, _position.HasValue AndAlso now - _readAt < FreshFarmSampleMs,
+                _readoutArea.Size = MapArea.Size AndAlso now - _fullReadoutAt < FreshFarmSampleMs) AndAlso
+                (Not (forPathRecording OrElse forWalking) OrElse (_latestReading IsNot Nothing AndAlso RecordingOwner(_latestReading) <> "" AndAlso
+                now - _latestReading.CapturedAt <= FreshFarmSampleMs)) Then
+            _mapCleanupPending = True
+            Return True
+        End If
+        _pendingMapAction = retry
+        _pendingPathRecording = forPathRecording
+        _pendingWalk = forWalking
+        _pendingNeedsMapName = namedMap
+        _pendingMapUntil = now + 20000
+        _mapCleanupPending = True
+        _nextIdleMapCheck = 0
+        _timer.Start()
+        _notice.Text = If(MapPanelVisible AndAlso Not _compactMapVisible, "Waiting for the map label and X/Y.", "Opening the full map for this action.")
+        Return False
+    End Function
+
+    Private Sub FollowManualRoute()
+        If Not Ready(AddressOf FollowManualRoute, forWalking:=True) Then Return
+        If _currentMap = _saved.RouteMap Then
+            BeginWalk(_saved.Waypoints, _useKeys.Checked, _saved.Waypoints)
+        Else
+            _notice.Text = $"Open the recorded map: {_saved.RouteMap}."
+        End If
+    End Sub
 
     Private Function Persist(data As SavedRoute) As Boolean
         Dim temp = _file & ".tmp"
         Try
+            data.UseWasd = _useKeys.Checked
             Directory.CreateDirectory(Path.GetDirectoryName(_file))
             File.WriteAllText(temp, JsonSerializer.Serialize(data))
             File.Move(temp, _file, True)
@@ -179,7 +476,7 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Sub SaveSpot()
-        If Not Ready() Then Return
+        If Not Ready(AddressOf SaveSpot) Then Return
         Dim p = _position.Value
         If Persist(New SavedRoute With {.Spot = p, .RouteMap = _saved.RouteMap, .Waypoints = _saved.Waypoints}) Then
             SetDestination(p)
@@ -188,17 +485,24 @@ Partial Friend NotInheritable Class MapNavigator
     End Sub
 
     Private Sub ToggleRecording()
-        If ReturnPolling() Then Return
-        If Not Ready() Then Return
+        If ReturnPolling() OrElse RecordingRespawnRoute Then Return
         If _draft Is Nothing Then
+            If Not Ready(AddressOf ToggleRecording, forPathRecording:=True) Then Return
             Halt("")
             _manualMap = _currentMap
-            _draft = New List(Of MapPoint) From {_position.Value}
+            _manualRecordingOwner = RecordingOwner(_latestReading)
+            _manualRecordedAt = _latestReading.CapturedAt
+            _manualRecordedPoint = _position.Value
+            _draft = New List(Of MapPoint) From {_manualRecordedPoint}
             _record.Text = "Finish and save"
-            _notice.Text = "Recording. Walk the route in window 6."
+            _notice.Text = $"Recording. Walk the route in game {_window.Number}."
         Else
+            If _manualRecordingGap.Pending OrElse Environment.TickCount64 - _manualRecordedAt > FreshFarmSampleMs Then
+                _notice.Text = $"Recording on {_manualMap}. Waiting for the next reliable coordinates before saving."
+                Return
+            End If
             Dim points = New List(Of MapPoint)(_draft)
-            If points.Last() <> _position.Value Then points.Add(_position.Value)
+            If points.Last() <> _manualRecordedPoint Then points.Add(_manualRecordedPoint)
             If points.Count < 2 Then
                 _notice.Text = "Walk to another point before saving."
             ElseIf Persist(New SavedRoute With {.Spot = _saved.Spot, .RouteMap = _manualMap, .Waypoints = points}) Then
@@ -208,13 +512,44 @@ Partial Friend NotInheritable Class MapNavigator
         End If
     End Sub
 
+    Private Sub ObserveManualRecording(sample As NavigationReading, now As Long)
+        Dim fresh = sample.CapturedAt > 0 AndAlso sample.CapturedAt <= now AndAlso now - sample.CapturedAt <= FreshFarmSampleMs
+        If sample.CapturedAt > 0 AndAlso sample.CapturedAt <= _manualRecordedAt Then Return
+        Dim readable = fresh AndAlso Not sample.MapLayoutAmbiguous AndAlso Not sample.CompactMapVisible AndAlso sample.MapPanelVisible AndAlso
+            sample.Position.HasValue AndAlso sample.MapName = _manualMap AndAlso RecordingOwner(sample) = _manualRecordingOwner AndAlso
+            (_interrupted Is Nothing OrElse Not _interrupted())
+        If Not readable Then
+            _manualRecordingGap.Hold(fresh AndAlso RecordingNeedsConfirmation(sample, _manualMap, _manualRecordingOwner), If(fresh, sample.CapturedAt, 0L))
+        Else
+            If _manualRecordingGap.Accept(_manualRecordedPoint, _manualRecordedAt, sample.Position.Value, sample.CapturedAt) Then
+                ' Keep both observed ends of a gap, including points below the usual four-unit spacing.
+                If _manualRecordingGap.ConfirmedStart.HasValue Then
+                    AppendManualPoint(_manualRecordedPoint)
+                    AppendManualPoint(_manualRecordingGap.ConfirmedStart.Value)
+                End If
+                _manualRecordedPoint = sample.Position.Value
+                _manualRecordedAt = sample.CapturedAt
+                If Distance(_draft.Last(), _manualRecordedPoint) >= 4 Then AppendManualPoint(_manualRecordedPoint)
+                _record.Enabled = True
+                _notice.Text = $"Recording · {_draft.Count} waypoints"
+                Return
+            End If
+        End If
+        _record.Enabled = False
+        _notice.Text = $"Recording on {_manualMap}. Skipping unreadable coordinates. Last verified point {_manualRecordedPoint.X} / {_manualRecordedPoint.Y}."
+    End Sub
+
+    Private Sub AppendManualPoint(position As MapPoint)
+        If position <> _draft.Last() Then _draft.Add(position)
+    End Sub
+
     Private Sub StartWalk(points As IEnumerable(Of MapPoint))
         BeginWalk(points, _useKeys.Checked)
     End Sub
 
-    Private Sub BeginWalk(points As IEnumerable(Of MapPoint), useKeyboard As Boolean)
-        If ReturnPolling() Then Return
-        If Not Ready() Then Return
+    Private Sub BeginWalk(points As IEnumerable(Of MapPoint), useKeyboard As Boolean, Optional chartRoute As IReadOnlyList(Of MapPoint) = Nothing)
+        If ReturnPolling() OrElse RecordingRespawnRoute Then Return
+        If Not Ready(Sub() BeginWalk(points, _useKeys.Checked, chartRoute), forWalking:=True) Then Return
         Halt("")
         Dim route = New Queue(Of MapPoint)(points)
         If Not _canWalk() Then
@@ -224,128 +559,265 @@ Partial Friend NotInheritable Class MapNavigator
         Else
             _targets = route
             _manualMap = _currentMap
+            _manualWalkOwner = RecordingOwner(_latestReading)
+            _lastManualWalkPoint = _position
+            BeginPlaybackTrail(_manualMap, chartRoute, _manualWalkOwner)
             _notice.Text = "Following coordinates…"
             If useKeyboard Then
                 _steering = New MapKeyboardSteering()
-                _focusDeadline = Environment.TickCount64 + 15000
-                _notice.Text = "Activate window 6 within 15 seconds to begin WASD navigation."
-                If KeyPresserInput.IsValidTarget(_window.Handle, _window.Pid) Then NativeMethods.SetForegroundWindow(_window.Handle)
             End If
         End If
     End Sub
 
     Public Sub Halt(reason As String)
-        If _returnState.Phase = RespawnPhase.Walking Then _returnState.Pause(reason)
+        _awaitingRecordingRespawn = False
+        _confirmedDuringSpawnCheck = False
+        _replayDeclinedSpawn = False
+        If RecordingRespawnRoute Then EndFarmRecording(If(reason = "", "Recording stopped.", reason))
+        If _returnState.Phase = RespawnPhase.Walking OrElse WaitingForWaypoint Then _returnState.Pause(reason)
         _generation += 1
-        ReleaseMovementKey()
+        _pendingMapAction = Nothing
+        _pendingPathRecording = False
+        _pendingWalk = False
+        _manualRecordingGap.Reset()
+        _manualRecordingOwner = ""
+        _manualRecordedAt = 0
+        _record.Enabled = _setup.Enabled
+        _manualWalkOwner = ""
+        _lastManualWalkPoint = Nothing
+        _waitingForWalkReading = False
+        _walkCandidate = Nothing
+        _walkSampleAt = 0
+        _gapWaypointSeenAt = Nothing
+        _inventoryRequestedAt = Nothing
+        _inventoryClearReads = 0
+        _blockedLandmarkAt = Nothing
+        CancelCoveredGroundStep()
+        ResetMapRequest()
+        _movementPulse?.Cancel()
+        ReleaseGroundClick()
         _steering = Nothing
-        _focusDeadline = 0
+        _groundSteering.ResetLeg()
+        _recordedLegOrigin = Nothing
         If _targets IsNot Nothing OrElse _draft IsNot Nothing OrElse reason <> "Navigation stopped." Then _notice.Text = reason
         _targets = Nothing
         _draft = Nothing
         _stepFrom = Nothing
-        _record.Text = "Record route"
+        _record.Text = "Record navigation path"
     End Sub
 
     Private Async Sub Poll(sender As Object, e As EventArgs)
-        If _busy OrElse _learningPrompt OrElse IsDisposed OrElse (Not Visible AndAlso Not ReturnPolling()) Then Return
-        If ReturnPolling() AndAlso _returnState.Phase = RespawnPhase.Paused Then
-            _notice.Text = RecoveryNotice
-            ReleaseCapture()
-            Return
-        End If
+        If _busy OrElse _learningPrompt OrElse Not ShouldPoll() Then Return
+        Dim replayPaused = ReturnPolling() AndAlso _returnState.Phase = RespawnPhase.Paused
+        If replayPaused Then _notice.Text = RecoveryNotice
+        Dim returning = ReturnPolling() AndAlso Not replayPaused
+        Dim checkMap = WantsFullMap OrElse Environment.TickCount64 >= _nextIdleMapCheck
+        If Not checkMap AndAlso Not returning Then Return
         _busy = True
         Dim generation = _generation
         Try
-            If _capture Is Nothing Then _capture = New BackgroundPixelCapture(_window.Handle, _window.Pid)
-            Dim capture = _capture
-            Dim returning = ReturnPolling()
-            Dim hud = If(returning, _hudLocation(), Rectangle.Empty)
+            ' A minimized client cannot supply X/Y, including the final farm/HP
+            ' check. Restore it without activation and keep all steps in the background.
+            Dim needsKeyboardWindow = _useKeys.Checked AndAlso (_pendingWalk OrElse _targets IsNot Nothing OrElse ReturnNeedsCoordinates)
+            If needsKeyboardWindow AndAlso NativeMethods.IsIconic(_window.Handle) Then
+                If Not MovementInput.RestoreForReading(_window.Handle, _window.Pid) Then
+                    _notice.Text = $"Waiting to restore game {_window.Number} for navigation."
+                    If returning Then _returnState.Notice = _notice.Text
+                End If
+                Return
+            End If
+            Dim hud = If(_hudLocation Is Nothing, Rectangle.Empty, _hudLocation())
+            If hud.IsEmpty Then hud = _lastMapHud
             Dim plan = _returnPlan
             Dim tolerance = If(returning, _hpTolerance(), 45)
-            Dim readMap = Visible OrElse returning
-            Dim sample = Await Task.Run(Function() ReadNavigation(capture, readMap, returning, hud, plan, tolerance))
-            If IsDisposed OrElse (Not Visible AndAlso Not ReturnPolling()) OrElse generation <> _generation Then Return
+            Dim sample As NavigationReading
+            Try
+                If _capture Is Nothing Then _capture = New BackgroundPixelCapture(_window.Handle, _window.Pid)
+                Dim capture = _capture
+                sample = Await Task.Run(Function() ReadNavigation(capture, checkMap, returning, hud, plan, tolerance))
+            Catch When _targets IsNot Nothing OrElse ReturnNeedsCoordinates OrElse _pendingWalk
+                ' A failed window capture is a missing observation. Keep the route and its next waypoint.
+                ReleaseCapture()
+                BreakPlaybackTrail()
+                sample = New NavigationReading()
+            End Try
+            If Not ShouldPoll() OrElse generation <> _generation Then Return
+            _latestReading = sample
+            If Not sample.HudPanel.IsEmpty Then _lastMapHud = sample.HudPanel
+            _readoutArea = sample.ReadoutArea
+            _mapPanelDetected = sample.MapPanelVisible
+            _compactMapVisible = sample.CompactMapVisible
+            _displayPosition = sample.DisplayPosition
             _position = sample.Position
             _currentMap = sample.MapName
-            If Not returning AndAlso (_draft IsNot Nothing OrElse _targets IsNot Nothing) AndAlso _currentMap <> _manualMap Then
-                Halt("Map changed or became unreadable. Record and follow one map at a time.")
-            End If
             Dim now = Environment.TickCount64
+            ObservePlaybackTrail(sample, now)
+            Dim manualCanAdvance = Not returning AndAlso _targets IsNot Nothing AndAlso CheckManualMapContinuity(sample, now)
+            If returning AndAlso _targets IsNot Nothing AndAlso
+                    (Not sample.Position.HasValue OrElse sample.Character = "" OrElse sample.Hp.GetValueOrDefault() <= 0 OrElse
+                     Not sample.Prompt.HasValue OrElse sample.CapturedAt <= 0 OrElse sample.CapturedAt > now OrElse now - sample.CapturedAt > 1500) Then
+                _stepFrom = Nothing
+                _coveredStep = Nothing
+                _groundAfterDrag = Nothing
+            End If
+            If checkMap Then RequestMapIfNeeded(sample, now)
+            If sample.ReadoutArea.Size = MapArea.Size Then _fullReadoutAt = sample.CapturedAt
             If _position.HasValue Then
                 _readAt = now
                 If Not _lastPosition.HasValue OrElse _position.Value <> _lastPosition.Value Then _stillSince = now
                 _lastPosition = _position
-                If _draft IsNot Nothing AndAlso Distance(_draft.Last(), _position.Value) >= 4 Then
-                    If Distance(_draft.Last(), _position.Value) > 25 Then
-                        Halt("Recording stopped: the character changed position too quickly.")
-                    Else
-                        _draft.Add(_position.Value)
-                        _notice.Text = $"Recording · {_draft.Count} waypoints"
-                    End If
-                End If
             Else
                 _lastPosition = Nothing
-                If Not returning AndAlso (_draft IsNot Nothing OrElse _targets IsNot Nothing) Then Halt("Waiting for a readable map in window 6.")
             End If
-            If returning Then
+            If _draft IsNot Nothing Then ObserveManualRecording(sample, now)
+            If RecordingRespawnRoute Then
+                ObserveFarmRecording(sample, now)
+            ElseIf returning Then
                 Await HandleReturn(sample, now)
-            ElseIf _targets IsNot Nothing AndAlso _position.HasValue Then
-                Await Advance(_position.Value, now)
+                If ReturningToFarm Then _confirmedDuringSpawnCheck = False
+            ElseIf manualCanAdvance Then
+                Await Advance(_position.Value, now, sample)
+            End If
+            If _pendingMapAction IsNot Nothing Then
+                If Not _pendingWalk AndAlso Not _pendingPathRecording AndAlso now > _pendingMapUntil Then
+                    _pendingMapAction = Nothing
+                    _pendingPathRecording = False
+                    _notice.Text = "Could not confirm the full map for this action."
+                ElseIf sample.CanRequestMap AndAlso _recordingCharacter IsNot Nothing AndAlso sample.Character = _recordingCharacter() AndAlso
+                    sample.CapturedAt > 0 AndAlso sample.CapturedAt <= now AndAlso now - sample.CapturedAt <= FreshFarmSampleMs AndAlso
+                    sample.ReadoutArea.Size = MapArea.Size AndAlso (Not _pendingNeedsMapName OrElse _position.HasValue) Then
+                    Dim action = _pendingMapAction
+                    _pendingMapAction = Nothing
+                    _pendingPathRecording = False
+                    _pendingWalk = False
+                    action()
+                End If
             End If
             UpdateReading()
         Catch ex As Exception
-            If Not IsDisposed Then
+            If Not IsDisposed AndAlso generation = _generation Then
                 _position = Nothing
-                If ReturnPolling() Then _returnState.Pause("Recovery capture failed: " & ex.Message)
-                Halt("Map unavailable: " & ex.Message)
+                _displayPosition = Nothing
+                _mapPanelDetected = False
+                _compactMapVisible = False
+                _currentMap = ""
+                _latestReading = Nothing
+                If _farmRecording OrElse _draft IsNot Nothing OrElse _pendingPathRecording Then
+                    ReleaseCapture()
+                    If _farmRecording Then
+                        ObserveFarmRecording(New NavigationReading(), Environment.TickCount64)
+                    ElseIf _draft IsNot Nothing Then
+                        ObserveManualRecording(New NavigationReading(), Environment.TickCount64)
+                    Else
+                        _notice.Text = "Waiting for the first reliable map coordinates. Recording is still armed."
+                    End If
+                Else
+                    If ReturnPolling() Then _returnState.Pause("Recovery capture failed: " & ex.Message)
+                    Halt("Map unavailable: " & ex.Message)
+                End If
                 UpdateReading()
             End If
         Finally
             _busy = False
-            If IsDisposed OrElse (Not Visible AndAlso Not ReturnPolling()) Then ReleaseCapture()
+            If Not ShouldPoll() Then
+                If Not IsDisposed AndAlso Not Disposing Then _timer.Stop()
+                ReleaseCapture()
+            End If
         End Try
     End Sub
 
-    Private Async Function Advance(current As MapPoint, now As Long) As Task
+    Private Function CheckManualMapContinuity(sample As NavigationReading, now As Long) As Boolean
+        Dim target = _targets.Peek()
+        If _interrupted IsNot Nothing AndAlso _interrupted() OrElse RecordingOwner(sample) <> _manualWalkOwner OrElse
+            _manualWalkOwner = "" OrElse sample.MapName <> _manualMap OrElse Not sample.Position.HasValue OrElse
+            sample.MapLayoutAmbiguous OrElse sample.CompactMapVisible OrElse sample.CapturedAt <= 0 OrElse
+            sample.CapturedAt > now OrElse now - sample.CapturedAt > FreshFarmSampleMs Then
+            _waitingForWalkReading = True
+            _walkCandidate = Nothing
+            _stepFrom = Nothing
+            _coveredStep = Nothing
+            _groundAfterDrag = Nothing
+            _notice.Text = $"Waiting for {_manualWalkOwner}'s coordinates on {_manualMap}. Next waypoint: {target.X} / {target.Y}."
+            Return False
+        End If
+        If sample.CapturedAt <= _walkSampleAt Then Return False
+        Dim previousSampleAt = _walkSampleAt
+        _walkSampleAt = sample.CapturedAt
+        Dim p = sample.Position.Value
+        If _waitingForWalkReading Then
+            ' A ground click can still finish while the readout is covered. Accept its measured
+            ' displacement or the pending waypoint, but do not steer from a distant teleport.
+            If _lastManualWalkPoint.HasValue AndAlso Distance(_lastManualWalkPoint.Value, p) > MaxFarmStep AndAlso
+                Distance(p, target) > ArrivalRadius Then
+                _walkCandidate = Nothing
+                _notice.Text = $"Away from the recorded leg. Move to {target.X} / {target.Y} on {_manualMap} to continue."
+                Return False
+            End If
+            If Not _walkCandidate.HasValue OrElse sample.CapturedAt - previousSampleAt > FreshFarmSampleMs OrElse Distance(_walkCandidate.Value, p) > 4 Then
+                _walkCandidate = p
+                _notice.Text = $"Confirming coordinates on {_manualMap} before continuing to {target.X} / {target.Y}."
+                Return False
+            End If
+            _walkCandidate = Nothing
+            _waitingForWalkReading = False
+            _notice.Text = $"Coordinates restored. Continuing to {target.X} / {target.Y}."
+        End If
+        _lastManualWalkPoint = p
+        Return True
+    End Function
+
+    Private Async Function Advance(current As MapPoint, now As Long, Optional sample As NavigationReading = Nothing) As Task
+        If sample IsNot Nothing AndAlso _inventoryRequestedAt.HasValue AndAlso HoldForInventory(sample, now, Nothing) Then Return
+        If sample IsNot Nothing AndAlso _coveredStep IsNot Nothing AndAlso
+            (HandleCoveredGroundStep(sample, now) OrElse _targets Is Nothing) Then Return
         If Not _canWalk() AndAlso _returnState.Phase <> RespawnPhase.Walking Then
             Halt("Navigation stopped: combat automation is running.")
             Return
         End If
-        If _steering IsNot Nothing Then
-            If Not KeyPresserInput.IsTargetForeground(_window.Handle, _window.Pid) Then
-                If now >= _focusDeadline Then Halt("WASD stopped: window 6 needs focus.")
-                Return
-            End If
-            _focusDeadline = 0
-        End If
         Dim target = _targets.Peek()
+        Dim groundStepFrom As MapPoint?
         If _stepFrom.HasValue Then
-            If Distance(current, _stepFrom.Value) > 10 Then
+            If Distance(current, _stepFrom.Value) > If(_steering Is Nothing, 20, 10) Then
                 Halt("Navigation stopped: unexpected change in position.")
                 Return
             End If
-            If now - _stepAt < 900 OrElse (now - _stillSince < 500 AndAlso now - _stepAt < 4000) Then Return
-            If current = _stepFrom.Value AndAlso Not (_steering IsNot Nothing AndAlso _steering.TurnInPlace) AndAlso now - _stepAt < 3000 Then Return
-            If _steering IsNot Nothing AndAlso now - _stillSince >= 500 Then
-                _steering.Observe(_stepFrom.Value, current)
-            ElseIf Distance(current, target) >= Distance(_stepFrom.Value, target) OrElse now - _stillSince < 500 Then
-                Halt("Navigation stopped: no progress toward the waypoint. Check terrain, camera and combat.")
+            If now - _stepAt < 900 OrElse (now - _stillSince < 500 AndAlso now - _stepAt < 6000) Then Return
+            If now - _stillSince < 500 Then
+                HoldBlockedWaypoint("Movement did not settle after the last step.", now)
                 Return
+            End If
+            If current = _stepFrom.Value AndAlso Not (_steering IsNot Nothing AndAlso _steering.TurnInPlace) AndAlso
+                now - _stepAt < If(_steering Is Nothing, 1800, 3000) Then Return
+            If _steering IsNot Nothing Then
+                _steering.Observe(_stepFrom.Value, current)
+            Else
+                groundStepFrom = _stepFrom
+                _groundSteering.Observe(_stepFrom.Value, current)
             End If
             _stepFrom = Nothing
         End If
-        While Distance(current, _targets.Peek()) <= If(_returnState.Phase = RespawnPhase.Walking AndAlso _targets.Count = 1, _returnState.ActiveRoute.FarmRadius, ArrivalRadius)
-            _targets.Dequeue()
+        Do
+            target = _targets.Peek()
+            If _recordedLegOrigin.HasValue AndAlso ReturnMap.IsManualGap(_recordedLegOrigin.Value, target) AndAlso
+                WaitForRecordedGap(sample, current, target, now) Then Return
+            Dim radius = If(_targets.Count = 1, 0.0, ArrivalRadius)
+            If Distance(current, target) > radius AndAlso Not (_targets.Count > 1 AndAlso groundStepFrom.HasValue AndAlso
+                MapGroundSteering.PassedRoutePoint(groundStepFrom.Value, current, _recordedLegOrigin, target, _targets.ElementAt(1), ArrivalRadius)) Then Exit Do
+            ' One measured crossing cannot count again for a later breadcrumb on a backtrack.
+            groundStepFrom = Nothing
+            _recordedLegOrigin = _targets.Dequeue()
             If _targets.Count = 0 Then
                 If _returnState.Phase = RespawnPhase.Walking Then _returnState.Arrived(now)
                 Halt($"Arrived at {current.X} / {current.Y}.")
                 Return
             End If
-        End While
-        target = _targets.Peek()
+        Loop
+        If Not _adaptiveTarget.Equals(target) Then
+            _adaptiveTarget = target
+            _adaptiveDrags.Clear()
+        End If
         Dim length = Distance(current, target)
-        If length > 30 Then
+        If length > 30 AndAlso (Not _groundSteering.Tracking(target) OrElse length > 40) Then
             Halt("Waypoint is too far for one local leg. Start near the recorded route or use intermediate points.")
             Return
         End If
@@ -353,78 +825,212 @@ Partial Friend NotInheritable Class MapNavigator
         If _steering IsNot Nothing Then
             Dim key = _steering.Choose(current, target)
             If key = Keys.None Then
-                Halt("WASD stopped: no measured direction makes progress. Check the path and try again.")
-                Return
+                HoldBlockedWaypoint($"WASD made no progress toward {target.X} / {target.Y}.", now)
+            Else
+                Await PulseMovementKey(key, current, target, sample)
             End If
-            _stepFrom = current
-            _stepAt = now
-            Await PulseMovementKey(key)
             Return
         End If
-        Dim selected = GroundSteps.OrderBy(Function(stepChoice)
-            Dim nextPoint = New MapPoint(current.X + stepChoice.Delta.X, current.Y + stepChoice.Delta.Y)
-            Return Distance(nextPoint, target)
-        End Function).First()
+        Dim mapCover = If(sample Is Nothing, Rectangle.Empty, sample.MapPanel)
+        Dim hudCover = If(_hudLocation Is Nothing, Rectangle.Empty, _hudLocation())
+        If sample IsNot Nothing AndAlso Not sample.HudPanel.IsEmpty Then hudCover = sample.HudPanel
+        If _returnState.Phase = RespawnPhase.Walking AndAlso _recordedLegOrigin.HasValue Then
+            _groundSteering.StartLeg(_recordedLegOrigin.Value, target)
+        End If
+        If _groundAfterDrag Is Nothing AndAlso sample IsNot Nothing AndAlso Not mapCover.IsEmpty Then
+            If VerifyRoadCrossing(current, target, sample.CapturedAt) Then Return
+            If Not _restoreMainDock AndAlso Not _takeoffPending AndAlso Not _adaptiveDrags.Contains(current) AndAlso
+                _groundSteering.NeedsLevelWestProbe(current, target) Then
+                Dim probe = _groundSteering.NextWestProbe(current, target, knownMapCamera:=sample.MapName = "Jina")
+                If probe.HasValue AndAlso Not hudCover.Contains(probe.Value) AndAlso Not PanelCoversGround(sample, probe.Value) Then
+                    If mapCover.Contains(probe.Value) Then
+                        If Await TryMoveExpandedMap(sample, current, probe.Value, now, executeClick:=True) Then Return
+                    Else
+                        _takeoffProbe = probe
+                        _mapDockChosen = True
+                    End If
+                End If
+            End If
+            Dim preferred = GroundToKeepExposed(current, target, hudCover)
+            If preferred.HasValue Then
+                If mapCover.Contains(preferred.Value) Then
+                    If Await TryMoveExpandedMap(sample, current, preferred.Value, now) Then Return
+                Else
+                    _mapDockChosen = True
+                End If
+            End If
+        End If
+        Dim blockedByMapOrHud As Func(Of MapPoint, Boolean) = Function(p) hudCover.Contains(p) OrElse mapCover.Contains(p)
+        Dim selected As MapPoint? = Nothing
+        If _groundAfterDrag IsNot Nothing Then
+            Dim pending = _groundAfterDrag
+            _groundAfterDrag = Nothing
+            If sample IsNot Nothing AndAlso pending.Target = target AndAlso pending.Origin = current AndAlso
+                    pending.Character = sample.Character AndAlso pending.Map = sample.MapName AndAlso
+                    Not blockedByMapOrHud(pending.Click) AndAlso Not PanelCoversGround(sample, pending.Click) Then selected = pending.Click
+        End If
+        Dim exactGround = selected.HasValue OrElse _takeoffPending
+        If Not selected.HasValue AndAlso _groundSteering.NeedsSecondWestProbe Then _takeoffProbe = _groundSteering.NextWestProbe(current, target, knownMapCamera:=sample IsNot Nothing AndAlso sample.MapName = "Jina")
+        If Not selected.HasValue AndAlso _takeoffProbe.HasValue AndAlso Not blockedByMapOrHud(_takeoffProbe.Value) Then
+            selected = _takeoffProbe
+            exactGround = True
+        End If
+        If Not selected.HasValue AndAlso _takeoffPending Then
+            selected = _groundSteering.RoadTakeoff(current, target, _dockGround, Function(p) blockedByMapOrHud(p) OrElse
+                (sample IsNot Nothing AndAlso PanelCoversGround(sample, p)))
+        End If
+        If Not selected.HasValue AndAlso sample IsNot Nothing AndAlso sample.NoticePanels.Count > 0 Then
+            selected = _groundSteering.Choose(current, target, Function(p) blockedByMapOrHud(p) OrElse
+                sample.NoticePanels.Any(Function(panel) panel.Contains(p)), _correctionAim)
+        End If
+        If Not selected.HasValue Then selected = _groundSteering.Choose(current, target, blockedByMapOrHud, _correctionAim)
+        If sample IsNot Nothing AndAlso Not mapCover.IsEmpty AndAlso Not exactGround AndAlso (Not _restoreMainDock OrElse Not selected.HasValue) AndAlso
+            (_correctionTarget.Equals(target) OrElse _groundSteering.NeedsMeasuredCorrection(current, selected)) AndAlso _adaptiveDrags.Count < 48 AndAlso
+            Not _adaptiveDrags.Contains(current) Then
+            Dim attainable As Func(Of MapPoint, Boolean) = Function(p) Not hudCover.Contains(p) AndAlso Not PanelCoversGround(sample, p) AndAlso
+                (Not mapCover.Contains(p) OrElse Not FindMapDock(sample, p, hudCover).IsEmpty)
+            Dim preferred = _groundSteering.MeasuredRoadStep(current, target, attainable)
+            If Not preferred.HasValue AndAlso Not selected.HasValue AndAlso _correctionTarget.Equals(target) Then
+                preferred = _groundSteering.CorrectionBehindMap(current, target, Function(p) mapCover.Contains(p) AndAlso attainable(p))
+            End If
+            If preferred.HasValue Then
+                If mapCover.Contains(preferred.Value) Then
+                    If Await TryMoveExpandedMap(sample, current, preferred.Value, now, executeClick:=True) Then Return
+                Else
+                    selected = preferred
+                End If
+            End If
+        End If
+        If Not selected.HasValue Then
+            ' Once per leg, uncover a previously unavailable correction if the exposed
+            ' directions are exhausted. Fresh coordinates control the move back to the main dock.
+            If sample IsNot Nothing AndAlso _mapDockChosen AndAlso
+                    (Not _correctionTarget.HasValue OrElse _correctionTarget.Value <> target) AndAlso Not mapCover.IsEmpty Then
+                Dim correction = _groundSteering.CorrectionBehindMap(current, target, Function(p) mapCover.Contains(p) AndAlso
+                    Not hudCover.Contains(p) AndAlso Not FindMapDock(sample, p, hudCover).IsEmpty)
+                If correction.HasValue AndAlso Await TryMoveExpandedMap(sample, current, correction.Value, now, corrective:=True) Then Return
+            End If
+            HoldBlockedWaypoint("No clear ground direction made progress.", now)
+            Return
+        End If
+        Dim groundClick = selected.Value
+        If sample IsNot Nothing AndAlso HoldForInventory(sample, now, groundClick) Then Return
+        If sample IsNot Nothing AndAlso HoldForGroundPanel(sample, groundClick, current, now) Then Return
+        _takeoffPending = False
+        _takeoffProbe = Nothing
+        Await SendGroundStep(current, groundClick, now)
+    End Function
+
+    ' A long stretch without readings has no recorded ground to follow. Start walking
+    ' again once the player reaches the first observed point on the other side.
+    Private Function WaitForRecordedGap(sample As NavigationReading, current As MapPoint, target As MapPoint, now As Long) As Boolean
+        Dim message = $"Gap in the recorded path. Walk to {target.X} / {target.Y} to continue."
+        If _returnState.Phase = RespawnPhase.Walking Then
+            HoldBlockedWaypoint("Gap in the recorded path.", now)
+            Return True
+        End If
+        _notice.Text = message
+        If sample Is Nothing OrElse sample.MapName <> _manualMap OrElse RecordingOwner(sample) = "" OrElse
+            sample.CapturedAt <= 0 OrElse now - sample.CapturedAt > FreshFarmSampleMs OrElse Distance(current, target) > ArrivalRadius Then
+            _gapWaypointSeenAt = Nothing
+            Return True
+        End If
+        If Not _gapWaypointSeenAt.HasValue OrElse sample.CapturedAt - _gapWaypointSeenAt.Value > FreshFarmSampleMs Then
+            _gapWaypointSeenAt = sample.CapturedAt
+            Return True
+        End If
+        If sample.CapturedAt <= _gapWaypointSeenAt.Value Then Return True
+        _gapWaypointSeenAt = Nothing
+        Return False
+    End Function
+
+    Private Async Function SendGroundStep(current As MapPoint, groundClick As MapPoint, now As Long) As Task
         Dim rect As NativeMethods.RECT
         If Not KeyPresserInput.IsValidTarget(_window.Handle, _window.Pid) OrElse NativeMethods.IsIconic(_window.Handle) OrElse
             Not NativeMethods.GetClientRect(_window.Handle, rect) OrElse rect.Right <> GameSize.Width OrElse rect.Bottom <> GameSize.Height Then
             Halt("Game window changed. Navigation stopped.")
             Return
         End If
-        Dim location As New IntPtr((selected.Click.Y << 16) Or selected.Click.X)
-        If Not NativeMethods.PostMessage(_window.Handle, &H200, IntPtr.Zero, location) OrElse
-            Not NativeMethods.PostMessage(_window.Handle, &H201, New IntPtr(1), location) OrElse
-            Not NativeMethods.PostMessage(_window.Handle, &H202, IntPtr.Zero, location) Then
+        Dim location As New IntPtr((groundClick.Y << 16) Or groundClick.X)
+        Dim generation = _generation
+        If Not NativeMethods.PostMessage(_window.Handle, &H200, IntPtr.Zero, location) Then
             Halt("Game did not accept the movement message.")
             Return
         End If
+        ' The client samples world clicks across frames, unlike clicks on a dialog button.
+        Await Task.Delay(90)
+        If generation <> _generation Then Return
+        If Not KeyPresserInput.IsValidTarget(_window.Handle, _window.Pid) OrElse NativeMethods.IsIconic(_window.Handle) OrElse
+            Not NativeMethods.PostMessage(_window.Handle, &H201, New IntPtr(1), location) Then
+            Halt("Game did not accept the ground click.")
+            Return
+        End If
+        _heldGroundClick = location
+        Dim released As Boolean
+        Try
+            Await Task.Delay(150)
+        Finally
+            released = ReleaseGroundClick()
+        End Try
+        If generation <> _generation Then Return
+        If Not released Then
+            Halt("The game window changed during the ground click.")
+            Return
+        End If
         _stepFrom = current
+        _groundSteering.Sent(groundClick)
         _stepAt = now
     End Function
 
-    Private Async Function PulseMovementKey(key As Keys) As Task
+    Private Async Function PulseMovementKey(key As Keys, current As MapPoint, target As MapPoint, sample As NavigationReading) As Task
         Dim generation = _generation
-        Dim virtualKey = CUInt(key)
-        Dim targetPid As UInteger
-        Dim thread = NativeMethods.GetWindowThreadProcessId(_window.Handle, targetPid)
-        Dim scan = CUShort(NativeMethods.MapVirtualKeyEx(virtualKey, 0UI, NativeMethods.GetKeyboardLayout(thread)) And &HFFUI)
-        If scan = 0 OrElse targetPid <> _window.Pid OrElse Not KeyPresserInput.IsTargetForeground(_window.Handle, _window.Pid) OrElse
-            KeyPresserInput.IsModifierPressed() OrElse {Keys.W, Keys.A, Keys.S, Keys.D}.Any(Function(k) (CInt(NativeMethods.GetAsyncKeyState(CInt(k))) And &H8000) <> 0) Then
-            Halt("WASD stopped: focus window 6 and release the movement and modifier keys.")
-            Return
-        End If
-        If Not SendScan(scan, NativeMethods.KEYEVENTF_SCANCODE) Then
-            Halt("WASD stopped: Windows could not send the movement key.")
-            Return
-        End If
-        _heldScan = scan
-        _notice.Text = If(_steering.TurnInPlace, $"Turning with {key}.", $"Measuring forward movement from {_stepFrom.Value.X} / {_stepFrom.Value.Y}.")
-        Try
-            Dim finish = Environment.TickCount64 + _steering.HoldMilliseconds
-            While Environment.TickCount64 < finish
-                Await Task.Delay(15)
-                If generation <> _generation Then Return
-                If Not _canWalk() OrElse Not KeyPresserInput.IsTargetForeground(_window.Handle, _window.Pid) Then
-                    Halt("WASD stopped: window 6 lost focus or combat started.")
+        Dim returning = _returnState.Phase = RespawnPhase.Walking
+        Dim owner = If(returning, _playbackOwner, _manualWalkOwner)
+        Dim mapName = If(returning, _returnState.ActiveMap, _manualMap)
+        Dim duration = _steering.HoldMilliseconds
+        Dim canStart As Func(Of Boolean) =
+            Function()
+                Dim age = If(sample Is Nothing, Long.MaxValue, Environment.TickCount64 - sample.CapturedAt)
+                Return generation = _generation AndAlso Not IsDisposed AndAlso Not Disposing AndAlso
+                    _targets IsNot Nothing AndAlso _targets.Count > 0 AndAlso _targets.Peek() = target AndAlso
+                    (_interrupted Is Nothing OrElse Not _interrupted()) AndAlso
+                    If(returning, _returnState.Phase = RespawnPhase.Walking AndAlso ReturnPolling(), _canWalk()) AndAlso
+                    sample IsNot Nothing AndAlso ReferenceEquals(sample, _latestReading) AndAlso sample.CapturedAt > 0 AndAlso
+                    age >= 0 AndAlso age <= FreshFarmSampleMs AndAlso sample.Position.HasValue AndAlso sample.Position.Value = current AndAlso
+                    Not sample.MapLayoutAmbiguous AndAlso Not sample.CompactMapVisible AndAlso sample.MapName = mapName AndAlso
+                    Not String.IsNullOrEmpty(owner) AndAlso RecordingOwner(sample) = owner
+            End Function
+        Using pulse As New Threading.CancellationTokenSource()
+            _movementPulse = pulse
+            Try
+                Dim result = Await MovementInput.PulseAsync(_window.Handle, _window.Pid, key, duration, pulse.Token, canStart)
+                If generation <> _generation OrElse pulse.IsCancellationRequested Then Return
+                If result.Status = MovementPulseStatus.Failed Then
+                    Halt(result.Message)
                     Return
                 End If
-            End While
-        Finally
-            ReleaseMovementKey()
-            If _heldScan <> 0 Then Halt("WASD stopped: Windows could not release the movement key.")
-        End Try
+                If result.Status = MovementPulseStatus.Sent Then
+                    _stepFrom = current
+                    _stepAt = Environment.TickCount64 - duration
+                    _notice.Text = $"Following {mapName} toward {target.X} / {target.Y} with WASD."
+                Else
+                    _notice.Text = result.Message
+                End If
+                If returning Then _returnState.Notice = _notice.Text
+            Catch ex As OperationCanceledException When pulse.IsCancellationRequested
+                ' Stop, a changed route, or disposal invalidated this step.
+            Finally
+                _movementPulse = Nothing
+            End Try
+        End Using
     End Function
 
-    Private Shared Function SendScan(scan As UShort, flags As UInteger) As Boolean
-        Dim input As New NativeMethods.INPUT With {.type = NativeMethods.INPUT_KEYBOARD,
-            .ki = New NativeMethods.KEYBDINPUT With {.wScan = scan, .dwFlags = flags}}
-        Return NativeMethods.SendInput(1UI, input, Runtime.InteropServices.Marshal.SizeOf(Of NativeMethods.INPUT)()) = 1
+    Private Function ReleaseGroundClick() As Boolean
+        If Not _heldGroundClick.HasValue Then Return True
+        Dim location = _heldGroundClick.Value
+        _heldGroundClick = Nothing
+        Return KeyPresserInput.IsValidTarget(_window.Handle, _window.Pid) AndAlso NativeMethods.PostMessage(_window.Handle, &H202, IntPtr.Zero, location)
     End Function
-
-    Private Sub ReleaseMovementKey()
-        If _heldScan = 0 Then Return
-        If SendScan(_heldScan, NativeMethods.KEYEVENTF_SCANCODE Or NativeMethods.KEYEVENTF_KEYUP) Then _heldScan = 0
-    End Sub
 
     Private Sub ReleaseCapture()
         _capture?.Dispose()
@@ -433,8 +1039,13 @@ Partial Friend NotInheritable Class MapNavigator
 
     Protected Overrides Sub Dispose(disposing As Boolean)
         If disposing Then
+            _awaitingRecordingRespawn = False
+            _farmDraft = Nothing
+            _farmRecording = False
             _generation += 1
-            ReleaseMovementKey()
+            CancelCoveredGroundStep()
+            _movementPulse?.Cancel()
+            ReleaseGroundClick()
             _timer.Dispose()
             If Not _busy Then ReleaseCapture()
         End If

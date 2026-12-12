@@ -223,7 +223,7 @@ Friend Module LiveEditingChecks
                     Next
                 Next
             Next
-            check(editors.Count = 13 AndAlso wheelEdits = 0, "Mouse wheel messages over all repeat editors, text fields and spinner buttons never change intervals")
+            check(editors.Count = KeyPresserSettings.SupportedKeys.Count AndAlso wheelEdits = 0, "Mouse wheel messages over all repeat editors, text fields and spinner buttons never change intervals")
             check(intentionalEdits, "Typing and up/down adjustments still set every repeat interval")
         End Using
     End Sub

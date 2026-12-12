@@ -25,6 +25,7 @@ Partial Public Class SimpleKeyPresserForm
     Private _regionRuns As RegionRun() = {}
     Private _readingIndex As Integer
     Private _inventoryState As New InventoryReading()
+    Private _inventoryWarningAcknowledged As Boolean
     Private _textNotice As String = ""
     Private _pauseRepeats, _pauseBuffs As Boolean
 
@@ -259,6 +260,7 @@ Partial Public Class SimpleKeyPresserForm
         _readingIndex = 0
         _nextTextAt = 0
         _inventoryState = New InventoryReading()
+        _inventoryWarningAcknowledged = False
         If runs.Count > 0 Then _textSession = New BackgroundPixelCapture(_target.Handle, _target.ProcessId)
     End Sub
 
@@ -272,7 +274,7 @@ Partial Public Class SimpleKeyPresserForm
     Private Function DashboardTextNotice() As String
         Dim notes As New List(Of String)
         If _textNotice <> "" Then notes.Add(_textNotice)
-        If _running AndAlso _settings.TextWatch.WatchInventory Then
+        If _running AndAlso _settings.TextWatch.WatchInventory AndAlso Not _inventoryWarningAcknowledged Then
             If Not _inventoryState.Count.HasValue Then
                 notes.Add("Stack unknown")
             ElseIf _inventoryState.Low Then
@@ -282,9 +284,22 @@ Partial Public Class SimpleKeyPresserForm
         Return String.Join(" · ", notes)
     End Function
 
+    Friend Sub AcknowledgeDashboardTextAlerts()
+        _textNotice = ""
+        _acknowledge.Visible = _pauseRepeats OrElse _pauseBuffs
+        _inventoryWarningAcknowledged = _running AndAlso _settings.TextWatch.WatchInventory AndAlso
+            (Not _inventoryState.Count.HasValue OrElse _inventoryState.Low)
+    End Sub
+
+    Private Sub ObserveInventory(value As String)
+        Dim wasKnown = _inventoryState.Count.HasValue, wasLow = _inventoryState.Low
+        _inventoryState.Observe(value, _settings.TextWatch.WarnBelow)
+        If wasKnown <> _inventoryState.Count.HasValue OrElse wasLow <> _inventoryState.Low Then _inventoryWarningAcknowledged = False
+    End Sub
+
     Private Sub InterruptText()
         _discardText = True
-        _inventoryState.Observe(Nothing, 1)
+        ObserveInventory(Nothing)
         For Each run In _regionRuns
             For Each state In run.States
                 state.Interrupt()
@@ -332,7 +347,7 @@ Partial Public Class SimpleKeyPresserForm
                 run.Latest = ReadingLabel(result)
                 If run.Index = 3 Then
                     Dim wasLow = _inventoryState.Low
-                    _inventoryState.Observe(result.Text, _settings.TextWatch.WarnBelow)
+                    ObserveInventory(result.Text)
                     If _inventoryState.Low AndAlso Not wasLow Then Media.SystemSounds.Exclamation.Play()
                     run.Latest = If(_inventoryState.Count.HasValue, $"Stack {_inventoryState.Count} · warn below {_settings.TextWatch.WarnBelow}", "Stack unknown · " & run.Latest)
                 Else
@@ -371,7 +386,7 @@ Partial Public Class SimpleKeyPresserForm
         For Each rule In matched
             Select Case rule.Action
                 Case GameTextRule.SendKey
-                    If keys.Add(rule.Key) AndAlso Not SendConfiguredKey(rule.Key) Then Return False
+                    If keys.Add(rule.Key) AndAlso Not SendMobTextKey(rule.Key) Then Return False
                 Case GameTextRule.Sound
                     Media.SystemSounds.Exclamation.Play()
                 Case Else

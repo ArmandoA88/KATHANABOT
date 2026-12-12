@@ -10,8 +10,13 @@ Public Class KeyPresserRule
 End Class
 
 Public Class KeyPresserSettings
+    Friend Shared ReadOnly NumberKeys As IReadOnlyList(Of String) =
+        Array.AsReadOnly({"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"})
+    Friend Shared ReadOnly LetterKeys As IReadOnlyList(Of String) = Array.AsReadOnly({"E", "R", "F"})
+    Friend Shared ReadOnly FunctionKeys As IReadOnlyList(Of String) =
+        Array.AsReadOnly({"F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"})
     Public Shared ReadOnly SupportedKeys As IReadOnlyList(Of String) =
-        Array.AsReadOnly({"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "E", "R", "F"})
+        Array.AsReadOnly(NumberKeys.Concat(LetterKeys).Concat(FunctionKeys).ToArray())
 
     Public Property TargetProcessName As String = ""
     Public Property TargetWindowTitle As String = ""
@@ -57,6 +62,7 @@ Public Class KeyPresserSettings
     End Function
     Public Property NoProgressMinutes As Integer
     Public Property TextWatch As New TextWatchSettings
+    Public Property MobFilter As New MobTargetFilter
     Public Property Rules As List(Of KeyPresserRule) = CreateDefaultRules()
 
     Public Shared Function CreateDefaultRules() As List(Of KeyPresserRule)
@@ -83,6 +89,7 @@ Public Class KeyPresserSettings
         If DashboardColumnOrder Is Nothing Then DashboardColumnOrder = Array.Empty(Of String)()
         If DashboardColumnWidths Is Nothing Then DashboardColumnWidths = New Dictionary(Of String, Integer)
         If TextWatch Is Nothing Then TextWatch = New TextWatchSettings()
+        If MobFilter Is Nothing Then MobFilter = New MobTargetFilter()
         TextWatch.Normalize()
         If LauncherAccounts Is Nothing Then LauncherAccounts = New Dictionary(Of Long, String)
         If LauncherProcessNames Is Nothing Then LauncherProcessNames = New Dictionary(Of Long, String)

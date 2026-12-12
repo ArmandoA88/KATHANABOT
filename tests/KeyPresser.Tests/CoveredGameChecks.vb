@@ -73,7 +73,7 @@ Friend Module CoveredGameChecks
     End Class
 
     Private Const PrivateMember As BindingFlags = BindingFlags.Instance Or BindingFlags.NonPublic
-    Public Sub Run(check As Action(Of Boolean, String))
+    Public Sub Run(check As Action(Of Boolean, String), Optional recoveryOnly As Boolean = False)
         Dim formType = GetType(SimpleKeyPresserForm)
         Dim settingsFile = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") & ".json")
         Try
@@ -167,11 +167,13 @@ Friend Module CoveredGameChecks
                     disconnect.RuntimeStatus = "Disconnect screen detected"), "All four rules work on the same covered game")
                 Dim emergencyAt = game.Received.IndexOf(CInt(Keys.D9))
                 Dim manaAt = game.Received.IndexOf(CInt(Keys.D0))
-                check(emergencyAt >= 0 AndAlso manaAt > emergencyAt AndAlso Not game.Received.Take(emergencyAt).Contains(CInt(Keys.D2)),
-                      "Critical health beats low health and simultaneous mana")
-                check(emergencyAt >= 0 AndAlso game.ReceivedAt.Count > emergencyAt + 1 AndAlso
-                    game.ReceivedAt(emergencyAt + 1) - game.ReceivedAt(emergencyAt) >= 100,
-                    "A successful heal briefly defers both mana and recurring keys")
+                Dim skillAt = game.Received.IndexOf(CInt(Keys.D2))
+                check(emergencyAt >= 0 AndAlso skillAt = emergencyAt + 1 AndAlso manaAt > skillAt AndAlso
+                      game.ReceivedAt(skillAt) - game.ReceivedAt(emergencyAt) < 100,
+                      "Simultaneous low readings send the potion then the healing skill together before mana")
+                check(skillAt >= 0 AndAlso game.ReceivedAt.Count > skillAt + 1 AndAlso
+                    game.ReceivedAt(skillAt + 1) - game.ReceivedAt(skillAt) >= 100,
+                    "Both heals go out before the brief delay for mana and recurring keys")
                 Dim presses As Func(Of Keys, Integer) = Function(key) game.Received.Where(Function(k) k = CInt(key)).Count()
                 check(WaitFor(game, Function() presses(Keys.D2) >= 2 OrElse presses(Keys.D9) >= 2) AndAlso
                     presses(Keys.D9) = 1 AndAlso presses(Keys.D2) >= 2,
@@ -319,6 +321,52 @@ Friend Module CoveredGameChecks
                 For Each cb In table.Controls.OfType(Of CheckBox)()
                     cb.Checked = False
                 Next
+                ' A 100 ms potion cooldown expires before each 200 ms HP capture.
+                ' The regular skill must still fire on every reading where it is due.
+                Dim potion = critical.ReadRule()
+                potion.Key = "1"
+                potion.CooldownSeconds = 0.1D
+                potion.Bar.StartBelow = 40
+                potion.Bar.RecoverTo = 50
+                critical.LoadRule(potion)
+                hpRule.Bar.StartBelow = 60
+                hpRule.Bar.RecoverTo = 75
+                hpRule.CooldownSeconds = 0.8D
+                health.LoadRule(hpRule)
+                game.Received.Clear()
+                game.ReceivedAt.Clear()
+                game.HpPercent = 39
+                game.MpPercent = 100
+                formType.GetMethod("StartPressing", PrivateMember).Invoke(bot, Nothing)
+                check(WaitFor(game, Function() presses(Keys.D9) >= 2 AndAlso presses(Keys.D1) >= 3) AndAlso
+                      game.Received.Take(2).SequenceEqual({CInt(Keys.D1), CInt(Keys.D9)}) AndAlso presses(Keys.D1) > presses(Keys.D9),
+                      "A 0.1 second potion keeps firing without starving the slower healing skill on the same HP bar")
+                game.HpPercent = 50
+                check(WaitFor(game, Function() critical.RuntimeStatus = "50%"), "The potion stops at its own 50% target")
+                Dim potionCount = presses(Keys.D1), skillCount = presses(Keys.D9)
+                check(WaitFor(game, Function() presses(Keys.D9) > skillCount) AndAlso presses(Keys.D1) = potionCount,
+                      "The normal skill continues alone while HP is above the potion target")
+                formType.GetMethod("StopPressing", PrivateMember).Invoke(bot, {"Stopped."})
+                hpRule.Key = "2"
+                hpRule.Bar.StartBelow = 80
+                hpRule.Bar.RecoverTo = 80
+                hpRule.CooldownSeconds = 0.1D
+                health.LoadRule(hpRule)
+                game.Received.Clear()
+                game.HpPercent = 70
+                formType.GetMethod("StartPressing", PrivateMember).Invoke(bot, Nothing)
+                check(WaitFor(game, Function() presses(Keys.D2) >= 2) AndAlso presses(Keys.D1) = 0,
+                      "At 70% HP only the regular skill is active")
+                game.HpPercent = 39
+                Dim paired = WaitFor(game, Function() presses(Keys.D1) >= 3)
+                Dim firstPotion = game.Received.IndexOf(CInt(Keys.D1))
+                check(paired AndAlso game.Received.Skip(firstPotion).Take(6).SequenceEqual({1, 2, 1, 2, 1, 2}.Select(Function(n) CInt(Keys.D0) + n)),
+                      "With both cooldowns at 0.1 seconds, each critical reading sends 1 then 2 while the skill is already active")
+                game.HpPercent = 80
+                check(WaitFor(game, Function() health.RuntimeStatus = "80%" AndAlso critical.RuntimeStatus = "80%"),
+                      "Both recovery rules stop at full skill recovery")
+                formType.GetMethod("StopPressing", PrivateMember).Invoke(bot, {"Stopped."})
+                If recoveryOnly Then Return
                 health.LoadRule(PixelTriggerRule.HealthDefault())
                 critical.LoadRule(PixelTriggerRule.CriticalDefault())
                 mana.LoadRule(PixelTriggerRule.ManaDefault())
@@ -409,11 +457,22 @@ Friend Module CoveredGameChecks
                       "A covered inventory count flags the account independently of warning phrases in other areas: " & notice() & " / " & output.Text)
                 game.StackText = "9"
                 check(WaitFor(game, Function() notice().Contains("Low stack (9)")), "Isolated single digit potion counts can trigger the inventory warning")
+                bot.AcknowledgeDashboardTextAlerts()
+                game.StackText = "8"
+                check(WaitFor(game, Function() output.Text.StartsWith("Stack 8 ·")) AndAlso notice() = "",
+                      "A changing low count stays acknowledged while inventory monitoring continues")
+                game.StackText = "25"
+                check(WaitFor(game, Function() output.Text.StartsWith("Stack 25 ·")), "A replenished stack is read while its alert is dismissed")
+                game.StackText = "9"
+                check(WaitFor(game, Function() notice().Contains("Low stack (9)")), "A second low-stack episode with the same count alerts again")
                 selectArea.SelectedIndex = 1
                 game.WarningMessage = "Sin mana"
                 game.StackText = "?"
                 check(WaitFor(game, Function() notice().Contains("Pause repeat keys") AndAlso notice().Contains("Stack unknown")) AndAlso game.Received.Count = 0,
                       "Confirmed warning pauses repeats and unreadable stack digits become unknown: " & notice() & " / " & output.Text & " / keys " & String.Join(",", game.Received))
+                bot.AcknowledgeDashboardTextAlerts()
+                check(notice() = "" AndAlso CBool(formType.GetField("_pauseRepeats", PrivateMember).GetValue(bot)),
+                      "Dashboard acknowledgement clears the text and unknown-stack alerts while keeping repeats paused")
                 game.WarningMessage = "terminar"
                 check(WaitFor(game, Function() notice().Contains("Stopped")) AndAlso Not CBool(formType.GetField("_running", PrivateMember).GetValue(bot)),
                       "A combat-area stop action stops the matching account")

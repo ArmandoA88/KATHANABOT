@@ -26,6 +26,8 @@ This mode never captures user windows, reads desktop pixels, displays a window, 
 
 Run `--covered-game` on an interactive Windows desktop to test both recovery actions. It opens two small test windows without activation. One fully covers the other while the actual bot timer watches health and mana colors on the lower window. It checks the healthy state, separate drops, recovery, and the destination of each key message.
 
+Use `--health-recovery` for the recovery portion alone. This checks simultaneous potion and skill presses, different and equal cooldowns, separate recovery targets, shared keys and the delay before mana and repeat keys.
+
 Use `--layout` to render standalone pixel control objects to PNGs beside the test executable and check them at widths matching default and minimum window sizes. This uses `DrawToBitmap`, without showing or activating a window or taking a desktop screenshot.
 
 Layout output also includes the modern main-window tabs and compact/rich game widgets. Theme checks cover hex-code validation and persistence, readable text contrast, preserved calibrated colors, and widget information updates that do not change the bot's running state.
@@ -36,7 +38,17 @@ Check background delivery with hidden, isolated native receiver windows. This mo
 dotnet run --project tests/KeyPresser.Tests -- --background
 ```
 
-It checks all thirteen key-down/up message pairs and exact key metadata for root, direct child, and minimized windows, validates process IDs and closed-window rejection, and confirms foreground focus stays unchanged. Automatic routing to a previously focused child is covered by source review; these tests do not move keyboard focus to establish that state.
+It checks key-down and key-up messages for every configured key, including F1–F10, on root, child, and minimized receiver windows. It verifies the virtual key and scan code, rejects invalid and closed targets, and checks that background delivery preserves foreground focus.
+
+Run `dotnet run --project tests/KeyPresser.Tests -- --mob-filter` to check the target bar below mana, per-character blocklists and whitelists, and the attack keys delivered to an isolated window. The checks include Avara Kara, target changes, and recovery keys while attacks are held.
+
+Run `dotnet run --project tests/KeyPresser.Tests -- --map-visibility` to exercise the game's hidden, compact and expanded map states in an isolated window. It checks which M presses reach the window during a recording, a saved return, and ordinary farming.
+
+Use `--skill-input` to run just the foreground and background keyboard checks. The foreground receiver also checks that sending F8 and F10 as skills leaves the registered global shortcuts idle.
+
+Use `--background-movement` to check concurrent WASD holds, key release on cancellation, focus changes, stale coordinates and child text fields. Two game receivers and an unrelated foreground window verify message delivery and unchanged system key state.
+
+Use `--taskbar-alerts` to check taskbar requests for two isolated game processes, overlapping alerts, cleanup and detection of abnormal exits.
 
 The native input check opens two isolated receiver windows, temporarily uses foreground focus, and confirms actual Windows key-down/key-up delivery plus background and stale-target rejection. Release modifier keys and leave the desktop idle while it runs:
 

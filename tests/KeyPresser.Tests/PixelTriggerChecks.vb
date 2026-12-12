@@ -68,17 +68,18 @@ Friend Module PixelTriggerChecks
         Next
         settings.HealthPixel = ConfiguredRule(Color.Red)
         settings.ManaPixel = ConfiguredRule(Color.Blue)
-        settings.ManaPixel.Key = "0"
+        settings.ManaPixel.Key = "F10"
         Dim effective = settings.EffectiveRepeatRules().ToList()
-        check(effective.Count = 11 AndAlso Not effective.Any(Function(rule) rule.Key = "9" OrElse rule.Key = "0"),
+        check(effective.Count = settings.Rules.Count - 2 AndAlso Not effective.Any(Function(rule) rule.Key = "9" OrElse rule.Key = "F10") AndAlso
+              effective.Any(Function(rule) rule.Key = "F1") AndAlso effective.Any(Function(rule) rule.Key = "F"),
               "Automatic heal and mana keys are excluded from unconditional repeating")
-        check(effective.All(Function(rule) rule.Enabled) AndAlso settings.Rules.Count = 13 AndAlso settings.Rules.All(Function(rule) rule.Enabled),
+        check(effective.All(Function(rule) rule.Enabled) AndAlso settings.Rules.Count = KeyPresserSettings.SupportedKeys.Count AndAlso settings.Rules.All(Function(rule) rule.Enabled),
               "Pixel-key exclusion preserves the saved repeating configuration")
         settings.ManaPixel.Key = "9"
-        check(settings.EffectiveRepeatRules().Count() = 12, "A shared health and mana key is excluded once")
+        check(settings.EffectiveRepeatRules().Count() = settings.Rules.Count - 1, "A shared health and mana key is excluded once")
         settings.HealthPixel.Enabled = False
         settings.ManaPixel.Enabled = False
-        check(settings.EffectiveRepeatRules().Count() = 13, "Disabling automatic detectors restores ordinary repeating rules")
+        check(settings.EffectiveRepeatRules().Count() = settings.Rules.Count, "Disabling automatic detectors restores ordinary repeating rules")
 
         Dim healOnly As New KeyPresserSettings With {.HealthPixel = ConfiguredRule(Color.Red)}
         Dim schedule As New KeyPressSchedule(healOnly.EffectiveRepeatRules(), 0)

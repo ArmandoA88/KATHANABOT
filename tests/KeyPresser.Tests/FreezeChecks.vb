@@ -13,10 +13,12 @@ Friend Module FreezeChecks
     Private Class FixtureWindow
         Inherits Form
         Public IgnoreClose As Boolean
+        Public TaskbarButton As Boolean
 
         Protected Overrides ReadOnly Property CreateParams As CreateParams
             Get
                 Dim style = MyBase.CreateParams
+                If TaskbarButton Then Return style
                 ' An unowned top-level tool window remains discoverable as the process main HWND.
                 style.ExStyle = (style.ExStyle And Not &H40000) Or &H80 Or &H8000000
                 Return style
@@ -41,8 +43,8 @@ Friend Module FreezeChecks
         End Sub
     End Class
 
-    Friend Sub RunProbe(ignoreClose As Boolean)
-        Using window As New FixtureWindow With {.Text = TestSlot.ToString(), .IgnoreClose = ignoreClose,
+    Friend Sub RunProbe(ignoreClose As Boolean, Optional taskbar As Boolean = False)
+        Using window As New FixtureWindow With {.TaskbarButton = taskbar, .Text = TestSlot.ToString(), .IgnoreClose = ignoreClose,
             .StartPosition = FormStartPosition.Manual, .Location = New Point(-22000, -22000)}
             AddHandler window.Shown, Sub()
                                          Console.WriteLine(window.Handle.ToInt64())
@@ -57,9 +59,11 @@ Friend Module FreezeChecks
         Public ReadOnly Child As Process
         Public ReadOnly Window As LauncherWindowNumbering.NumberedLauncher
 
-        Public Sub New(Optional ignoreClose As Boolean = False, Optional executable As String = Nothing, Optional slowExit As Boolean = False)
+        Public Sub New(Optional ignoreClose As Boolean = False, Optional executable As String = Nothing, Optional slowExit As Boolean = False,
+                       Optional taskbar As Boolean = False)
             Dim file = If(executable, Path.Combine(AppContext.BaseDirectory, "KeyPresser.Tests.exe"))
             Dim arguments = "--freeze-probe" & If(ignoreClose, " --ignore-close", "") & If(slowExit, " --slow-exit", "")
+            If taskbar Then arguments &= " --taskbar-probe"
             Dim info As New ProcessStartInfo(file, arguments) With {
                 .UseShellExecute = False, .CreateNoWindow = True, .RedirectStandardInput = True, .RedirectStandardOutput = True}
             Child = Process.Start(info)
@@ -100,6 +104,57 @@ Friend Module FreezeChecks
             End Try
         End Sub
     End Class
+
+    Friend Sub CheckTaskbar(check As Action(Of Boolean, String))
+        Dim dir = Directory.CreateTempSubdirectory("NeoBot-alert-")
+        Try
+            Using target As New Fixture(taskbar:=True), other As New Fixture(taskbar:=True), root As New SimpleKeyPresserForm()
+                other.Window.Number += 1
+                Const members = BindingFlags.Instance Or BindingFlags.NonPublic
+                Dim t = root.GetType()
+                t.GetField("_settingsPath", members).SetValue(root, Path.Combine(dir.FullName, "settings.json"))
+                t.GetMethod("InitializeGameTabs", members).Invoke(root, Nothing)
+                Dim windows As New List(Of LauncherWindowNumbering.NumberedLauncher) From {target.Window, other.Window}
+                t.GetMethod("SyncGameTabs", members).Invoke(root, {windows})
+                Dim tabs = DirectCast(t.GetField("_gameTabs", members).GetValue(root), TabControl)
+                Dim game = DirectCast(tabs.TabPages(1).Tag, SimpleKeyPresserForm)
+                Dim neighbor = DirectCast(tabs.TabPages(2).Tag, SimpleKeyPresserForm)
+                tabs.SelectedIndex = 2
+                Dim flashing As Func(Of SimpleKeyPresserForm, IntPtr) =
+                    Function(tab) DirectCast(t.GetField("_flashTarget", members).GetValue(tab), ValueTuple(Of IntPtr, Integer)).Item1
+                Dim before = NativeMethods.GetForegroundWindow()
+                game.ReportCharacterDeath()
+                check(flashing(game) = target.Window.Handle AndAlso flashing(root) = IntPtr.Zero AndAlso flashing(neighbor) = IntPtr.Zero AndAlso
+                      NativeMethods.GetForegroundWindow() = before, "Death flashes only the bound external game while another tab is selected")
+                Dim disconnect = t.GetMethod("SetDisconnectAlert", members)
+                disconnect.Invoke(game, {True})
+                game.ReportReturnCompleted()
+                check(flashing(game) = target.Window.Handle, "Clearing a death preserves an overlapping disconnect flash")
+                disconnect.Invoke(game, {False})
+                check(flashing(game) = IntPtr.Zero, "Resolving the last alert stops the game's flash")
+                game.ReportCharacterDeath()
+                game.ReportReturnCompleted()
+                check(flashing(game) = IntPtr.Zero, "Farm arrival stops a new death flash")
+                Dim hung = t.GetMethod("SetGameUnresponsive", members)
+                hung.Invoke(neighbor, {True})
+                check(flashing(neighbor) = other.Window.Handle AndAlso flashing(game) = IntPtr.Zero, "A frozen client targets its own taskbar button")
+                hung.Invoke(neighbor, {False})
+                check(flashing(neighbor) = IntPtr.Zero, "A responsive client clears its freeze alert")
+                Using crashed As New DisconnectRecovery(target.Window), normal As New DisconnectRecovery(other.Window)
+                    target.Child.Kill()
+                    target.Child.WaitForExit(5000)
+                    other.Child.CloseMainWindow()
+                    other.Child.WaitForExit(5000)
+                    check(crashed.ExitedUnexpectedly() AndAlso other.Child.HasExited AndAlso Not normal.ExitedUnexpectedly(),
+                          "A nonzero exit triggers the fallback while a normal close stays quiet")
+                    game.ReportCharacterDeath()
+                    check(flashing(game) = IntPtr.Zero, "A closed game cannot redirect flashing to NeoBot or a replacement")
+                End Using
+            End Using
+        Finally
+            dir.Delete(True)
+        End Try
+    End Sub
 
     Private Sub CheckDuration(window As LauncherWindowNumbering.NumberedLauncher, check As Action(Of Boolean, String))
         Dim monitor As New FreezeMonitor(window)

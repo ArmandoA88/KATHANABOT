@@ -74,18 +74,21 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _launcherLogin As LauncherLoginControl
     Private ReadOnly _recoveries As New Dictionary(Of Long, DisconnectRecovery)
     Private ReadOnly _loginCancellation As New Dictionary(Of Long, CancellationTokenSource)
+    Private ReadOnly _returnHandoff As New HashSet(Of String)(StringComparer.Ordinal)
+    Private ReadOnly _returnWaypoints As New Dictionary(Of String, (Map As String, Position As System.Drawing.Point, Origin As System.Drawing.Point?))(StringComparer.Ordinal)
     Private _entryConsidered As Boolean
     Private _entryWaitingForCharacter As Boolean
     Private _entryStoppedThrough As Long
     Private _recoveryCancel As CancellationTokenSource
     Private _freezeCancel As CancellationTokenSource
     Private _reconnectPaused As Boolean
+    Private ReadOnly _deathEpisode As New DisconnectRecovery.DeathEpisode()
     Private ReadOnly _settingsSaveTimer As New System.Windows.Forms.Timer With {.Interval = 500}
     Private ReadOnly _rows As New Dictionary(Of String, KeyControls)
     Private ReadOnly _targets As New ModernComboBox With {.Dock = DockStyle.Fill, .DropDownStyle = ComboBoxStyle.DropDownList}
     Private ReadOnly _refresh As New ModernButton With {.Text = "Refresh", .AutoSize = True, .Anchor = AnchorStyles.Right}
     Private ReadOnly _background As New CheckBox With {.Text = "Send keys in the background", .AutoSize = True, .Checked = True}
-    Private Const NumberLaunchersLabel As String = "Auto-number HTLauncher windows"
+    Private Const NumberLaunchersLabel As String = "Name game windows by character"
     Private ReadOnly _numberLaunchers As New CheckBox With {.Text = NumberLaunchersLabel, .AutoSize = True, .Checked = True}
     Private ReadOnly _showFloating As New CheckBox With {.Text = "Show on/off button on the game", .AutoSize = True, .Checked = True}
     Private ReadOnly _offText As New TextBox With {.Dock = DockStyle.Fill, .MaxLength = 80, .Text = FloatingToggleForm.DefaultOffLabel, .AccessibleName = "Stopped button text"}
@@ -260,6 +263,25 @@ Partial Public Class SimpleKeyPresserForm
         ApplyModernTheme()
     End Sub
 
+    Private Sub AddRepeatKeyRow(key As String, column As Integer, row As Integer)
+        Dim controls As New KeyControls With {
+            .EnabledBox = New CheckBox With {.Text = key, .AutoSize = True, .AccessibleName = $"Enable {key}",
+                .Margin = New Padding(6, 1, 1, 1), .Anchor = AnchorStyles.Left},
+            .Interval = New RepeatIntervalEditor With {
+                .Minimum = 0.1D, .Maximum = 86400D, .DecimalPlaces = 1, .Increment = 0.5D,
+                .Value = 3D, .Dock = DockStyle.Fill, .Margin = New Padding(6, 1, 4, 1), .Enabled = False, .AccessibleName = $"Interval for {key} in seconds"
+            },
+            .CountLabel = New Label With {.Text = "0", .AutoSize = False, .AutoEllipsis = True, .Dock = DockStyle.Fill,
+                .TextAlign = ContentAlignment.MiddleLeft, .Margin = New Padding(6, 1, 2, 1), .Tag = "accent"}
+        }
+        AddHandler controls.EnabledBox.CheckedChanged, Sub() controls.Interval.Enabled = controls.EnabledBox.Checked
+        AddHandler controls.Interval.ValueChanged, Sub() ApplyLiveTimings()
+        _rows.Add(key, controls)
+        _keyTable.Controls.Add(controls.EnabledBox, column, row)
+        _keyTable.Controls.Add(controls.Interval, column + 1, row)
+        _keyTable.Controls.Add(controls.CountLabel, column + 2, row)
+    End Sub
+
     Private Sub BuildUi()
         Dim layout As New TableLayoutPanel With {
             .Dock = DockStyle.Fill, .Padding = New Padding(8, 4, 8, 6), .ColumnCount = 1, .RowCount = 6, .Tag = "canvas"
@@ -302,12 +324,12 @@ Partial Public Class SimpleKeyPresserForm
         modePanel.Controls.Add(_background)
         modePanel.Controls.Add(_showFloating)
         modePanel.Controls.Add(_numberLaunchers)
-        _optionTips.SetToolTip(_numberLaunchers, "Check every second and assign each new game the lowest available number.")
+        _optionTips.SetToolTip(_numberLaunchers, "Assign each game a slot and show its character name in the window title once verified in game.")
         _numberLaunchers.Visible = _workspace Is Nothing
         layout.Controls.Add(modePanel, 0, 1)
 
-        ' Fill each group downwards: 1–5, 6–0, then E/R/F.
-        Const keysPerGroup = 5
+        Dim keyGroups = {KeyPresserSettings.NumberKeys, KeyPresserSettings.FunctionKeys, KeyPresserSettings.LetterKeys}
+        Dim keysPerGroup = keyGroups.Max(Function(group) group.Count)
         _keyTable.Dock = DockStyle.Top
         _keyTable.AutoSize = True
         _keyTable.AutoSizeMode = AutoSizeMode.GrowAndShrink
@@ -316,11 +338,11 @@ Partial Public Class SimpleKeyPresserForm
         _keyTable.ColumnCount = 9
         Dim headings = {"Key", "Every (s)", "Sent"}
         Dim widths = {24.0F, 46.0F, 30.0F}
-        For group = 0 To 2
+        For group = 0 To keyGroups.Length - 1
             For column = 0 To headings.Length - 1
                 _keyTable.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, widths(column)))
                 _keyTable.Controls.Add(New Label With {
-                    .Text = headings(column), .AutoSize = True, .Font = New Font(Font, FontStyle.Bold),
+                    .Text = If(group = 1 AndAlso column = 0, "Skill", headings(column)), .AutoSize = True, .Font = New Font(Font, FontStyle.Bold),
                     .Margin = New Padding(6, 1, 2, 2), .Tag = "muted"
                 }, group * 3 + column, 0)
             Next
@@ -328,34 +350,18 @@ Partial Public Class SimpleKeyPresserForm
         For row = 0 To keysPerGroup
             _keyTable.RowStyles.Add(New RowStyle(SizeType.AutoSize))
         Next
-        For index = 0 To KeyPresserSettings.SupportedKeys.Count - 1
-            Dim key = KeyPresserSettings.SupportedKeys(index)
-            Dim column = (index \ keysPerGroup) * 3
-            Dim row = (index Mod keysPerGroup) + 1
-            Dim controls As New KeyControls With {
-                .EnabledBox = New CheckBox With {.Text = key, .AutoSize = True, .AccessibleName = $"Enable {key}",
-                    .Margin = New Padding(6, 1, 1, 1), .Anchor = AnchorStyles.Left},
-                .Interval = New RepeatIntervalEditor With {
-                    .Minimum = 0.1D, .Maximum = 86400D, .DecimalPlaces = 1, .Increment = 0.5D,
-                    .Value = 3D, .Dock = DockStyle.Fill, .Margin = New Padding(6, 1, 4, 1), .Enabled = False, .AccessibleName = $"Interval for {key} in seconds"
-                },
-                .CountLabel = New Label With {.Text = "0", .AutoSize = False, .AutoEllipsis = True, .Dock = DockStyle.Fill,
-                    .TextAlign = ContentAlignment.MiddleLeft, .Margin = New Padding(6, 1, 2, 1), .Tag = "accent"}
-            }
-            AddHandler controls.EnabledBox.CheckedChanged, Sub() controls.Interval.Enabled = controls.EnabledBox.Checked
-            AddHandler controls.Interval.ValueChanged, Sub() ApplyLiveTimings()
-            _rows.Add(key, controls)
-            _keyTable.Controls.Add(controls.EnabledBox, column, row)
-            _keyTable.Controls.Add(controls.Interval, column + 1, row)
-            _keyTable.Controls.Add(controls.CountLabel, column + 2, row)
+        For group = 0 To keyGroups.Length - 1
+            For index = 0 To keyGroups(group).Count - 1
+                AddRepeatKeyRow(keyGroups(group)(index), group * headings.Length, index + 1)
+            Next
         Next
         Dim featureTabs As New ModernTabControl With {.Multiline = True, .Dock = DockStyle.Fill, .Margin = New Padding(0, 0, 0, 10)}
         If _workspace Is Nothing Then featureTabs.TabPages.Add(BuildDashboardTab())
-        Dim repeatTab As New TabPage("Repeat keys")
+        Dim repeatTab As New TabPage("Repeat keys") With {.AutoScroll = True}
         repeatTab.Controls.Add(_keyTable)
         Dim repeatMatch As New ModernButton With {.Text = "Match to tabs…", .AutoSize = True, .Anchor = AnchorStyles.Left,
             .AccessibleName = "Match repeat keys to tabs"}
-        _keyTable.Controls.Add(repeatMatch, 6, keysPerGroup)
+        _keyTable.Controls.Add(repeatMatch, 6, KeyPresserSettings.LetterKeys.Count + 1)
         _keyTable.SetColumnSpan(repeatMatch, 3)
         AddHandler repeatMatch.Click, Sub() ShowRepeatMatch()
         Dim pixelTab As New TabPage("Auto heal / mana")
@@ -396,16 +402,23 @@ Partial Public Class SimpleKeyPresserForm
             End Sub
         End If
         pixelTab.Controls.Add(toolbar)
-        featureTabs.TabPages.AddRange({repeatTab, pixelTab})
+        featureTabs.TabPages.AddRange({repeatTab, BuildMobFilterTab(), pixelTab})
         featureTabs.TabPages.Add(BuildTextTab())
-        If _boundLauncher IsNot Nothing AndAlso _boundLauncher.Number = 6 Then
-            _map = New MapNavigator(_boundLauncher, Path.Combine(Path.GetDirectoryName(_settingsPath), "map-6.json"),
+        If _boundLauncher IsNot Nothing Then
+            _map = New MapNavigator(_boundLauncher, Path.Combine(Path.GetDirectoryName(_settingsPath), $"map-{_boundLauncher.Number}.json"),
                                     Function() Not _running AndAlso Not _pickingPixel AndAlso Not IsDisposed)
             _map.BindReturn(Function() _running AndAlso Not IsDisposed,
                 Function() If(_observedHud Is Nothing, Rectangle.Empty, _observedHud.Frame.CapturedArea),
                 Function() _settings.HealthPixel.Tolerance,
                 Function() FreezePending OrElse _disconnectActive OrElse _loginWindows.Values.Any(Function(w) w.Handle = _boundLauncher.Handle AndAlso w.Pid = _boundLauncher.Pid),
-                Function() _settings.AutoRespawn)
+                Function() _settings.AutoRespawn, Function() _confirmedWindowName)
+            AddHandler _map.CharacterDeathConfirmed, AddressOf ReportMapDeath
+            AddHandler _map.RespawnRequested, Sub()
+                _deathEpisode.RespawnClicked = True
+                ReportRespawnRequested()
+            End Sub
+            AddHandler _map.LivingRespawnConfirmed, AddressOf ReportMapRespawned
+            AddHandler _map.FarmingAreaReached, AddressOf ReportReturnCompleted
             featureTabs.TabPages.Add(_map)
         End If
         featureTabs.TabPages.Add(BuildProfileTab())
@@ -475,6 +488,7 @@ Partial Public Class SimpleKeyPresserForm
                 _settings.AdditionalBuffs = New KeyPresserSettings().AdditionalBuffs
                 _settings.NoProgressMinutes = 0
                 _settings.TextWatch = New TextWatchSettings()
+                _settings.MobFilter = New MobTargetFilter()
             End If
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is System.Text.Json.JsonException
             _status.Text = "Saved settings could not be loaded. Using defaults."
@@ -554,10 +568,9 @@ Partial Public Class SimpleKeyPresserForm
         End Get
     End Property
 
-    Private ReadOnly Property RespawnMonitoring As Boolean
+    Private ReadOnly Property DeathMonitoring As Boolean
         Get
-            Return _running AndAlso _boundLauncher IsNot Nothing AndAlso _settings.AutoRespawn AndAlso Not LoginPending AndAlso
-                Not _disconnectActive AndAlso Not If(_map?.ReturnPolling(), False)
+            Return _running AndAlso _boundLauncher IsNot Nothing AndAlso Not LoginPending AndAlso Not _disconnectActive
         End Get
     End Property
 
@@ -565,6 +578,25 @@ Partial Public Class SimpleKeyPresserForm
         If _boundLauncher Is Nothing Then Return
         _workspace._recoveries.GetValueOrDefault(_boundLauncher.Number)?.ResetRespawn()
         _map?.AutoRespawnChanged()
+    End Sub
+
+    Private Function MonitorForWindow(window As LauncherWindowNumbering.NumberedLauncher) As DisconnectRecovery
+        Dim monitor As DisconnectRecovery = Nothing
+        If Not _recoveries.TryGetValue(window.Number, monitor) Then
+            Dim game = _sessions.GetValueOrDefault(window.Number)
+            Dim bound = game?._boundLauncher
+            Dim sameWindow = bound IsNot Nothing AndAlso bound.Pid = window.Pid AndAlso
+                bound.Started = window.Started AndAlso bound.Handle = window.Handle
+            monitor = New DisconnectRecovery(window, If(sameWindow, game._deathEpisode, Nothing))
+            _recoveries.Add(window.Number, monitor)
+        End If
+        Return If(monitor.Matches(window), monitor, Nothing)
+    End Function
+
+    Private Sub ReportMapDeath()
+        If Not DeathMonitoring OrElse _workspace._sessions.GetValueOrDefault(_boundLauncher.Number) IsNot Me Then Return
+        Dim monitor = _workspace.MonitorForWindow(_boundLauncher)
+        If monitor IsNot Nothing AndAlso monitor.TryMarkDeathReported() Then ReportCharacterDeath()
     End Sub
 
     Private Sub PollGameDialogs(windows As List(Of LauncherWindowNumbering.NumberedLauncher), paths As Dictionary(Of Long, String))
@@ -578,8 +610,8 @@ Partial Public Class SimpleKeyPresserForm
             Dim freeze = saved AndAlso _launcherLogin.FreezeBox.Checked
             If Not freeze Then monitor.ResetFreeze()
             If (reconnect AndAlso monitor.Clicked) OrElse (freeze AndAlso monitor.FreezePending) Then Continue For
-            Dim respawn = If(_sessions.GetValueOrDefault(slot)?.RespawnMonitoring, False)
-            If Not monitor.Clicked AndAlso (acceptParty OrElse reconnect OrElse respawn OrElse freeze) AndAlso monitor.Matches(bySlot.GetValueOrDefault(slot)) Then Continue For
+            Dim watchDeath = If(_sessions.GetValueOrDefault(slot)?.DeathMonitoring, False)
+            If Not monitor.Clicked AndAlso (acceptParty OrElse reconnect OrElse watchDeath OrElse freeze) AndAlso monitor.Matches(bySlot.GetValueOrDefault(slot)) Then Continue For
             monitor.Dispose()
             _recoveries.Remove(slot)
         Next
@@ -589,20 +621,18 @@ Partial Public Class SimpleKeyPresserForm
             Dim reconnect = saved AndAlso _launcherLogin.ReconnectBox.Checked
             Dim freeze = saved AndAlso _launcherLogin.FreezeBox.Checked
             Dim game = _sessions.GetValueOrDefault(slot)
-            Dim respawn = If(game?.RespawnMonitoring, False)
-            If Not reconnect AndAlso Not acceptParty AndAlso Not respawn AndAlso Not freeze Then Continue For
+            Dim watchDeath = If(game?.DeathMonitoring, False)
+            game?.CheckGameResponsiveness(game._running OrElse freeze OrElse reconnect)
+            If Not reconnect AndAlso Not acceptParty AndAlso Not watchDeath AndAlso Not freeze Then Continue For
             Try
-                Dim monitor As DisconnectRecovery = Nothing
-                If Not _recoveries.TryGetValue(slot, monitor) Then
-                    monitor = New DisconnectRecovery(window)
-                    _recoveries.Add(slot, monitor)
-                End If
-                If Not monitor.Matches(window) Then Continue For
+                Dim monitor = MonitorForWindow(window)
+                If monitor Is Nothing Then Continue For
                 If freeze AndAlso Not monitor.Clicked Then
                     Dim executable = If(window.LaunchedPath, _settings.LoginLauncherPath)
                     If window.LaunchedPath Is Nothing OrElse String.Equals(paths(slot), executable, StringComparison.OrdinalIgnoreCase) Then
                         Select Case monitor.PollFreeze(executable, _freezeCancel.Token)
                             Case DisconnectRecovery.FreezeState.Closing
+                                game?.SetGameUnresponsive(True)
                                 If game IsNot Nothing AndAlso game.LoginPending Then
                                     _loginCancellation.GetValueOrDefault(slot)?.Cancel()
                                     game._entryConsidered = False
@@ -610,20 +640,26 @@ Partial Public Class SimpleKeyPresserForm
                                 _launcherLogin.SetSlotStatus(slot, "Game frozen · waiting for exit")
                                 Continue For
                             Case DisconnectRecovery.FreezeState.Recovered
+                                game?.SetGameUnresponsive(False)
                                 _launcherLogin.SetSlotStatus(slot, "Game responding again")
                             Case DisconnectRecovery.FreezeState.Failed
                                 _launcherLogin.SetSlotStatus(slot, "Could not close frozen game · check window")
                         End Select
                     End If
                 End If
-                Dim clicked = monitor.Poll(reconnect, acceptParty, respawn)
+                Dim reportDeath As Action = If(watchDeath, New Action(AddressOf game.ReportCharacterDeath), Nothing)
+                Dim reportDeathCleared As Action = If(watchDeath, New Action(AddressOf game.ReportDeathPromptCleared), Nothing)
+                Dim autoRespawn = watchDeath AndAlso game._settings.AutoRespawn AndAlso Not If(game._map?.OwnsRespawnClick, False)
+                Dim clicked = monitor.Poll(reconnect, acceptParty, autoRespawn, reportDeath, reportDeathCleared)
                 If clicked = DisconnectRecovery.DialogKind.Disconnect Then
                     _loginCancellation.GetValueOrDefault(slot)?.Cancel()
                     If game IsNot Nothing AndAlso game._running Then game.StopPressing("Disconnected. Waiting for the game to close.")
+                    game?.SetGameFlash(TaskbarWarning.WaitingForExit, True)
                     _launcherLogin.SetSlotStatus(slot, "Accepted disconnect · waiting for exit")
                 ElseIf clicked = DisconnectRecovery.DialogKind.PartyInvite Then
                     _launcherLogin.SetSlotStatus(slot, "Party invitation accepted")
                 ElseIf clicked = DisconnectRecovery.DialogKind.Death Then
+                    game.ReportRespawnRequested()
                     _launcherLogin.SetSlotStatus(slot, "Respawn requested")
                 ElseIf monitor.ExitDelayed Then
                     _launcherLogin.SetSlotStatus(slot, "Game still open · check Aceptar")
@@ -641,6 +677,25 @@ Partial Public Class SimpleKeyPresserForm
         _launcherWatch = New CancellationTokenSource()
         _launcherTimer.Start()
         Dim initialScan = ScanLaunchersAsync()
+    End Sub
+
+    Friend Sub ReadReturnHandoff(args As IEnumerable(Of String))
+        _returnHandoff.UnionWith(args.Where(Function(arg) arg.StartsWith("--resume-return=", StringComparison.Ordinal)))
+        Const prefix = "--return-waypoint="
+        For Each arg In args.Where(Function(value) value.StartsWith(prefix, StringComparison.Ordinal))
+            Dim fields = arg.Substring(prefix.Length).Split("|"c)
+            Dim x As Integer, y As Integer
+            If (fields.Length <> 4 AndAlso fields.Length <> 6) OrElse String.IsNullOrWhiteSpace(fields(1)) OrElse
+                Not Integer.TryParse(fields(2), x) OrElse Not Integer.TryParse(fields(3), y) OrElse
+                x < 0 OrElse y < 0 OrElse x > 9999 OrElse y > 9999 Then Continue For
+            Dim handoff = "--resume-return=" & fields(0)
+            If Not _returnHandoff.Contains(handoff) Then Continue For
+            Dim origin As System.Drawing.Point? = Nothing
+            Dim ox, oy As Integer
+            If fields.Length = 6 AndAlso Integer.TryParse(fields(4), ox) AndAlso Integer.TryParse(fields(5), oy) AndAlso
+                ox >= 0 AndAlso oy >= 0 AndAlso ox <= 9999 AndAlso oy <= 9999 Then origin = New System.Drawing.Point(ox, oy)
+            _returnWaypoints(handoff) = (fields(1), New System.Drawing.Point(x, y), origin)
+        Next
     End Sub
 
     Friend Sub LaunchSavedAccounts()
@@ -689,8 +744,13 @@ Partial Public Class SimpleKeyPresserForm
             Dim reserved = _recoveries.Where(Function(entry) entry.Value.Clicked OrElse entry.Value.FreezePending).Select(Function(entry) entry.Key).ToArray()
             Dim requested = If(slots, Array.Empty(Of Long)()).Except(reserved).Union(reopen.Keys).ToArray()
             Dim processName = If(String.IsNullOrWhiteSpace(executable), "HTLauncher", Path.GetFileNameWithoutExtension(executable))
+            Dim characterNames As New Dictionary(Of (Pid As Integer, Started As Long, Handle As IntPtr), String)
+            For Each game In _sessions.Values
+                Dim window = game._boundLauncher
+                If game._confirmedWindowName.Length > 0 Then characterNames((window.Pid, window.Started, window.Handle)) = game._confirmedWindowName
+            Next
             Dim result = Await Task.Run(Function() _launcherNumbers.Scan(token, processName:=processName, assignNumbers:=numbering, launchSlots:=requested, reservedSlots:=reserved,
-                launcherPaths:=paths, sourceExecutable:=executable, startInstance:=Function(slot)
+                launcherPaths:=paths, sourceExecutable:=executable, characterNames:=characterNames, startInstance:=Function(slot)
                     Dim recoveryToken As CancellationToken
                     If reopen.TryGetValue(slot, recoveryToken) AndAlso recoveryToken.IsCancellationRequested Then Throw New IOException("Recovery canceled.")
                     Dim path As String = Nothing
@@ -806,6 +866,8 @@ Partial Public Class SimpleKeyPresserForm
             ElseIf issue Is Nothing OrElse issue.Length > 0 Then
                 _launcherLogin.SetSlotStatus(slot, If(issue, "Character could not be verified"))
             Else
+                game._confirmedWindowName = expected
+                game._windowNameConfirmation.Reset()
                 startVerified = True
             End If
         Catch ex As Exception When loginCancel.IsCancellationRequested OrElse TypeOf ex Is OperationCanceledException
@@ -906,6 +968,7 @@ Partial Public Class SimpleKeyPresserForm
         Dim activity = If(_running, "RUNNING", "READY")
         If _running AndAlso Not _settings.BackgroundMode AndAlso _target IsNot Nothing AndAlso
             (Not KeyPresserInput.IsTargetForeground(_target.Handle, _target.ProcessId) OrElse KeyPresserInput.IsModifierPressed()) Then activity = "PAUSED"
+        If _running AndAlso _map IsNot Nothing AndAlso _map.BlocksCombat Then activity = If(_map.ReturningToFarm, "ROUTE", "PAUSED")
         If Not _running AndAlso _status.Text.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0 Then activity = "ERROR"
         Return New WidgetInfo With {
             .TargetName = If(selected Is Nothing, "Choose a game", $"{selected.ProcessName} · {selected.ProcessId}"),
@@ -915,7 +978,8 @@ Partial Public Class SimpleKeyPresserForm
             .SentCount = _rows.Values.Sum(Function(row) row.PressCount),
             .Elapsed = If(_running, TimeSpan.FromMilliseconds(Math.Max(0, _clock.ElapsedMilliseconds - _sessionStart)), _sessionElapsed),
             .Health = PixelWidgetSummary(_settings.HealthPixel, _healthWatch),
-            .Mana = PixelWidgetSummary(_settings.ManaPixel, _manaWatch)
+            .Mana = PixelWidgetSummary(_settings.ManaPixel, _manaWatch),
+            .Breadcrumbs = If(_map?.BreadcrumbSummary, "")
         }
     End Function
 
@@ -1058,6 +1122,7 @@ Partial Public Class SimpleKeyPresserForm
         _settings.FloatingButtonOnText = FloatingToggleForm.NormalizeLabel(_onText.Text, FloatingToggleForm.DefaultOnLabel)
         _settings.Nickname = _nickname.Text.Trim()
         _settings.TextWatch = ReadTextControls()
+        _settings.MobFilter = ReadMobFilterControls()
         _criticalWatch.UseHealthArea(_healthWatch.ReadRule())
         _settings.CriticalPixel = _criticalWatch.ReadRule()
         _settings.BuffPixel = _buffWatches(0).ReadRule()
@@ -1178,6 +1243,7 @@ Partial Public Class SimpleKeyPresserForm
         End If
         Dim saved = SaveSettings()
         _target = selected
+        StartMobFilter()
         Dim owner = If(_workspace, Me)
         owner._reconnectPaused = False
         ResetTextActions()
@@ -1206,6 +1272,21 @@ Partial Public Class SimpleKeyPresserForm
         _map?.Halt("Navigation stopped.")
         _running = True
         _map?.CombatChanged()
+        ' On an update, only the same verified character in the same live client can reclaim a pending return.
+        Dim handoff = If(_boundLauncher Is Nothing, "", FormattableString.Invariant($"--resume-return={_boundLauncher.Number}:{_boundLauncher.Pid}:{_boundLauncher.Started}:{_confirmedWindowName}"))
+        If _map IsNot Nothing AndAlso KeyPresserSettings.IsCharacterName(_confirmedWindowName) AndAlso owner._returnHandoff.Remove(handoff) Then
+            _characterAtDeath = _confirmedWindowName
+            _deathAlertName = _confirmedWindowName
+            _deathStage = DeathAlertStage.Respawned
+            Dim pending As (Map As String, Position As System.Drawing.Point, Origin As System.Drawing.Point?) = Nothing
+            If owner._returnWaypoints.Remove(handoff, pending) AndAlso _map.ReturnEnabledForSession() Then
+                _map.RestoreInterruptedWaypoint(_confirmedWindowName, pending.Map, pending.Position, pending.Origin)
+            ElseIf _map.ReturnEnabledForSession() Then
+                _map.PrepareRespawnRecording(_confirmedWindowName)
+                _map.BeginRespawnRecording(_confirmedWindowName)
+            End If
+            RefreshDeathAlert()
+        End If
         _sessionStart = _clock.ElapsedMilliseconds
         _sessionElapsed = TimeSpan.Zero
         _wasReady = False
@@ -1227,8 +1308,10 @@ Partial Public Class SimpleKeyPresserForm
         _timer.Stop()
         ReleaseTextSession()
         ReleaseBackgroundCapture()
+        ReleaseMobCapture()
         If _running Then _sessionElapsed = TimeSpan.FromMilliseconds(Math.Max(0, _clock.ElapsedMilliseconds - _sessionStart))
         _running = False
+        ResetMobEvidence()
         _map?.CombatChanged()
         _dashboardBars.Reset()
         _wasReady = False
@@ -1246,6 +1329,7 @@ Partial Public Class SimpleKeyPresserForm
         _disconnectMatches = 0
         _disconnectMisses = 0
         SetDisconnectAlert(False)
+        ClearGameFlash()
         SetEditingEnabled(True)
         _status.Text = message
         SaveSettings()
@@ -1354,16 +1438,21 @@ Partial Public Class SimpleKeyPresserForm
             If Not SendRecovery(_settings.ManaPixel, False) Then Return
         End If
         If Not _pauseBuffs AndAlso Not SendDueBuff(now) Then Return
+        PollMobTarget()
         If Not CheckTextTriggers(now) Then Return
         CheckMissingOro(Environment.TickCount64)
         If _pauseRepeats Then Return
+        Dim paused = ReservedKeys(now)
+        If Not PrepareMobRepeats(now, paused) Then Return
         ' Each enabled key may fire once per tick, including keys with equal intervals.
         For index = 1 To KeyPresserSettings.SupportedKeys.Count
-            Dim key = _schedule.NextDueKey(now, ReservedKeys(now))
+            Dim key = _schedule.NextDueKey(now, paused)
             If key Is Nothing Then Return
             If Not SendConfiguredKey(key) Then Return
             _schedule.RecordPress(key, _clock.ElapsedMilliseconds)
             _sentRepeat = True
+            ' The remaining keys need evidence for the new target on the next tick.
+            If key = "E" AndAlso MobFilterActive Then Return
         Next
     End Sub
 
@@ -1384,10 +1473,12 @@ Partial Public Class SimpleKeyPresserForm
         End If
         _rows(key).PressCount += 1
         _rows(key).CountLabel.Text = _rows(key).PressCount.ToString()
+        If key = "E" AndAlso MobFilterActive Then MobSelectionChanged(Environment.TickCount64)
         Return True
     End Function
 
     Private Sub PausePixelChecks(message As String)
+        ResetMobEvidence()
         _experience.Pause()
         _sentRepeat = False
         Dim buffs = _settings.BuffRules()
@@ -1627,7 +1718,10 @@ Partial Public Class SimpleKeyPresserForm
         Next
         ' A shared heal/mana key is sent once and uses a shared last-send time.
         If _settings.HealthPixel.Key = rule.Key Then _healthState.RecordSent(sentAt)
-        If _settings.ManaPixel.Key = rule.Key Then _manaState.RecordSent(sentAt)
+        If _settings.ManaPixel.Key = rule.Key Then
+            _manaState.RecordSent(sentAt)
+            _manaPending = False
+        End If
         If _settings.CriticalPixel.Key = rule.Key Then _criticalState.RecordSent(sentAt)
         Return True
     End Function
@@ -1840,6 +1934,7 @@ Partial Public Class SimpleKeyPresserForm
                     If _running Then StopPressing("Stopped with F10.")
                     For Each game In _sessions.Values
                         game._entryWaitingForCharacter = False
+                        game.ClearGameFlash()
                         game._map?.Halt("Navigation stopped.")
                         If game._running OrElse game.LoginPending Then game.StopPressing("Stopped with F10.")
                     Next
@@ -1874,10 +1969,12 @@ Partial Public Class SimpleKeyPresserForm
 
     Protected Overrides Sub Dispose(disposing As Boolean)
         If disposing Then
+            ClearGameFlash()
             StopLauncherWatch()
             _launcherTimer.Dispose()
             ReleaseTextSession()
             ReleaseBackgroundCapture()
+            ReleaseMobCapture()
             _timer.Dispose()
             _overlayTimer.Dispose()
             _settingsSaveTimer.Dispose()

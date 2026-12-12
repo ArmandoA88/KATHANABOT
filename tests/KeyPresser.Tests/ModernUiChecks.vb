@@ -39,6 +39,13 @@ Friend Module ModernUiChecks
             Dim toggles = 0
             AddHandler widget.ToggleRequested, Sub() toggles += 1
             widget.UpdateState(True, True)
+            widget.SetInfo(New WidgetInfo With {.Activity = "ROUTE"})
+            check(widget.IsRunning AndAlso widget.Text = "Returning · Stop" AndAlso widget.AccessibilityObject.DefaultAction = "Stop bot",
+                  "A returning widget shows the route and retains its Stop action")
+            widget.SetInfo(New WidgetInfo With {.Activity = "PAUSED"})
+            check(widget.Text = "Combat paused · Stop" AndAlso widget.CanToggle, "A held combat session is identified as paused on the floating toggle")
+            widget.SetInfo(New WidgetInfo With {.Activity = "RUNNING"})
+            check(widget.Text = FloatingToggleForm.DefaultOnLabel, "The normal running label returns after farm arrival")
             widget.SetLabels("Ready to start", "Pause my bot")
             widget.SetInfo(New WidgetInfo With {.TargetName = "Demo game · 1234", .Activity = "PAUSED", .SentCount = 128, .ActiveKeyCount = 5, .Health = "9 · MATCH", .Mana = "0 · LOW"})
             check(widget.IsRunning AndAlso widget.Text = "Pause my bot" AndAlso toggles = 0, "Widget information updates preserve running state, custom labels and toggle actions")
@@ -124,7 +131,7 @@ Friend Module ModernUiChecks
                         Dim page = tabs.SelectedTab
                         Dim target = Descendants(layout).Single(Function(c) c.AccessibleName = "Target window")
                         Dim options = Descendants(layout).OfType(Of CheckBox)().Where(Function(c) c.Text.StartsWith("Send keys") OrElse
-                            c.Text.StartsWith("Show on/off") OrElse c.Text.StartsWith("Auto-number")).ToArray()
+                            c.Text.StartsWith("Show on/off") OrElse c.Text.StartsWith("Name game windows")).ToArray()
                         Dim topControlsHeight = tabs.Top - layout.ClientRectangle.Top
                         check(topControlsHeight <= 95 AndAlso target.Visible AndAlso target.Width >= 150 AndAlso
                               options.Length = 3 AndAlso options.All(Function(c) c.Visible AndAlso c.Top = options(0).Top AndAlso c.Parent.ClientRectangle.Contains(c.Bounds)),
@@ -136,9 +143,9 @@ Friend Module ModernUiChecks
                                 c.Height >= grid.Font.Height)
                         Dim editors = grid.Controls.OfType(Of NumericUpDown)().ToArray()
                         Dim overlap = editors.Any(Function(a) editors.Any(Function(b) a IsNot b AndAlso a.Bounds.IntersectsWith(b.Bounds)))
-                        check(fits AndAlso editors.Length = 13 AndAlso Not overlap AndAlso
+                        check(fits AndAlso editors.Length = KeyPresserSettings.SupportedKeys.Count AndAlso Not overlap AndAlso
                               Not Descendants(page).OfType(Of ScrollableControl)().Any(Function(c) c.VerticalScroll.Visible OrElse c.HorizontalScroll.Visible),
-                              $"All 13 repeat keys and timers fit without scrolling at {size.Width}x{size.Height} (page {page.ClientSize})")
+                              $"All {KeyPresserSettings.SupportedKeys.Count} repeat keys and timers fit without scrolling at {size.Width}x{size.Height} (page {page.ClientSize})")
                     Next
                     tabs.SelectedTab = tabs.TabPages.Cast(Of TabPage)().Single(Function(page) page.Text = "Auto heal / mana")
                     Dim recovery = tabs.SelectedTab

@@ -6,6 +6,7 @@
         Application.EnableVisualStyles()
         Application.SetCompatibleTextRenderingDefault(False)
         Using workspace As New SimpleKeyPresserForm()
+            workspace.ReadReturnHandoff(args)
             If args.Contains("--launch-saved", StringComparer.OrdinalIgnoreCase) Then
                 AddHandler workspace.Shown, Sub() workspace.BeginInvoke(New Action(AddressOf workspace.LaunchSavedAccounts))
             End If

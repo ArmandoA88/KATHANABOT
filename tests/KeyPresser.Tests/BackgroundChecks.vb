@@ -7,6 +7,7 @@ Imports TantraBot
 ' move focus, or use SendInput, and every posted key is addressed to our receivers.
 Friend Module BackgroundChecks
     Public Sub Run(check As Action(Of Boolean, String))
+        CheckNavigationKeys(check)
         Dim originalForeground = NativeMethods.GetForegroundWindow()
         Dim pid = Environment.ProcessId
         Using receiver As New MessageReceiver()
@@ -45,6 +46,44 @@ Friend Module BackgroundChecks
         check(NativeMethods.GetForegroundWindow() = originalForeground, "Background message delivery leaves foreground window unchanged")
     End Sub
 
+    Friend Sub CheckNavigationKeys(check As Action(Of Boolean, String))
+        Dim start As New Drawing.Point(100, 100), close As New Drawing.Point(104, 100), goal As New Drawing.Point(105, 100)
+        Dim steering As New MapKeyboardSteering()
+        steering.Choose(start, goal)
+        steering.Observe(start, close)
+        check(steering.Choose(close, goal) = Keys.W AndAlso steering.HoldMilliseconds = 110, "A one-unit approach uses the character's measured forward speed")
+        Dim overshoot As New Drawing.Point(106, 100)
+        steering.Observe(close, overshoot)
+        check(steering.Choose(overshoot, goal) = Keys.S, "WASD can back up one coordinate onto the exact destination")
+        steering.Observe(overshoot, goal)
+        check(steering.ForwardDelta.GetValueOrDefault() = New Drawing.Point(1, 0), "Backing up preserves the measured facing direction")
+        steering.Choose(goal, overshoot)
+        steering.Observe(goal, goal)
+        steering.Choose(goal, overshoot)
+        steering.Observe(goal, goal)
+        check(steering.Choose(goal, overshoot) = Keys.None, "Two settled WASD pulses without movement report that steering made no progress")
+        Dim folder = IO.Directory.CreateTempSubdirectory("NeoBot-navigation-keys-")
+        Dim mapFile = IO.Path.Combine(folder.FullName, "map-1.json")
+        Try
+            IO.File.WriteAllText(mapFile, "{""RouteMap"":""Jina"",""Waypoints"":[{""X"":100,""Y"":25}]}")
+            Dim slot As New LauncherWindowNumbering.NumberedLauncher With {.Number = 1}
+            Using nav As New MapNavigator(slot, mapFile, Function() True)
+                Dim keys = ModernUiChecks.Descendants(nav).OfType(Of CheckBox)().Single(Function(box) box.Text.StartsWith("Use WASD"))
+                check(keys.Checked, "Older route files use WASD by default")
+                keys.Checked = False
+            End Using
+            Using nav As New MapNavigator(slot, mapFile, Function() True)
+                Dim keys = ModernUiChecks.Descendants(nav).OfType(Of CheckBox)().Single(Function(box) box.Text.StartsWith("Use WASD"))
+                Dim saved = System.Text.Json.JsonSerializer.Deserialize(Of MapNavigator.SavedRoute)(IO.File.ReadAllText(mapFile))
+                check(Not keys.Checked AndAlso saved.RouteMap = "Jina" AndAlso saved.Waypoints.Single() = New Drawing.Point(100, 25),
+                      "An explicit ground-click choice and the existing route both survive reopening the account")
+            End Using
+        Finally
+            IO.File.Delete(mapFile)
+            folder.Delete()
+        End Try
+    End Sub
+
     Private Sub CheckAllKeys(receiver As MessageReceiver, check As Action(Of Boolean, String), description As String)
         Dim configuredKeys = KeyPresserSettings.SupportedKeys
         Dim startCount = receiver.Messages.Count
@@ -60,12 +99,12 @@ Friend Module BackgroundChecks
         Loop While timeout.ElapsedMilliseconds < 1000
 
         Dim delivered = receiver.Messages.Skip(startCount).ToArray()
-        check(delivered.Length = configuredKeys.Count * 2, $"Background {description} receives exactly thirteen key-down/up pairs")
+        check(delivered.Length = configuredKeys.Count * 2, $"Background {description} receives one key-down/up pair per configured key")
         If delivered.Length <> configuredKeys.Count * 2 Then Return
         Dim actualProcessId As UInteger
         Dim threadId = NativeMethods.GetWindowThreadProcessId(receiver.Handle, actualProcessId)
         For index = 0 To configuredKeys.Count - 1
-            Dim virtualKey = CUInt(AscW(configuredKeys(index)(0)))
+            Dim virtualKey = CUInt(Program.ExpectedVirtualKey(configuredKeys(index)))
             Dim scan = NativeMethods.MapVirtualKeyEx(virtualKey, 0UI, NativeMethods.GetKeyboardLayout(threadId)) And &HFFUI
             Dim expectedDown As UInteger = 1UI Or (scan << 16)
             Dim expectedUp As UInteger = expectedDown Or &HC0000000UI

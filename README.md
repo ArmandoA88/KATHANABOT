@@ -1,8 +1,10 @@
 # Neoimperio Key Presser
 
-A small Windows app that repeats the number-row keys **1–0** and **E, R, F**, with an individual interval for each key and automatic health/mana pixel checks.
+NeoBot repeats the number-row keys **1–0**, the skill keys **F1–F10**, and **E, R, F**. Each key has its own interval.
 
-**Auto-number HTLauncher windows** starts enabled. When NeoBot opens, it preserves existing numbered windows and assigns the lowest free numbers to the others in launch order. It checks every second for new instances, even while the bot is stopped. If window 2 closes while 1 and 3 stay open, the next launcher gets 2 and uses login slot 2. The one after that gets 4. Turn the checkbox off to pause numbering. NeoBot remembers your choice when it restarts.
+**Name game windows by character** starts enabled under **General**. A new game window shows its slot number until NeoBot confirms the character’s name in the game. The Windows title bar, taskbar preview, and Alt+Tab then show the character’s exact name. Switching characters updates that title once NeoBot confirms the new name, even when combat is stopped.
+
+NeoBot keeps each game’s numbered slot for its login, keys, and recovery settings. It checks for new windows every second. Saved accounts reopen in their own slots, and other launchers get the lowest free number in launch order. Turn off the checkbox to pause automatic naming. NeoBot remembers your choice when it restarts.
 
 Each numbered HTLauncher window gets its own tab in NeoBot. Open **1**, **2**, or the matching number to set that game’s keys, health and mana pixels, timing, and floating button. Each tab has its own Start and Stop. Switching tabs keeps running games active. Closing a game removes its tab. A replacement with the same number restores that slot’s settings. For saved accounts, NeoBot starts the configured keys once it verifies the expected character in the game.
 
@@ -19,7 +21,7 @@ Both usernames and passwords are hidden when NeoBot opens. Toggle **Show usernam
 **Process name** on each launcher login row controls the executable listed in Task Manager’s **Details → Name** column. Leave it blank for `HTLauncher-1.exe`, `HTLauncher-2.exe`, and so on, or enter a name such as `Mage`. Save the account and launch it from NeoBot. NeoBot creates a copy beside the selected launcher and verifies it against the original before each launch. If another file or an older launcher copy already occupies the name, choose a new name. For games that require the original filename, enter `HTLauncher`. The game window and NeoBot tab still use the account number.
 
 1. Open the application you want to control.
-2. Run `NeoBot.exe` from the repository root. Open the matching game tab (or select a manual target on **General**) and enable the keys you want.
+2. Run `NeoBot.exe` from the repository root. Open the character’s numbered tab and choose **Repeat keys**. Enable the function keys your game uses in the **Skill** column. Each starts unchecked. For a manual target, use **General → Repeat keys**.
 3. Set each key's interval in seconds (0.1–86400), then select **Start**.
 4. Press **Ctrl+Shift** together and release both keys to start or stop, even with the game focused. Either side of the keyboard works. **F8** also toggles the bot and **F10** stops it. Each key waits its interval before its first press.
 
@@ -50,33 +52,49 @@ Saved single-pixel recovery rules keep working until you mark an area for that r
 
 **Send keys in the background** is on by default. You can use other windows or minimize the target while its timers keep running. The presser posts key-down/key-up messages directly to the selected target (or its focused child control), without activating or restoring it. The **Sent** count reports pairs accepted by Windows; the target application decides whether to act on them. Closing the target stops the presser. Stop before changing enabled keys or delivery mode; timing edits remain available while running.
 
-Uncheck that option to use foreground `SendInput` mode. Start then brings the selected window forward. Timers pause whenever another window has focus, the target is minimized, or Ctrl/Alt/Shift/Win is held. Returning to the target restarts the intervals without replaying missed presses.
+Uncheck that option to use foreground mode. Start brings the selected window forward. Timers pause whenever another window has focus, the target is minimized, or Ctrl/Alt/Shift/Win is held. Returning to the target restarts the intervals. NeoBot sends scheduled **F8** and **F10** directly to the game window in both modes. Pressing those keys on your keyboard still toggles the bot or stops all games. Other foreground keys use `SendInput`.
 
 Some games use raw input or DirectInput and ignore background key messages. This mode cannot force those games to accept them and never falls back to sending keys into whichever window you are using. Windows can block messages or input to applications running at a higher privilege level; run both apps at the same privilege level.
 
-From **General** or any numbered game tab, open **Repeat keys** and choose **Match to tabs…**. Pick one key or all 13, check the destination games, and click **Match now**. The dialog title identifies the source. This copies each chosen key’s checkbox and interval once and saves them in the selected profiles. Running games apply the change immediately. Each tab can then be edited independently.
+From **General** or any numbered game tab, open **Repeat keys** and choose **Match to tabs…**. Pick one key or all 23, check the destination games, and click **Match now**. The dialog title identifies the source. This copies each chosen key’s checkbox and interval once and saves them in the selected profiles. Running games apply the change immediately. Each tab can then be edited independently.
 
-From the source tab, open **Auto heal / mana → Match to tabs…**. The default **All recovery and alert settings** copies health, mana, critical health, EXP and the reconnect alert. It includes enabled states, coordinates, sampled colors, tolerances, keys, cooldowns, marked bar areas, thresholds and mana reserves. To copy those settings and all 13 repeat keys together, select **All repeat keys, recovery and alerts** from either match dialog. Check the destination games and click **Match now**. An out-of-bounds sample skips that destination’s entire update and the status line identifies it. Fixed coordinates work best when the games use the same HUD layout.
+From the source tab, open **Auto heal / mana → Match to tabs…**. The default **All recovery and alert settings** copies health, mana, critical health, EXP and the reconnect alert. It includes enabled states, coordinates, sampled colors, tolerances, keys, cooldowns, marked bar areas, thresholds and mana reserves. To copy those settings, all repeat keys and both mob lists together, select **All repeat keys, recovery, alerts and mob targets** from either match dialog. Check the destination games and click **Match now**. An out-of-bounds sample skips that destination’s entire update and the status line identifies it. Fixed coordinates work best when the games use the same HUD layout.
 
 Shared settings save to `%LOCALAPPDATA%\NeoimperioKeyPresser\settings.json`. Each numbered game saves its own configuration in `games\<number>.json` under that folder. A new slot starts with repeat keys and recovery rules off. Existing slots reload their own saved rules. In **General**, **Start** starts all open numbered accounts that are ready, and **Stop** stops their bots. Each numbered tab’s buttons control that game individually. With no numbered accounts open, General’s buttons control its selected manual target.
 
-### Map navigation in window 6
+### Choose which mobs to attack
 
-Open **6 → Map** in NeoBot and open the game map on the right at 1024 × 768 with the X/Y readout visible. Mandara is recognized automatically. For another map, choose **Learn map…**, enter its name, and mark a fixed label unique to that map on the frozen preview. Keep the label and coordinate readout visible during navigation. Pause combat for manual walks. Ground-click navigation uses the calibrated camera angle and zoom.
+Open the character’s numbered tab and choose **Mob targets**. **Use block list** starts on with **Avara Kara** in the list. Clear the checkbox to ignore blocked names immediately. In **Normal targeting**, the character then uses its configured targeting and attack keys even when the name below mana is unreadable. Checking the box again restores blocking with the same names. Add one full name per line, or use **Block current target** while the name is visible.
 
-- **Save this spot** copies the current X/Y into the destination fields and saves it for the next session. **Go to X/Y** walks toward the displayed coordinates.
-- **Record route** starts at the current position. Walk the route yourself, taking turns around obstacles. **Finish and save** keeps the waypoints. **Follow route** visits them in order. Start near the first point.
-- Keep the Map tab selected during a walk. **Stop navigation** or **F10** cancels it. NeoBot checks the coordinates after each short ground click and stops if the map disappears, movement stalls or a waypoint is more than 30 world units away. Arrival allows 1.5 units of rounding in the game's coordinate readout.
-- Select **Use WASD (window 6 in front)** before **Go to X/Y** or **Follow route** for keyboard steering. Keep the game focused. NeoBot measures the direction of a short W step, turns with A or D toward the waypoint, then measures the next forward step. Switching to another window stops the walk. Ground-click mode remains the default for background use.
+Choose **Only attack allowed mobs** to use the whitelist. Type names under **Allowed names** or use **Add current to allowed**. An empty whitelist holds all attacks. A name on both lists stays blocked while **Use block list** is checked. Matching ignores capitalization and extra spaces.
 
-### Return to farming after death in window 6
+**Lock E retargeting** is on by default. Enable **E** under **Repeat keys** and set its interval there. During farming, E keeps running at that interval whether the selected mob is allowed, blocked, blank or unreadable. It also keeps running during a mana reserve. With a mob filter active, NeoBot checks the newly selected target before sending more attack keys. Clear the lock to keep an allowed target selected and let the filter decide when to press E.
 
-1. With the bot stopped, stand in the safe zone where the character respawns on this map. In **6 → Map**, check the recognized map name, choose **Record route**, and walk a clear path to the farming area on that same map. Include waypoints on both sides of obstacles. Choose **Finish and save**, then **Use recorded return route**. Repeat for each map. Each map keeps its own return route.
-2. The first waypoint marks the center of that map’s safe zone and the last marks its farming area. Select the map in the dropdown to inspect or adjust its **Spawn radius** and **Farm radius**. Use **Test this map's route** from that safe zone to try the saved ground-click path. **Resume HP %** applies across maps.
-3. When the actual death dialog is visible, stop the bot and choose **Learn death prompt…**. On the frozen preview, drag a tight box around the distinctive death message, then a separate box around the respawn button label. The center of the second box is the click point. Complete that first respawn manually so the bot can observe the living character on its next run.
-4. Turn on **Return after death** and start window 6 normally. Keep the game unminimized with its native character HUD visible and the game map open. After accepting the learned respawn prompt, NeoBot verifies the map and safe-zone coordinates twice, then picks that map’s route automatically. The dropdown is for setup. Recovery uses background ground clicks and continues when another NeoBot tab is selected. It suspends NeoBot's own combat inputs. Turn off any separate in-game auto-attack that could move the character independently.
+The tab shows the current target and what NeoBot is doing. While a name filter is active, it holds attack keys when a target is blocked or unreadable and verifies the target again after selecting another. Each character keeps its own lists and toggle setting.
 
-NeoBot clicks once after two matching death-prompt readings, verifies the same living character at a stationary known spawn, follows the route, then requires two healthy readings inside the farming area. The dashboard shows the recovery stage or pause reason. Unknown locations, a blocked path or another death require attention. **Stop** or **F10** cancels recovery. Stop and start the account after correcting a problem to arm a fresh run.
+### Record the walk from respawn to the farming area
+
+Open the character’s numbered tab and select **Farm route**. From **General → Dashboard**, you can also select the character’s row and click **Farm route**.
+
+1. Leave **Record my walk after each respawn** checked. For a character already at spawn, click **Record from here** once. Stand still until the first breadcrumb appears. NeoBot finds the map’s X/Y readout automatically in the 1024 × 768 game window, including after you drag the map.
+2. Keep the game unminimized. Starting a recording or following a route opens the large map in that character’s window. From a hidden map, NeoBot presses **M** once for the small map and once more for the large map. It keeps the large map open through the walk and hides it when the route finishes or is stopped. Opening the **Farm route** tab alone leaves the map hidden. NeoBot recognizes Mandara and Jina automatically. For another map, use **Learn map…** while the bot is stopped and mark a fixed label unique to that map.
+3. Walk to the farming site with the map visible. Each new sampled position adds a dot to the **Farm route** trail. Standing still keeps one dot, and walking back through an earlier spot records the return leg. Recording continues when you switch NeoBot tabs. The floating widget’s statistics line shows your latest X/Y and breadcrumb count.
+4. If the map label or X/Y disappears, keep walking. NeoBot keeps the large map open and skips unreadable or inconsistent readings. When it recognizes the same character and map again, it continues from the next verified position. A gap longer than 30 coordinate units appears as a break in the trail.
+5. At the farming site, stop walking and click **Save farming route** once the endpoint is verified. NeoBot saves the breadcrumbs for that character slot and map. **Cancel recording** keeps the previous save.
+
+### Follow a saved route after death
+
+Turn on **Return after death** on the character’s **Farm route** tab. Combat pauses when NeoBot confirms the death notice. **Profile → Auto-respawn on death** controls who clicks **Aceptar**. Whether you click it or NeoBot does, NeoBot opens the map if needed, verifies the living character at the saved spawn, and follows that map’s route. It resumes combat after confirming arrival in the farming area and the configured **Resume HP %**. A saved return takes priority over recording a new route. To record a replacement walk, disable **Return after death** before the next death.
+
+- Use the map dropdown to inspect **Spawn radius** and **Farm radius**. If the character respawns elsewhere on the same map, the dashboard shows the saved starting coordinates. Walk into that radius and stop briefly. NeoBot verifies the position and starts the saved route automatically. **Follow saved farm route** follows the saved route from the safe zone using the character's selected movement method.
+- For a custom death dialog, use **Learn death prompt…** while the bot is stopped. Mark the death message and then the respawn button on the frozen preview.
+- The cyan line shows the saved route. A yellow line traces the character's actual X/Y as it walks. A break in the yellow line marks a stretch where NeoBot could not verify the coordinates. The large map stays open during travel. If X/Y disappears, NeoBot holds the next waypoint and resumes when it confirms the character and map again.
+- NeoBot walks to the final saved X/Y. After a respawn it also checks **Farm radius** and **Resume HP %** before hiding the map and restarting combat. **Stop** or **F10** cancels recovery.
+- If terrain blocks the walk, the dashboard shows the saved waypoint to rejoin. Move the character to that point and stand still briefly. NeoBot continues the remaining route and keeps attacks paused through the farming-area and HP checks.
+
+**Use WASD in the background for movement** is enabled by default. Route keys always go directly to the character’s window, including W, A, S, D, map (M) and inventory (I). This also applies when combat keys use foreground mode. Several characters can walk at once while you work in another window. NeoBot can restore a minimized game without activating it to read coordinates. If the game ignores background movement, the route waits at the waypoint. Clear the checkbox to use background ground clicks instead.
+
+For other walks, **Save this spot** saves a destination, **Go to X/Y** walks there, and **Record navigation path** and **Follow route** let you record and replay a general path while combat is stopped. Both recorders keep collecting good points if you switch tabs or a coordinate reading fails. During replay, if a long stretch was never recorded, walk to the first displayed waypoint beyond the gap and NeoBot continues there.
 
 ### Text triggers
 
@@ -90,9 +108,15 @@ Select **Inventory count** and drag **Mark text area…** around just the stack 
 
 ### Automatic respawn
 
+When a running character dies, NeoBot sounds a warning, shows a Windows notification with the character’s name, and highlights that account under **General → Dashboard**. Death warnings also work with **Auto-respawn on death** turned off. Once the death prompt clears and NeoBot sees the same character alive again, the reminder tells you to move them back to the farming site.
+
+The affected game’s taskbar button flashes in the Windows attention color on a confirmed death, a detected disconnect or an unresponsive game. Open that game or click its dashboard row to stop the flash. The flash also stops when the alert clears, including when a return route reaches the farm. If a monitored game exits with an error, its button disappears and NeoBot sends a Windows notification identifying the game.
+
+Click the character’s dashboard row once to dismiss its death or respawn reminder. You can do this while the character is still dead or while recording the walk back to the farm. The next death raises a fresh warning. A configured return route also clears the reminder when it confirms arrival at the farming site.
+
 Each numbered game has an **Auto-respawn on death** checkbox under **Profile**. It starts enabled and saves changes immediately for that slot. While the bot is running, it looks for the Spanish death warning about returning to the last saved location. After two matching readings it clicks the warning’s **Aceptar** button once. The next death can trigger another click after the warning clears. **Stop** pauses that game’s respawn monitoring. **F10** stops all games.
 
-If window 6 has a configured **Return after death** route, that route handles its own respawn and return to the farming area. Turning off **Auto-respawn on death** also pauses that automatic route.
+Turning off **Auto-respawn on death** also pauses automatic route playback. You can still respawn manually and record your walk.
 
 ### Account profiles and dashboard
 
@@ -104,7 +128,7 @@ Each account’s Health, Mana and EXP gauges fill in the colors sampled from its
 
 The dashboard holds the last readable HP and MP independently through brief capture gaps (four seconds while running, twelve seconds between stopped-account HUD scans). Healing and mana actions still use fresh samples. If every calibrated HP, MP and EXP bar on a running account stays unchanged for five minutes, its **Alerts** column shows the duration and its row flashes amber. A change in any tracked bar clears the alert. A prolonged loss of readings starts a new observation period.
 
-On **General → Dashboard**, double-click an open account or select it and click **Go to game** to bring its game window to the foreground. A minimized game is restored. Select the numbered NeoBot tab to open its settings.
+On **General → Dashboard**, one left-click anywhere on an account’s row clears its current alerts, including when the row is already selected. New alerts appear normally. Route recording, reconnect handling, and any pauses set by text triggers continue. Double-click an open account or use **Go to game** to bring its game window to the foreground. A minimized game is restored.
 
 Drag a dashboard column header left or right to change its position. Drag the divider at its right edge to change its width. NeoBot remembers both when you reopen it.
 
@@ -128,7 +152,9 @@ Choose **Thresholds…** for health or **Thresholds / reserve…** for mana. Wit
 
 In the mana settings, select which repeat keys spend mana and choose a reserve percentage. A reserve of **30%** pauses those keys below 30% and releases them at 30% or higher. They also wait while the mana reading is unavailable. Healing, mana recovery, and unselected repeat keys keep their usual rules. A reserve of **0** turns the pause off. Profile saves, backups, and **Match to tabs…** carry these settings with the corresponding bar.
 
-Mark the bar once under **Health**. **Critical health** automatically uses that same reading and tolerance. Choose its own **Thresholds…**, emergency key and cooldown. New critical thresholds start at 15% and recover to 30%. Existing critical keys, cooldowns and percentage thresholds carry over. Older separate calibrations remain usable until there is a marked Health area. When both heals are due, the emergency key goes first. A different normal heal key can fire on its own cooldown between emergency attempts. If both use the same key, the critical cooldown governs it while critical health is confirmed. Each heal gives the game 150 ms before mana or repeating keys are sent.
+Mark the bar once under **Health**. **Critical health** automatically uses that same reading and tolerance. Choose its own **Thresholds…**, emergency key and cooldown. New critical thresholds start at 15% and recover to 30%. Existing critical keys, cooldowns and percentage thresholds carry over. Older separate calibrations remain usable until there is a marked Health area.
+
+Assign the potion to **Critical health** and the healing skill to **Health**. When both are due on the same reading, NeoBot presses the potion key first and the skill key immediately afterward. Each follows its own cooldown and recovery target. If both use the same key, NeoBot presses it once and follows the critical cooldown while critical health is confirmed. Mana and repeating keys wait 150 ms after the last heal.
 
 **Buff renewal** supports one to seven icons per account. With all the desired buffs visible, open **Auto heal / mana**, set **Icons** to the number in the row, and click **Learn row…**. Drag across the full width of the row, covering the artwork above the countdown digits. The preview divides the selection into equal slots. Buff 1 is the leftmost icon. Use **Edit** to select each buff, choose a distinct key, set its tolerance and retry cooldown, and enable it. **Mark buff icon…** lets you recalibrate an individual slot. Learning a shorter row clears and disables the unused slots while keeping their key assignments.
 

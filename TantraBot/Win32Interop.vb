@@ -49,6 +49,10 @@ Public Module NativeMethods
     Public Function IsWindowVisible(hWnd As IntPtr) As Boolean
     End Function
 
+    <DllImport("user32.dll")>
+    Public Function IsWindowEnabled(hWnd As IntPtr) As Boolean
+    End Function
+
     <DllImport("user32.dll", SetLastError:=True)>
     Public Function IsWindow(hWnd As IntPtr) As Boolean
     End Function
@@ -88,6 +92,14 @@ Public Module NativeMethods
 
     <DllImport("user32.dll")>
     Public Function SetForegroundWindow(hWnd As IntPtr) As Boolean
+    End Function
+
+    <DllImport("user32.dll")>
+    Public Function ShowWindowAsync(hWnd As IntPtr, command As Integer) As Boolean
+    End Function
+
+    <DllImport("user32.dll")>
+    Public Function IsHungAppWindow(hWnd As IntPtr) As Boolean
     End Function
 
     <DllImport("user32.dll")>

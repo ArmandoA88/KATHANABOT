@@ -56,6 +56,9 @@ Friend Module GameTabChecks
                 scan(Nothing)
                 check(names.SequenceEqual({"First", "Second"}) AndAlso CBool(running.GetValue(one)) AndAlso Not CBool(running.GetValue(two)) AndAlso stopButton.Enabled,
                       "Existing accounts check each expected name once and only a verified HUD starts that profile")
+                Dim title = t.GetField("_confirmedWindowName", Members)
+                check(CStr(title.GetValue(one)) = "First" AndAlso CStr(title.GetValue(two)) = "",
+                      "A verified login supplies the window name while an unconfirmed profile keeps its initial title")
                 t.GetMethod("StartPressing", Members).Invoke(two, Nothing)
                 check(Not CBool(running.GetValue(two)), "A manual Start during character selection leaves combat gated")
                 t.GetMethod("StopPressing", Members).Invoke(two, {"Stopped."})
@@ -76,6 +79,7 @@ Friend Module GameTabChecks
                 check(entryToken.IsCancellationRequested AndAlso WaitFor(Function() Not stopButton.Enabled) AndAlso
                       Not CBool(running.GetValue(one)) AndAlso Not CBool(running.GetValue(two)),
                       "F10 cancels pending character entry and stops accounts already running")
+                CheckIdleCharacterTitle(two, check)
 
                 t.GetField("_reconnectPaused", Members).SetValue(root, False)
                 pending = New TaskCompletionSource(Of String)
@@ -85,6 +89,7 @@ Friend Module GameTabChecks
                 Application.DoEvents()
                 check(entryToken.IsCancellationRequested AndAlso two.IsDisposed AndAlso Not CBool(running.GetValue(tabs.TabPages(2).Tag)),
                       "Replacing a game cancels its character check and a late result cannot start the replacement")
+                check(CStr(title.GetValue(tabs.TabPages(2).Tag)) = "", "A replacement window starts without the prior window's character name")
                 windows.OpenWindows(1) = Launcher(2, replacement.Handle)
                 windows.NewLaunchers.Clear()
                 Dim checksBeforeDiscovery = names.Count
@@ -109,6 +114,37 @@ Friend Module GameTabChecks
         Finally
             directory.Delete(recursive:=True)
         End Try
+    End Sub
+
+    Private Sub CheckIdleCharacterTitle(game As SimpleKeyPresserForm, check As Action(Of Boolean, String))
+        Dim formType = game.GetType()
+        Dim title = formType.GetField("_confirmedWindowName", Members)
+        Dim read = formType.GetField("_characterRead", Members)
+        Dim poll = formType.GetMethod("PollCharacterHud", Members)
+        Dim size As New Drawing.Size(CharacterNameReader.FrameWidth, HudBarProposal.PanelHeight)
+        Dim frame As New GameTextReading With {.ClientSize = size, .CapturedArea = New Drawing.Rectangle(Drawing.Point.Empty, size),
+            .Pixels = New Integer(size.Width * size.Height - 1) {}}
+        For Each marker In HudBarProposal.Markers
+            frame.Pixels(marker.Y * size.Width + marker.X) = marker.Rgb
+        Next
+        Dim hud = HudBarProposal.Find(frame)
+        Dim observedAt = Environment.TickCount64 - 1000
+        Dim sample As Action(Of String, Boolean) = Sub(name, hasHud)
+            observedAt += 1
+            read.SetValue(game, Task.FromResult(New CharacterNameReader.HudReading With {
+                .ObservedAt = observedAt, .CharacterName = name, .Panel = If(hasHud, hud, Nothing)}))
+            poll.Invoke(game, Nothing)
+        End Sub
+        sample("PlayingNow", False)
+        sample("PlayingNow", True)
+        check(CStr(title.GetValue(game)) = "", "A name outside the in-game HUD cannot confirm a window title")
+        sample("PlayingNow", True)
+        check(CStr(title.GetValue(game)) = "PlayingNow", "A stopped game takes its confirmed in-game name even when another character is configured")
+        sample("", False)
+        sample("NextCharacter", True)
+        check(CStr(title.GetValue(game)) = "PlayingNow", "A hidden HUD and a single different reading retain the confirmed title")
+        sample("NextCharacter", True)
+        check(CStr(title.GetValue(game)) = "NextCharacter", "A second matching HUD reading updates the window title after switching characters")
     End Sub
 
     Public Sub Run(check As Action(Of Boolean, String), render As Boolean)
@@ -341,10 +377,40 @@ Friend Module GameTabChecks
                     GetType(System.Windows.Forms.Timer).GetMethod("OnTick", Members).Invoke(flashTimer, {EventArgs.Empty})
                     check(idleRow.BackColor = dashboard.BackColor AndAlso idleRow.SubItems(10).Text.Contains("unchanged"),
                           "The row flashes while its alert text stays visible")
+                    Dim applyText = formType.GetMethod("ApplyTextActions", Members)
+                    Dim pauseRule As New List(Of GameTextRule) From {
+                        New GameTextRule With {.Action = GameTextRule.PauseRepeats, .Phrase = "test event"}}
+                    applyText.Invoke(game1, {pauseRule})
+                    formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
+                    check(idleRow.SubItems(10).Text.Contains("unchanged") AndAlso idleRow.SubItems(10).Text.Contains("test event"),
+                          "The same row can show an inactivity warning and a text-rule warning together")
+                    ClickDashboardRow(dashboard, idleRow)
+                    formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
+                    check(idleRow.SubItems(10).Text = "" AndAlso Not flashTimer.Enabled AndAlso
+                          CBool(formType.GetField("_pauseRepeats", Members).GetValue(game1)),
+                          "One row click clears both warnings and their flash while the text rule keeps repeat keys paused")
+                    applyText.Invoke(game1, {pauseRule})
+                    formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
+                    check(idleRow.SubItems(10).Text.Contains("test event") AndAlso Not idleRow.SubItems(10).Text.Contains("unchanged"),
+                          "A new match with identical text appears while an acknowledged inactivity episode stays quiet")
+                    formType.GetMethod("ResetTextActions", Members).Invoke(game1, Nothing)
                     activity.Observe(Environment.TickCount64, 79, 60, 20, 7)
                     formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
                     check(Not flashTimer.Enabled AndAlso Not idleRow.SubItems(10).Text.Contains("unchanged"),
                           "HP movement stops the row flash and clears the inactivity message")
+                    Dim disconnect = formType.GetMethod("SetDisconnectAlert", Members)
+                    disconnect.Invoke(game1, {True})
+                    formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
+                    check(root.Text.Contains("Reconnect"), "A new disconnect shows the reconnect warning")
+                    ClickDashboardRow(dashboard, idleRow)
+                    formType.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
+                    check(Not root.Text.Contains("Reconnect") AndAlso CBool(formType.GetField("_disconnectActive", Members).GetValue(game1)) AndAlso
+                          DirectCast(formType.GetField("_accountSummary", Members).GetValue(root), Label).Text.Contains("0 reconnect alerts"),
+                          "Clicking a disconnected account dismisses the warning while the disconnect guard remains active")
+                    disconnect.Invoke(game1, {False})
+                    disconnect.Invoke(game1, {True})
+                    check(root.Text.Contains("Reconnect"), "A new disconnect episode can raise the same warning again")
+                    disconnect.Invoke(game1, {False})
                     check(CStr(duration.Invoke(Nothing, {CObj(TimeSpan.FromSeconds(3599)), True})) = "01:00" AndAlso
                           CStr(duration.Invoke(Nothing, {CObj(TimeSpan.FromMinutes(1515)), False})) = "25:15",
                           "Level estimates round up across the hour and total runtime extends past a day")
@@ -410,7 +476,7 @@ Friend Module GameTabChecks
                 CheckRecoveryMatch(root, game1, reopened, check)
                 Using third As New Receiver
                     Sync(root, first, Launcher(2, replacement.Handle), Launcher(3, third.Handle))
-                    Configure(reopened, "7")
+                    Configure(reopened, "F10")
                     Dim editors = DirectCast(formType.GetField("_keyTable", Members).GetValue(reopened), TableLayoutPanel)
                     Dim idleInterval = editors.Controls.OfType(Of NumericUpDown)().Single(Function(c) c.AccessibleName = "Interval for 5 in seconds")
                     idleInterval.Value = 71.5D
@@ -439,9 +505,10 @@ Friend Module GameTabChecks
                                       "Numbered match dialog names its source and lists the other two games")
                                 targets.SetItemChecked(1, False)
                                 Dim choices = controls.OfType(Of ComboBox)().Single()
-                                check(CStr(choices.SelectedItem) = If(isRepeat, "All 13 keys", If(dialog.Text.StartsWith("Match text"), "Text triggers", "All recovery and alert settings")),
+                                check(CStr(choices.SelectedItem) = If(isRepeat, $"All {KeyPresserSettings.SupportedKeys.Count} keys", If(dialog.Text.StartsWith("Match text"), "Text triggers", "All recovery and alert settings")),
                                       "Match defaults to every setting in the source section")
-                                If combined Then choices.SelectedItem = "All repeat keys, recovery and alerts"
+                                If isRepeat Then check(choices.Items.Contains("F1") AndAlso choices.Items.Contains("F10"), "Individual function skills are available in the match dialog")
+                                If combined Then choices.SelectedItem = "All repeat keys, recovery, alerts and mob targets"
                                 controls.OfType(Of Button)().Single(Function(b) b.Text = "Match now").PerformClick()
                             Finally
                                 If dialog.DialogResult = DialogResult.None Then dialog.DialogResult = DialogResult.Cancel
@@ -451,9 +518,9 @@ Friend Module GameTabChecks
                     Next
                     Dim peer = KeyPresserSettings.Load(gamePath)
                     Dim other = KeyPresserSettings.Load(Path.Combine(directory.FullName, "games", "3.json"))
-                    check(peer.Rules.Single(Function(r) r.Key = "7").Enabled AndAlso peer.ManaPixel.Bar IsNot Nothing AndAlso
+                    check(peer.Rules.Single(Function(r) r.Key = "F10").Enabled AndAlso peer.Rules.Single(Function(r) r.Key = "F10").IntervalSeconds = 0.1D AndAlso peer.ManaPixel.Bar IsNot Nothing AndAlso
                           peer.ManaPixel.Bar.ReserveBelow = 30 AndAlso
-                          Not other.Rules.Single(Function(r) r.Key = "7").Enabled AndAlso other.ManaPixel.Bar Is Nothing,
+                          Not other.Rules.Single(Function(r) r.Key = "F10").Enabled AndAlso other.ManaPixel.Bar Is Nothing,
                           "Both match buttons copy from tab 2 to selected tab 1 and leave unchecked tab 3 alone")
                     check(peer.DisconnectPixel.Enabled AndAlso peer.DisconnectPixel.UsePixelCoordinates AndAlso
                           peer.DisconnectPixel.PixelX = 53 AndAlso peer.DisconnectPixel.PixelY = 20 AndAlso
@@ -528,7 +595,7 @@ Friend Module GameTabChecks
         check(targetWatch.ReadRule().Key = "R", "Later edits in General do not propagate to a matched recovery rule")
         mp.Bar = New BarCalibration With {.StartX = 4, .StartY = 7, .EndX = 35, .EndY = 7,
             .FullColors = Enumerable.Repeat(Drawing.Color.Blue.ToArgb(), 100).ToArray(), .StartBelow = 20, .RecoverTo = 45,
-            .ReserveBelow = 30, .OffensiveKeys = {"F"}}
+            .ReserveBelow = 30, .OffensiveKeys = {"F", "F8"}}
         mana.LoadRule(mp)
         Dim experience = DirectCast(t.GetField("_expWatch", Members).GetValue(root), PixelWatchControl)
         Dim buffs = DirectCast(t.GetField("_buffWatches", Members).GetValue(root), PixelWatchControl())
@@ -541,7 +608,7 @@ Friend Module GameTabChecks
             buffs(6).SetIcon(New Drawing.Rectangle(30, 8, 9, 9), picture)
         End Using
         Dim textSettings As New TextWatchSettings With {.Area = New Drawing.Rectangle(2, 3, 60, 15), .GoldText = False, .GreenText = True}
-        textSettings.Rules.Add(New GameTextRule With {.Enabled = True, .Phrase = "Gano # oro", .Key = "F"})
+        textSettings.Rules.Add(New GameTextRule With {.Enabled = True, .Phrase = "Gano # oro", .Key = "F9"})
         textSettings.Warnings.Area = New Drawing.Rectangle(3, 4, 41, 15)
         textSettings.Warnings.Rules.Add(New GameTextRule With {.Phrase = "warning", .Enabled = True, .Action = GameTextRule.PauseBuffs})
         textSettings.WatchInventory = True
@@ -556,7 +623,7 @@ Friend Module GameTabChecks
         ProfileBackup.Restore(backupPath, restored)
         Dim bar = restored.ManaPixel.Bar
         check(restored.TextWatch.Area = textSettings.Area AndAlso Not restored.TextWatch.GoldText AndAlso restored.TextWatch.GreenText AndAlso
-              restored.TextWatch.Rules.Single().Phrase = "Gano # oro" AndAlso restored.TextWatch.Rules.Single().Key = "F",
+              restored.TextWatch.Rules.Single().Phrase = "Gano # oro" AndAlso restored.TextWatch.Rules.Single().Key = "F9",
               "Text area, filter and phrase-to-key actions survive match, profile save and backup restore")
         check(restored.TextWatch.Warnings.Area = textSettings.Warnings.Area AndAlso restored.TextWatch.Warnings.Rules.Single().Action = GameTextRule.PauseBuffs AndAlso
               restored.TextWatch.WatchInventory AndAlso restored.TextWatch.WarnBelow = 17 AndAlso restored.TextWatch.Inventory.Area = textSettings.Inventory.Area,
@@ -569,7 +636,7 @@ Friend Module GameTabChecks
               restored.ExpPixel.Bar.StartX = 3 AndAlso restored.ExpPixel.Bar.EndX = 102,
               "EXP area, row and sampled color transfer between tabs and survive backup and restore")
         check(bar IsNot Nothing AndAlso bar.StartBelow = 20 AndAlso bar.RecoverTo = 45 AndAlso bar.ReserveBelow = 30 AndAlso
-              bar.EndX = 35 AndAlso bar.FullColors.SequenceEqual(mp.Bar.FullColors) AndAlso bar.OffensiveKeys.SequenceEqual({"F"}),
+              bar.EndX = 35 AndAlso bar.FullColors.SequenceEqual(mp.Bar.FullColors) AndAlso bar.OffensiveKeys.SequenceEqual({"F", "F8"}),
               "Match, export and restore preserve percentage calibration, recovery thresholds and reserve selections")
     End Sub
 
@@ -652,7 +719,23 @@ Friend Module GameTabChecks
         root.GetType().GetMethod("SyncGameTabs", Members).Invoke(root, New Object() {windows})
     End Sub
 
+    Friend Sub ClickDashboardRow(dashboard As ListView, row As ListViewItem, Optional button As MouseButtons = MouseButtons.Left,
+                                 Optional column As Integer = 0)
+        Dim point As New Drawing.Point(5, dashboard.ClientRectangle.Bottom - 3)
+        If row IsNot Nothing Then
+            Dim bounds = row.SubItems(column).Bounds
+            point = New Drawing.Point(bounds.Left + 5, bounds.Top + bounds.Height \ 2)
+        End If
+        If Not dashboard.ClientRectangle.Contains(point) OrElse dashboard.HitTest(point).Item IsNot row Then
+            Throw New InvalidOperationException("The dashboard click fixture does not hit its intended row.")
+        End If
+        Dim clickArgs As New MouseEventArgs(button, 1, point.X, point.Y, 0)
+        GetType(ListView).GetMethod("OnMouseClick", Members).Invoke(dashboard, {clickArgs})
+    End Sub
+
     Private Sub Configure(game As SimpleKeyPresserForm, key As String)
+        ' These receivers verify timer delivery and do not render a game target panel.
+        DirectCast(game.GetType().GetField("_blockedMobs", Members).GetValue(game), TextBox).Clear()
         Dim table = DirectCast(game.GetType().GetField("_keyTable", Members).GetValue(game), TableLayoutPanel)
         table.Controls.OfType(Of CheckBox)().Single(Function(box) box.AccessibleName = "Enable " & key).Checked = True
         table.Controls.OfType(Of NumericUpDown)().Single(Function(interval) interval.AccessibleName = "Interval for " & key & " in seconds").Value = 0.1D

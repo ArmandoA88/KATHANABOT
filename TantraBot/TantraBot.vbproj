@@ -24,16 +24,28 @@
     <EmbeddedResource Include="CharacterGlyphs.txt" LogicalName="TantraBot.CharacterGlyphs.txt" />
     <EmbeddedResource Include="DeathDialogGlyphs.png" LogicalName="TantraBot.DeathDialogGlyphs.png" />
     <Compile Include="CharacterNameReader.vb" />
+    <Compile Include="MobTargetReader.vb" />
+    <Compile Include="MobTargetFilter.vb" />
+    <Compile Include="MobFilterControls.vb" />
+    <Compile Include="MobFilterCombat.vb" />
     <Compile Include="CharacterEntry.vb" />
     <Compile Include="CharacterSelectionReader.vb" />
     <Compile Include="MapNavigator.vb" />
+    <Compile Include="FarmRouteRecorder.vb" />
+    <Compile Include="FarmBreadcrumbTrail.vb" />
     <Compile Include="RespawnReturn.vb" />
     <Compile Include="MapReturnControls.vb" />
+    <Compile Include="ReturnInventory.vb" />
+    <Compile Include="CoveredGroundStep.vb" />
+    <Compile Include="GMNoticePanel.vb" />
     <Compile Include="MapKeyboardSteering.vb" />
+    <Compile Include="MovementInput.vb" />
+    <Compile Include="MapGroundSteering.vb" />
     <Compile Include="HudBarDetection.vb" />
     <Compile Include="Program.vb" />
     <Compile Include="SimpleKeyPresserForm.vb" />
     <Compile Include="GameWindowTabs.vb" />
+    <Compile Include="GameTaskbarAlerts.vb" />
     <Compile Include="AccountTools.vb" />
     <Compile Include="DashboardBarActivity.vb" />
     <Compile Include="AccountMonitoring.vb" />

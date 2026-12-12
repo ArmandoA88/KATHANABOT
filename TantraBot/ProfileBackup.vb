@@ -16,11 +16,12 @@ Public NotInheritable Class ProfileBackup
     Public Property AdditionalBuffs As PixelTriggerRule()
     Public Property NoProgressMinutes As Integer
     Public Property TextWatch As TextWatchSettings
+    Public Property MobFilter As MobTargetFilter
     <JsonRequired> Public Property Disconnect As PixelTriggerRule
 
     Public Shared Sub Export(path As String, settings As KeyPresserSettings)
         Dim backup As New ProfileBackup With {
-            .AutoRespawn = settings.AutoRespawn,
+            .AutoRespawn = settings.AutoRespawn, .MobFilter = settings.MobFilter,
             .Nickname = settings.Nickname, .Rules = settings.Rules, .Health = settings.HealthPixel, .Buff = settings.BuffPixel, .NoProgressMinutes = settings.NoProgressMinutes, .TextWatch = settings.TextWatch,
             .Critical = settings.CriticalPixel, .Mana = settings.ManaPixel, .Exp = settings.ExpPixel, .Disconnect = settings.DisconnectPixel, .AdditionalBuffs = settings.AdditionalBuffs
         }
@@ -46,6 +47,7 @@ Public NotInheritable Class ProfileBackup
         profile.Normalize()
         settings.Nickname = profile.Nickname
         If backup.AutoRespawn.HasValue Then settings.AutoRespawn = backup.AutoRespawn.Value
+        If backup.MobFilter IsNot Nothing Then settings.MobFilter = backup.MobFilter
         settings.Rules = profile.Rules
         settings.HealthPixel = profile.HealthPixel
         settings.CriticalPixel = profile.CriticalPixel

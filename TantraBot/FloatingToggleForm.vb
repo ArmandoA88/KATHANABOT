@@ -130,17 +130,20 @@ Public Class FloatingToggleForm
             .TargetName = NormalizeLabel(info.TargetName, "Choose a game"),
             .DeliveryMode = NormalizeLabel(info.DeliveryMode, "BACKGROUND"),
             .Activity = NormalizeLabel(info.Activity, "READY").ToUpperInvariant(),
-            .ActiveKeyCount = Math.Clamp(info.ActiveKeyCount, 0, 13),
+            .ActiveKeyCount = Math.Clamp(info.ActiveKeyCount, 0, KeyPresserSettings.SupportedKeys.Count),
             .SentCount = Math.Max(0L, info.SentCount),
             .Elapsed = If(info.Elapsed < TimeSpan.Zero, TimeSpan.Zero, info.Elapsed),
             .Health = NormalizeLabel(info.Health, "OFF"),
-            .Mana = NormalizeLabel(info.Mana, "OFF")
+            .Mana = NormalizeLabel(info.Mana, "OFF"),
+            .Breadcrumbs = If(info.Breadcrumbs, "")
         }
         Dim signature = String.Join("|", snapshot.TargetName, snapshot.DeliveryMode, snapshot.Activity,
-                                    snapshot.ActiveKeyCount.ToString(), snapshot.SentCount.ToString(), FormatElapsed(snapshot.Elapsed), snapshot.Health, snapshot.Mana)
+                                    snapshot.ActiveKeyCount.ToString(), snapshot.SentCount.ToString(), FormatElapsed(snapshot.Elapsed), snapshot.Health, snapshot.Mana, snapshot.Breadcrumbs)
         If signature = _infoSignature Then Return
+        Dim activityChanged = snapshot.Activity <> _info.Activity
         _info = snapshot
         _infoSignature = signature
+        If activityChanged Then UpdateDisplay()
         Invalidate()
     End Sub
 
@@ -226,8 +229,13 @@ Public Class FloatingToggleForm
 
     Private Sub UpdateDisplay()
         Dim label = If(_isRunning, _onLabel, _offLabel)
+        Dim state = If(_isRunning, "BOT ON", "BOT OFF")
+        If _isRunning AndAlso (_info.Activity = "ROUTE" OrElse _info.Activity = "PAUSED") Then
+            state = If(_info.Activity = "ROUTE", "Returning", "Combat paused")
+            If _onLabel = DefaultOnLabel Then label = state & " · Stop"
+        End If
         Dim displayText = label & If(_canToggle, String.Empty, " (busy)")
-        Dim accessibleText = $"NeoBot: BOT {If(_isRunning, "ON", "OFF")} - {displayText}"
+        Dim accessibleText = $"NeoBot: {state} - {displayText}"
         If Text = displayText AndAlso AccessibleName = accessibleText Then Return
         Text = displayText
         AccessibleName = accessibleText
@@ -330,7 +338,10 @@ Public Class FloatingToggleForm
         End Using
         Dim stateColor = If(_isRunning, UiTheme.Success, UiTheme.Muted)
         Dim stateText = If(_isRunning, "RUNNING", "OFF")
-        If _info.Activity = "PAUSED" OrElse _info.Activity = "WAITING" Then
+        If _isRunning AndAlso _info.Activity = "ROUTE" Then
+            stateColor = UiTheme.Accent
+            stateText = _info.Activity
+        ElseIf _isRunning AndAlso (_info.Activity = "PAUSED" OrElse _info.Activity = "WAITING") Then
             stateColor = UiTheme.Warning
             stateText = _info.Activity
         ElseIf _info.Activity = "ERROR" Then
@@ -359,7 +370,7 @@ Public Class FloatingToggleForm
                            New Rectangle(ScalePixels(10), HeaderHeight() + ScalePixels(1), ClientSize.Width - ScalePixels(20), ScalePixels(19)), UiTheme.Muted, False)
         End If
         Dim body = BodyBounds()
-        Dim actionColor = If(_isRunning, UiTheme.Success, UiTheme.Accent)
+        Dim actionColor = If(_isRunning, stateColor, UiTheme.Accent)
         If Not _canToggle Then actionColor = UiTheme.Muted
         Dim actionBack = UiTheme.Tint(actionColor, If(_bodyPressed, 0.4, 0.23))
         Using path = UiTheme.RoundedPath(body, ScalePixels(8)), fill As New SolidBrush(actionBack), border As New Pen(actionColor)
@@ -375,6 +386,7 @@ Public Class FloatingToggleForm
         If HasStatsLine() Then
             Dim stats = If(small, $"{_info.SentCount:N0} sent  ·  {FormatElapsed(_info.Elapsed)}",
                                  $"{_info.SentCount:N0} SENT    {_info.ActiveKeyCount} KEYS    {FormatElapsed(_info.Elapsed)}")
+            If _info.Breadcrumbs.Length > 0 Then stats = _info.Breadcrumbs
             DrawFittedText(e.Graphics, stats, _headerFont,
                            New Rectangle(ScalePixels(10), body.Bottom + ScalePixels(3), ClientSize.Width - ScalePixels(26), ScalePixels(16)), UiTheme.Muted, False)
         End If

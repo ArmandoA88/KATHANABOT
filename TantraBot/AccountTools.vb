@@ -26,15 +26,36 @@ Friend Class CharacterNameConfirmation
 End Class
 
 Partial Public Class SimpleKeyPresserForm
+    Private Enum DeathAlertStage
+        Dead
+        RespawnRequested
+        Respawned
+    End Enum
+
     Private ReadOnly _nickname As New TextBox With {.Width = 225, .MaxLength = 32, .AccessibleName = "Profile nickname"}
     Private ReadOnly _expectedCharacter As New TextBox With {.Width = 225, .MaxLength = 32, .AccessibleName = "Character to select on launch"}
     Private ReadOnly _autoRespawn As New CheckBox With {.Text = "Auto-respawn on death", .AutoSize = True,
         .AccessibleDescription = "Click Aceptar on the death warning to return this character to its last saved location."}
     Private ReadOnly _learnCharacter As New CharacterNameConfirmation()
+    Private ReadOnly _windowNameConfirmation As New CharacterNameConfirmation()
+    Private _confirmedWindowName As String = ""
     Private ReadOnly _restoreProfile As New ModernButton With {.AutoSize = True, .Text = "Restore profile…"}
     Private _accountList As ListView
     Private _sizingDashboardColumn As Boolean
     Private _jumpToGame As ModernButton
+    Private _openFarmRoute As ModernButton
+    Private _saveFarmRoute As ModernButton
+    Private _cancelFarmRoute As ModernButton
+    Private _acknowledgeDeath As ModernButton
+    Private _disconnectAcknowledged As Boolean
+    Private _gameNotifications As NotifyIcon
+    Private _exitWarningVisible As Boolean
+    Private _deathAlertName As String
+    Private _characterAtDeath As String
+    Private _deathStage As DeathAlertStage
+    Private _deathPromptCleared As Boolean
+    Private _deathEvidenceSince As Long
+    Private ReadOnly _respawnNameConfirmation As New CharacterNameConfirmation()
     Private _accountSummary As Label
     Private ReadOnly _oroSummary As New Label With {.Text = "Total Oro  —", .Dock = DockStyle.Bottom, .AutoSize = True,
         .Padding = New Padding(8, 4, 8, 4), .AccessibleName = "Total Oro", .Tag = "warning"}
@@ -83,6 +104,14 @@ Partial Public Class SimpleKeyPresserForm
         Dim now = Environment.TickCount64
         If _characterRead IsNot Nothing AndAlso _characterRead.IsCompleted Then
             Dim completed = If(_characterRead.IsCompletedSuccessfully, _characterRead.Result, Nothing)
+            Dim hudName = If(completed?.Panel Is Nothing, Nothing, completed.CharacterName)
+            If _windowNameConfirmation.Observe(hudName, If(completed?.ObservedAt, 0), now) Then
+                If _confirmedWindowName.Length > 0 AndAlso Not String.Equals(_confirmedWindowName, hudName, StringComparison.Ordinal) Then
+                    _map?.CancelRespawnRecording()
+                End If
+                _confirmedWindowName = hudName
+            End If
+            ObserveRespawn(completed, now)
             LearnExpectedCharacter(completed, now)
             _oro = Nothing
             _characterName = ""
@@ -175,7 +204,12 @@ Partial Public Class SimpleKeyPresserForm
     Private Function ReservedKeys(now As Long) As String()
         Dim bar = _settings.ManaPixel.Bar
         If bar Is Nothing OrElse bar.ReserveBelow = 0 Then Return Nothing
-        If Not _manaPercent.HasValue OrElse now - _barsReadAt > BarReadingLifetimeMs OrElse _manaPercent.Value < bar.ReserveBelow Then Return bar.OffensiveKeys
+        If Not _manaPercent.HasValue OrElse now - _barsReadAt > BarReadingLifetimeMs OrElse _manaPercent.Value < bar.ReserveBelow Then
+            If _mobWindow IsNot Nothing AndAlso _settings.MobFilter.LockRetarget AndAlso bar.OffensiveKeys.Contains("E") Then
+                Return bar.OffensiveKeys.Where(Function(key) key <> "E").ToArray()
+            End If
+            Return bar.OffensiveKeys
+        End If
         Return Nothing
     End Function
 
@@ -209,22 +243,16 @@ Partial Public Class SimpleKeyPresserForm
                                                 If(present.GetValueOrDefault(), "Buff active", "Icon missing · awaiting renewal")))
         Next
         If _settings.ExpPixel.Bar IsNot Nothing Then _expWatch.SetRuntimeStatus(If(_expPercent.HasValue, $"{_expPercent}%", If(result.Errors(4), "Waiting for EXP bar.")))
-        If _experience.Stalled Then _expWatch.SetRuntimeStatus($"{_expPercent}% · no EXP gain for {_settings.NoProgressMinutes} min")
+        If _experience.StallAlertVisible Then _expWatch.SetRuntimeStatus($"{_expPercent}% · no EXP gain for {_settings.NoProgressMinutes} min")
         Dim hpIndex = If(_settings.HealthPixel.Bar Is Nothing, 0, 1)
         Dim critical = RecoveryDue(_settings.CriticalPixel, _criticalState, _criticalWatch, result.Samples(hpIndex), now, result.Errors(hpIndex), result.Percentages(hpIndex))
         Dim low = RecoveryDue(_settings.HealthPixel, _healthState, _healthWatch, result.Samples(1), now, result.Errors(1), _healthPercent)
         _manaPending = RecoveryDue(_settings.ManaPixel, _manaState, _manaWatch, result.Samples(2), now, result.Errors(2), _manaPercent)
-        Dim heal As PixelTriggerRule = Nothing
-        If critical Then
-            heal = _settings.CriticalPixel
-        ElseIf low AndAlso (_criticalState.ChangedSamples < 3 OrElse _settings.HealthPixel.Key <> _settings.CriticalPixel.Key) Then
-            ' A different normal heal can run during the emergency key's cooldown.
-            ' If both rules use one key, keep the critical cooldown while critical.
-            heal = _settings.HealthPixel
-        End If
-        If heal IsNot Nothing Then
-            If Not SendRecovery(heal, True) Then Return
-            If heal.Key = _settings.ManaPixel.Key Then _manaPending = False
+        ' Send both due actions on this reading, potion first. A shared key
+        ' still follows the critical cooldown while critical health is confirmed.
+        If critical AndAlso Not SendRecovery(_settings.CriticalPixel, True) Then Return
+        If low AndAlso (_settings.HealthPixel.Key <> _settings.CriticalPixel.Key OrElse _criticalState.ChangedSamples < 3) Then
+            If Not SendRecovery(_settings.HealthPixel, True) Then Return
         End If
     End Sub
 
@@ -252,19 +280,161 @@ Partial Public Class SimpleKeyPresserForm
     Private Sub SetDisconnectAlert(active As Boolean)
         If _disconnectActive = active Then Return
         _disconnectActive = active
+        _disconnectAcknowledged = False
+        SetGameFlash(TaskbarWarning.Disconnect, active)
         _dashboardBars.Reset()
         UpdateProfileCaption()
         Dim owner = If(_workspace, Me)
-        owner.UpdateReconnectTitle()
+        owner.UpdateAlertTitle()
         If active Then System.Media.SystemSounds.Exclamation.Play()
         UpdateDashboard()
     End Sub
 
-    Private Sub UpdateReconnectTitle()
-        Dim names = _sessions.Values.Where(Function(game) game._disconnectActive).Select(Function(game) game.AccountLabel()).ToList()
-        If _disconnectActive Then names.Insert(0, AccountLabel())
-        Text = If(names.Count = 0, "NeoBot - Keys, Health and Mana", "Reconnect · " & String.Join(", ", names) & " | NeoBot")
+    Private ReadOnly Property ReconnectAlertVisible As Boolean
+        Get
+            Return _disconnectActive AndAlso Not _disconnectAcknowledged
+        End Get
+    End Property
+
+    Private Sub UpdateAlertTitle()
+        Dim names = _sessions.Values.Where(Function(game) game.ReconnectAlertVisible).Select(Function(game) game.AccountLabel()).ToList()
+        If ReconnectAlertVisible Then names.Insert(0, AccountLabel())
+        Dim deaths = _sessions.Values.Where(Function(game) game._deathAlertName IsNot Nothing).
+            Select(Function(game) game._deathAlertName & If(game._deathStage = DeathAlertStage.Respawned, " (respawned)", "")).ToArray()
+        Dim warnings As New List(Of String)
+        If deaths.Length > 0 Then warnings.Add("Death alert · " & String.Join(", ", deaths))
+        If names.Count > 0 Then warnings.Add("Reconnect · " & String.Join(", ", names))
+        Text = If(warnings.Count = 0, "NeoBot - Keys, Health and Mana", String.Join(" | ", warnings) & " | NeoBot")
+        If deaths.Length = 0 AndAlso Not _exitWarningVisible AndAlso _gameNotifications IsNot Nothing Then _gameNotifications.Visible = False
     End Sub
+
+    Friend Sub ReportCharacterDeath()
+        If _boundLauncher Is Nothing Then Return
+        _characterAtDeath = _confirmedWindowName
+        _deathAlertName = If(_characterAtDeath.Length > 0, _characterAtDeath,
+                             If(_nickname.Text.Trim().Length > 0, _nickname.Text.Trim(), "Game " & _boundLauncher.Number))
+        _deathStage = DeathAlertStage.Dead
+        If _running Then _map?.PrepareRespawnRecording(_characterAtDeath)
+        _deathPromptCleared = False
+        _deathEvidenceSince = Environment.TickCount64
+        _respawnNameConfirmation.Reset()
+        If Not RefreshDeathAlert() Then Return
+        SetGameFlash(TaskbarWarning.Death, True)
+        If _workspace.Visible Then _workspace.ShowGameNotification(_deathAlertName & " died", FarmReturnReminder(), True)
+    End Sub
+
+    Private Sub ShowGameNotification(title As String, message As String, playSound As Boolean, Optional exitWarning As Boolean = False)
+        If playSound Then
+            Try
+                System.Media.SystemSounds.Exclamation.Play()
+            Catch ex As Exception
+                Diagnostics.Debug.WriteLine("Game warning sound unavailable: " & ex.Message)
+            End Try
+        End If
+        Try
+            If _gameNotifications Is Nothing Then
+                _gameNotifications = New NotifyIcon With {.Icon = AppIcon, .Text = "NeoBot game warnings"}
+                AddHandler _gameNotifications.BalloonTipClicked, AddressOf OpenAlertDashboard
+                AddHandler _gameNotifications.DoubleClick, AddressOf OpenAlertDashboard
+                AddHandler _gameNotifications.BalloonTipClosed, Sub()
+                    _exitWarningVisible = False
+                    If Not _sessions.Values.Any(Function(game) game._deathAlertName IsNot Nothing) Then _gameNotifications.Visible = False
+                End Sub
+            End If
+            _exitWarningVisible = exitWarning
+            _gameNotifications.Visible = True
+            Dim pending = _sessions.Values.Where(Function(game) game._deathAlertName IsNot Nothing).
+                Select(Function(game) game._deathAlertName).ToArray()
+            If pending.Length > 1 Then message &= " Pending warnings include " & String.Join(", ", pending) & "."
+            _gameNotifications.ShowBalloonTip(8000, title, message, ToolTipIcon.Warning)
+        Catch ex As Exception
+            ' A missing Windows shell must not interrupt the game's respawn action.
+            Diagnostics.Debug.WriteLine("Game notification unavailable: " & ex.Message)
+        End Try
+    End Sub
+
+    Private Sub OpenAlertDashboard(sender As Object, e As EventArgs)
+        If IsDisposed OrElse Disposing Then Return
+        If WindowState = FormWindowState.Minimized Then WindowState = FormWindowState.Normal
+        If _gameTabs IsNot Nothing Then _gameTabs.SelectedIndex = 0
+        Dim page = DirectCast(_accountList.Parent, TabPage)
+        DirectCast(page.Parent, TabControl).SelectedTab = page
+        Activate()
+    End Sub
+
+    Friend Sub ReportRespawnRequested()
+        If _deathAlertName Is Nothing OrElse _deathStage <> DeathAlertStage.Dead Then Return
+        _deathStage = DeathAlertStage.RespawnRequested
+        RefreshDeathAlert()
+    End Sub
+
+    Friend Sub ReportDeathPromptCleared()
+        If (_deathAlertName Is Nothing AndAlso Not If(_map?.AwaitingRecordingRespawn, False)) OrElse _deathPromptCleared Then Return
+        _deathPromptCleared = True
+        _deathEvidenceSince = Environment.TickCount64
+        _nextCharacterRead = _deathEvidenceSince
+    End Sub
+
+    Private Sub ObserveRespawn(reading As CharacterNameReader.HudReading, now As Long)
+        If (_deathAlertName Is Nothing AndAlso Not If(_map?.AwaitingRecordingRespawn, False)) OrElse Not _deathPromptCleared OrElse _deathStage = DeathAlertStage.Respawned Then Return
+        If _workspace._reconnectPaused Then
+            _respawnNameConfirmation.Reset()
+            Return
+        End If
+        ' The native panel samples its own fill color. A loose potion-rule tolerance could count an empty bar as filled.
+        If reading?.Panel Is Nothing OrElse reading.ObservedAt <= _deathEvidenceSince OrElse reading.ObservedAt > now OrElse
+            now - reading.ObservedAt > 6000 OrElse Not KeyPresserSettings.IsCharacterName(reading.CharacterName) OrElse
+            reading.Panel.Percent(reading.Panel.Health, 0) <= 0 Then
+            _respawnNameConfirmation.Reset()
+            Return
+        End If
+        If _characterAtDeath.Length = 0 AndAlso Not _respawnNameConfirmation.Observe(reading.CharacterName, reading.ObservedAt, now) Then Return
+        ConfirmRespawn(reading.CharacterName)
+    End Sub
+
+    Friend Sub ReportMapRespawned(character As String)
+        ' Recovery saw the same living character standing still after the death prompt cleared.
+        ConfirmRespawn(character)
+    End Sub
+
+    Private Sub ConfirmRespawn(character As String)
+        If (_deathAlertName Is Nothing AndAlso Not If(_map?.AwaitingRecordingRespawn, False)) OrElse _deathStage = DeathAlertStage.Respawned OrElse Not KeyPresserSettings.IsCharacterName(character) OrElse
+            _workspace._sessions.GetValueOrDefault(_boundLauncher.Number) IsNot Me Then Return
+        If _characterAtDeath.Length > 0 AndAlso Not String.Equals(character, _characterAtDeath, StringComparison.Ordinal) Then Return
+        _deathStage = DeathAlertStage.Respawned
+        If _running Then _map?.BeginRespawnRecording(character)
+        If _deathAlertName Is Nothing Then Return
+        _deathAlertName = character
+        UpdateProfileCaption()
+        _workspace.UpdateAlertTitle()
+        If _workspace.Visible Then _workspace.ShowGameNotification(_deathAlertName & " respawned", FarmReturnReminder(), False)
+    End Sub
+
+    Private Function FarmReturnReminder() As String
+        If If(_map?.WaitingForWaypoint, False) Then Return _map.RecoveryNotice
+        If If(_map?.ReturningToFarm, False) Then Return "Returning to the farming site. " & _map.FarmDestinationNotice
+        If If(_map?.WaitingForSavedSpawn, False) Then Return _map.RecoveryNotice
+        If If(_map?.CheckingSpawn, False) Then Return "NeoBot is checking the respawn location before starting the return route to the farming site."
+        If If(_map?.RecordingRespawnRoute, False) Then Return _map.RespawnRecordingNotice
+        If _map IsNot Nothing AndAlso _map.BlocksCombat AndAlso _map.RecoveryNotice <> "" Then Return _map.RecoveryNotice
+        Return "Move back to the farming site."
+    End Function
+
+    Friend Sub ReportReturnCompleted()
+        If _deathAlertName Is Nothing Then Return
+        _deathAlertName = Nothing
+        SetGameFlash(TaskbarWarning.Death, False)
+        RefreshDeathAlert()
+    End Sub
+
+    Private Function RefreshDeathAlert() As Boolean
+        If IsDisposed OrElse Disposing OrElse _workspace.Disposing OrElse _workspace.IsDisposed OrElse
+            _workspace._sessions.GetValueOrDefault(_boundLauncher.Number) IsNot Me Then Return False
+        UpdateProfileCaption()
+        _workspace.UpdateAlertTitle()
+        _workspace.RefreshAccountDashboard()
+        Return True
+    End Function
 
     Private Function AccountLabel() As String
         Dim number = If(_boundLauncher Is Nothing, "General", _boundLauncher?.Number.ToString())
@@ -274,7 +444,10 @@ Partial Public Class SimpleKeyPresserForm
     Private Sub UpdateProfileCaption()
         Dim page = TryCast(Parent, TabPage)
         If _boundLauncher Is Nothing Then page = _gameTabs?.TabPages(0)
-        If page IsNot Nothing Then page.Text = AccountLabel() & If(_disconnectActive, " · Reconnect", "")
+        If page IsNot Nothing Then
+            Dim deathLabel = If(_deathAlertName Is Nothing, "", If(_deathStage = DeathAlertStage.Respawned, " · Respawned", " · Death alert"))
+            page.Text = AccountLabel() & deathLabel & If(ReconnectAlertVisible, " · Reconnect", "")
+        End If
         If _workspace IsNot Nothing Then _workspace._knownNicknames(_boundLauncher.Number) = _nickname.Text.Trim()
     End Sub
 
@@ -286,6 +459,7 @@ Partial Public Class SimpleKeyPresserForm
             _expectedCharacter.Text = _settings.ExpectedCharacterName
             _autoRespawn.Checked = _settings.AutoRespawn
             LoadTextControls(_settings.TextWatch)
+            LoadMobFilterControls(_settings.MobFilter)
             _criticalWatch.LoadRule(_settings.CriticalPixel)
             _healthWatch.LoadRule(_settings.HealthPixel)
             _criticalWatch.UseHealthArea(_healthWatch.ReadRule())
@@ -334,7 +508,7 @@ Partial Public Class SimpleKeyPresserForm
                                                     End Sub
         End If
         layout.Controls.Add(actions)
-        layout.Controls.Add(New Label With {.Text = "Backups include this profile’s nickname, keys, timers and pixel rules. Login details stay on this PC.",
+        layout.Controls.Add(New Label With {.Text = "Backups include this profile’s nickname, keys, timers, pixel rules and mob targets. Login details stay on this PC.",
             .MaximumSize = New Size(490, 0), .AutoSize = True})
         Dim labels As New TableLayoutPanel With {.ColumnCount = 2, .AutoSize = True, .Margin = New Padding(0, 10, 0, 0)}
         labels.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
@@ -445,16 +619,33 @@ Partial Public Class SimpleKeyPresserForm
             Next
         End Sub
         AddHandler _accountList.Disposed, Sub() _flashTimer.Dispose()
+        AddHandler _accountList.Disposed, Sub() _gameNotifications?.Dispose()
         _accountSummary = New Label With {.Text = "No game windows open", .AutoSize = True, .Dock = DockStyle.Top,
             .AccessibleName = "Bot totals", .Padding = New Padding(8, 5, 0, 4), .Tag = "accent"}
         Dim actions As New FlowLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True}
         Dim grid As New ModernButton With {.Text = "Tile on this monitor", .AutoSize = True}
         Dim split As New ModernButton With {.Text = "Tile across monitors", .AutoSize = True}
         _jumpToGame = New ModernButton With {.Text = "Go to game", .AutoSize = True, .Enabled = False}
-        AddHandler _accountList.SelectedIndexChanged, Sub() _jumpToGame.Enabled = SelectedDashboardTarget() IsNot Nothing
+        _openFarmRoute = New ModernButton With {.Text = "Farm route", .AutoSize = True, .Enabled = False}
+        _saveFarmRoute = New ModernButton With {.Text = "Save farming route", .AutoSize = True, .Visible = False}
+        _cancelFarmRoute = New ModernButton With {.Text = "Cancel recording", .AutoSize = True, .Visible = False}
+        _acknowledgeDeath = New ModernButton With {.Text = "Clear death warning", .AutoSize = True, .Enabled = False, .Visible = False}
+        AddHandler _accountList.SelectedIndexChanged, Sub() UpdateDashboardActions()
+        AddHandler _accountList.MouseClick, AddressOf AcknowledgeClickedRow
         AddHandler _jumpToGame.Click, AddressOf ActivateDashboardGame
+        AddHandler _openFarmRoute.Click, Sub() OpenSelectedFarmRoute()
+        AddHandler _saveFarmRoute.Click, Sub()
+            Dim route = SelectedDashboardGame()?._map
+            If route IsNot Nothing AndAlso Not route.FinishRespawnRecording() Then OpenSelectedFarmRoute()
+            UpdateDashboardActions()
+        End Sub
+        AddHandler _cancelFarmRoute.Click, Sub()
+            SelectedDashboardGame()?._map?.CancelRespawnRecording()
+            UpdateDashboardActions()
+        End Sub
         AddHandler _accountList.ItemActivate, AddressOf ActivateDashboardGame
-        actions.Controls.AddRange({_jumpToGame, grid, split})
+        AddHandler _acknowledgeDeath.Click, Sub() SelectedDashboardGame()?.ReportReturnCompleted()
+        actions.Controls.AddRange({_jumpToGame, _openFarmRoute, _saveFarmRoute, _cancelFarmRoute, _acknowledgeDeath, grid, split})
         _openInventoryForOro = New CheckBox With {.Text = "Press I after 3 min without Oro", .AutoSize = True, .Anchor = AnchorStyles.Left}
         actions.Controls.Add(_openInventoryForOro)
         AddHandler _openInventoryForOro.CheckedChanged, Sub()
@@ -505,11 +696,62 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Private Function SelectedDashboardTarget() As WindowChoice
-        If _accountList.SelectedItems.Count <> 1 Then Return Nothing
-        Dim slot = CLng(_accountList.SelectedItems(0).Tag)
-        Dim game = If(slot = 0, Me, _sessions.GetValueOrDefault(slot))
-        Return TryCast(game?._targets.SelectedItem, WindowChoice)
+        Return TryCast(SelectedDashboardGame()?._targets.SelectedItem, WindowChoice)
     End Function
+
+    Private Function SelectedDashboardGame() As SimpleKeyPresserForm
+        If _accountList.SelectedItems.Count <> 1 Then Return Nothing
+        Return DashboardGameForRow(_accountList.SelectedItems(0))
+    End Function
+
+    Private Function DashboardGameForRow(row As ListViewItem) As SimpleKeyPresserForm
+        If row Is Nothing Then Return Nothing
+        Dim slot = CLng(row.Tag)
+        Return If(slot = 0, Me, _sessions.GetValueOrDefault(slot))
+    End Function
+
+    Private Sub AcknowledgeClickedRow(sender As Object, e As MouseEventArgs)
+        If e.Button <> MouseButtons.Left OrElse e.Clicks <> 1 Then Return
+        Dim row = _accountList.HitTest(e.Location).Item
+        Dim game = DashboardGameForRow(row)
+        If game Is Nothing Then Return
+
+        game._deathAlertName = Nothing
+        game._disconnectAcknowledged = game._disconnectActive
+        game.ClearGameFlash()
+        If row.SubItems(_accountList.Columns("Status").Index).Text = "No EXP" Then game._experience.AcknowledgeStall()
+        If CanShowInactivity(game, CLng(row.Tag)) Then game._dashboardBars.AcknowledgeAlert(Environment.TickCount64)
+        game.AcknowledgeDashboardTextAlerts()
+        game._map?.AcknowledgeDashboardNotice()
+
+        game.UpdateProfileCaption()
+        UpdateAlertTitle()
+        RefreshAccountDashboard()
+    End Sub
+
+    Private Function CanShowInactivity(game As SimpleKeyPresserForm, slot As Long) As Boolean
+        Return game IsNot Nothing AndAlso game._running AndAlso game._wasReady AndAlso Not game._disconnectActive AndAlso
+            Not _loginWindows.ContainsKey(slot) AndAlso Not If(game._map?.BlocksCombat, False)
+    End Function
+
+    Private Sub UpdateDashboardActions()
+        Dim game = SelectedDashboardGame()
+        Dim route = game?._map
+        Dim recording = If(route?.RecordingRespawnRoute, False)
+        _jumpToGame.Enabled = SelectedDashboardTarget() IsNot Nothing
+        _openFarmRoute.Enabled = route IsNot Nothing
+        _cancelFarmRoute.Visible = recording
+        _saveFarmRoute.Visible = recording
+        _saveFarmRoute.Enabled = If(route?.CanFinishRespawnRoute, False)
+        _acknowledgeDeath.Enabled = game?._deathAlertName IsNot Nothing
+    End Sub
+
+    Private Sub OpenSelectedFarmRoute()
+        Dim game = SelectedDashboardGame()
+        If game?._map Is Nothing Then Return
+        _gameTabs.SelectedTab = DirectCast(game.Parent, TabPage)
+        DirectCast(game._map.Parent, TabControl).SelectedTab = game._map
+    End Sub
 
     Private Sub SetRowFlash(row As ListViewItem, lit As Boolean)
         Dim color = If(lit, IdleFlashColor, _accountList.BackColor)
@@ -611,7 +853,7 @@ Partial Public Class SimpleKeyPresserForm
         For Each row In _accountList.Items.Cast(Of ListViewItem)().ToArray()
             If Not slots.Contains(CLng(row.Tag)) Then _accountList.Items.Remove(row)
         Next
-        Dim runningCount = 0, reconnectCount = 0
+        Dim runningCount = 0, reconnectCount = 0, deathCount = 0
         _inactiveRows.Clear()
         Dim dashboardNow = Environment.TickCount64
         Dim oroTotal As Decimal = 0
@@ -632,11 +874,11 @@ Partial Public Class SimpleKeyPresserForm
             If game IsNot Nothing Then
                 Dim info = game.BuildWidgetInfo()
                 caption = game.DashboardAccountLabel()
-                status = If(game._disconnectActive, "Reconnect", If(_loginWindows.ContainsKey(slot), "Logging in",
+                status = If(game._disconnectActive, If(game.ReconnectAlertVisible, "Reconnect", "Disconnected"), If(_loginWindows.ContainsKey(slot), "Logging in",
                     If(game._running, If(game._wasReady, "Running", "Waiting"), If(info.Activity = "ERROR", "Error", "Stopped"))))
                 If game.FreezePending Then status = "Restarting"
                 If status = "Running" Then runningCount += 1
-                If game._disconnectActive Then reconnectCount += 1
+                If game.ReconnectAlertVisible Then reconnectCount += 1
                 elapsed = DashboardDuration(info.Elapsed)
             Else
                 If Not _knownNicknames.ContainsKey(slot) Then
@@ -656,18 +898,36 @@ Partial Public Class SimpleKeyPresserForm
                 Dim rate = game._experience.Rate, eta = game._experience.Eta
                 If rate.HasValue Then rateText = $"{rate.Value:0.##}%"
                 If eta.HasValue Then etaText = DashboardDuration(eta.Value, roundUp:=True)
-                If game._experience.Stalled AndAlso status = "Running" Then status = "No EXP"
+                If game._experience.StallAlertVisible AndAlso status = "Running" Then status = "No EXP"
             End If
             Dim notes = If(game?.DashboardTextNotice(), "")
+            Dim routeProgress = ""
             If game IsNot Nothing AndAlso game._map IsNot Nothing AndAlso game._map.BlocksCombat Then
-                status = "Combat paused"
-                notes = String.Join(" · ", {game._map.RecoveryNotice, notes}.Where(Function(part) part <> ""))
+                status = If(game._map.RecordingRespawnRoute, "Recording route", "Combat paused")
+                If game._map.RecordingRespawnRoute OrElse game._map.ReturnRecoveryActive Then routeProgress = game._map.RecoveryNotice
+                Dim routeAlert = game._map.DashboardRecoveryAlert
+                If routeAlert <> "" AndAlso (game._deathAlertName Is Nothing OrElse routeAlert <> game.FarmReturnReminder()) Then
+                    notes = String.Join(" · ", {routeAlert, notes}.Where(Function(part) part <> ""))
+                End If
             End If
             Dim idleAlert = ""
-            If game IsNot Nothing AndAlso game._running AndAlso game._wasReady AndAlso Not game._disconnectActive AndAlso
-                Not _loginWindows.ContainsKey(slot) AndAlso Not (game._map IsNot Nothing AndAlso game._map.BlocksCombat) Then
+            If CanShowInactivity(game, slot) Then
                 idleAlert = game._dashboardBars.AlertText(dashboardNow)
                 If idleAlert <> "" Then notes = String.Join(" · ", {idleAlert, notes}.Where(Function(part) part <> ""))
+            End If
+            Dim death = game?._deathAlertName IsNot Nothing
+            If death Then
+                deathCount += 1
+                Dim reminder As String
+                Select Case game._deathStage
+                    Case DeathAlertStage.Respawned
+                        reminder = game._deathAlertName & " respawned. " & game.FarmReturnReminder()
+                    Case DeathAlertStage.RespawnRequested
+                        reminder = "Respawn requested for " & game._deathAlertName & ". " & game.FarmReturnReminder()
+                    Case Else
+                        reminder = game._deathAlertName & " died. " & game.FarmReturnReminder()
+                End Select
+                notes = If(notes.Length = 0, reminder, reminder & " · " & notes)
             End If
             Dim oro = "—"
             Dim hourly = "—"
@@ -706,11 +966,12 @@ Partial Public Class SimpleKeyPresserForm
             End If
             row.ForeColor = UiTheme.Text
             row.SubItems(1).ForeColor = If(notes.Length > 0 OrElse status = "Reconnect" OrElse status = "Error" OrElse status = "No EXP", UiTheme.Warning, UiTheme.Text)
-            If idleAlert <> "" Then
+            Dim flash = death OrElse idleAlert <> ""
+            If flash Then
                 _inactiveRows.Add(row)
                 If Not _flashTimer.Enabled Then _flashLit = True
             End If
-            SetRowFlash(row, idleAlert <> "" AndAlso _flashLit)
+            SetRowFlash(row, flash AndAlso _flashLit)
             Dim hp As Integer? = Nothing, mp As Integer? = Nothing
             If game IsNot Nothing AndAlso (game._running OrElse game._followHud.Checked) Then
                 Dim maxAge = If(game._running, DashboardBarActivity.LiveHoldMs, DashboardBarActivity.IdleHudHoldMs)
@@ -723,8 +984,10 @@ Partial Public Class SimpleKeyPresserForm
             row.SubItems(7).ForeColor = If(hasBalance, UiTheme.Warning, UiTheme.Muted)
             row.SubItems(8).ForeColor = If(hourly = "—", UiTheme.Muted, UiTheme.Warning)
             row.SubItems(10).ForeColor = UiTheme.Warning
-            row.ToolTipText = If(notes <> "", notes, If(row.SubItems(2).Text = "Mark bar" OrElse row.SubItems(3).Text = "Mark bar",
-                "In Auto heal / mana, choose Mark bar area…, drag across the whole bar and click its filled color.", ""))
+            row.ToolTipText = If(notes.Length > 0, notes, routeProgress)
+            If row.ToolTipText.Length = 0 AndAlso (row.SubItems(2).Text = "Mark bar" OrElse row.SubItems(3).Text = "Mark bar") Then
+                row.ToolTipText = "In Auto heal / mana, choose Mark bar area…, drag across the whole bar and click its filled color."
+            End If
         Next
         Dim openCount = _sessions.Count + If(manual, 1, 0)
         _flashTimer.Enabled = _inactiveRows.Count > 0
@@ -733,9 +996,11 @@ Partial Public Class SimpleKeyPresserForm
         totalLabel &= "   |   Oro/hora  " & If(ratesRead = 0, "—", combinedRate.ToString("N0", Globalization.CultureInfo.InvariantCulture))
         If ratesRead > 0 AndAlso ratesRead < balancesRead Then totalLabel &= $" ({ratesRead}/{balancesRead})"
         _oroSummary.Text = totalLabel
-        _jumpToGame.Enabled = SelectedDashboardTarget() IsNot Nothing
+        _acknowledgeDeath.Visible = deathCount > 0
+        UpdateDashboardActions()
         _accountSummary.Text = If(openCount = 0, "No game windows open",
             $"{openCount} open    ·    {runningCount} running    ·    {reconnectCount} reconnect alerts")
+        If deathCount > 0 Then _accountSummary.Text &= $"    ·    {deathCount} death {If(deathCount = 1, "warning", "warnings")} — return to the farming site after respawn"
     End Sub
 
     Friend Shared Function GridBounds(area As Rectangle, count As Integer) As Rectangle()

@@ -1,20 +1,23 @@
 Imports System.Diagnostics
 Imports System.Runtime.InteropServices
 Imports System.Text
+Imports Microsoft.Win32.SafeHandles
 
 ' One monitor owns one launcher process, even if its numbered tab disappears.
 Partial Friend NotInheritable Class DisconnectRecovery
     Implements IDisposable
 
     Private ReadOnly _process As Process
+    Private ReadOnly _exitHandle As SafeProcessHandle
     Private ReadOnly _window As LauncherWindowNumbering.NumberedLauncher
     Private ReadOnly _capture As BackgroundPixelCapture
     Private _read As Task(Of DialogReading)
     Private _readAt, _nextRead As Long
     Private _previous As DialogReading
     Private _previousReadAt As Long
+    Private _readForDeath As Boolean
     Private _readMayRespawn As Boolean
-    Private _respawnClicked As Boolean
+    Private ReadOnly _death As DeathEpisode
     Private _deathAbsentReads As Integer
     Private _clickedAt As Long?
     Private _lastExpiryButton As IntPtr
@@ -46,7 +49,19 @@ Partial Friend NotInheritable Class DisconnectRecovery
         Public Button As Drawing.Point
     End Class
 
+    ' The game tab retains these two decisions while F10 or a preference change
+    ' recreates its monitor. Each new monitor still collects its own fresh frames.
+    Friend NotInheritable Class DeathEpisode
+        Public Confirmed As Boolean
+        Public RespawnClicked As Boolean
+    End Class
+
     Public Sub New(window As LauncherWindowNumbering.NumberedLauncher)
+        Me.New(window, Nothing)
+    End Sub
+
+    Friend Sub New(window As LauncherWindowNumbering.NumberedLauncher, episode As DeathEpisode)
+        _death = If(episode, New DeathEpisode())
         _window = New LauncherWindowNumbering.NumberedLauncher With {
             .Number = window.Number, .Pid = window.Pid, .Started = window.Started, .Handle = window.Handle,
             .ProcessName = window.ProcessName, .LaunchedPath = window.LaunchedPath}
@@ -55,9 +70,25 @@ Partial Friend NotInheritable Class DisconnectRecovery
             _process.Dispose()
             Throw New InvalidOperationException("Game instance changed.")
         End If
+        ' Hold the original process identity so an abnormal exit remains readable
+        ' after Windows has removed its window and taskbar button.
+        _exitHandle = OpenProcess(&H101000UI, False, _window.Pid) ' SYNCHRONIZE | QUERY_LIMITED_INFORMATION
         _freeze = New FreezeMonitor(_window)
         _capture = New BackgroundPixelCapture(_window.Handle, _window.Pid)
     End Sub
+
+    <DllImport("kernel32.dll", ExactSpelling:=True)>
+    Private Shared Function GetExitCodeProcess(handle As SafeProcessHandle, ByRef code As UInteger) As Boolean
+    End Function
+
+    Friend Function ExitedUnexpectedly() As Boolean
+        If Clicked OrElse FreezePending OrElse _exitHandle.IsInvalid OrElse WaitForSingleObject(_exitHandle, 0) <> 0 Then Return False
+        Dim created, ended, kernel, user As Long
+        Dim code As UInteger
+        Return GetProcessTimes(_exitHandle, created, ended, kernel, user) AndAlso
+            DateTime.FromFileTimeUtc(created).Ticks = _window.Started AndAlso
+            GetExitCodeProcess(_exitHandle, code) AndAlso code <> 0
+    End Function
 
     Public Function Matches(window As LauncherWindowNumbering.NumberedLauncher) As Boolean
         Return window IsNot Nothing AndAlso window.Pid = _window.Pid AndAlso window.Started = _window.Started AndAlso window.Handle = _window.Handle
@@ -86,14 +117,27 @@ Partial Friend NotInheritable Class DisconnectRecovery
 
     ' A stop or preference change invalidates any death evidence already in flight.
     Public Sub ResetRespawn()
+        _readForDeath = False
         _readMayRespawn = False
         If _previous IsNot Nothing AndAlso _previous.Kind = DialogKind.Death Then _previous = Nothing
         _deathAbsentReads = 0
     End Sub
 
-    Public Function Poll(reconnect As Boolean, acceptParty As Boolean, Optional autoRespawn As Boolean = False) As DialogKind
+    ' The learned map prompt and the native prompt can confirm the same death.
+    Friend Function TryMarkDeathReported() As Boolean
+        If _death.Confirmed Then Return False
+        _death.Confirmed = True
+        _deathAbsentReads = 0
+        If _read IsNot Nothing Then _readForDeath = False
+        Return True
+    End Function
+
+    Public Function Poll(reconnect As Boolean, acceptParty As Boolean, Optional autoRespawn As Boolean = False,
+                         Optional reportDeath As Action = Nothing, Optional reportDeathCleared As Action = Nothing) As DialogKind
         If Clicked OrElse FreezePending Then Return DialogKind.None
-        If Not (reconnect OrElse acceptParty OrElse autoRespawn) Then
+        Dim watchDeath = autoRespawn OrElse reportDeath IsNot Nothing OrElse reportDeathCleared IsNot Nothing
+        If Not watchDeath Then ResetRespawn()
+        If Not (reconnect OrElse acceptParty OrElse watchDeath) Then
             _previous = Nothing
             _readAt = -10000
             _lastExpiryButton = IntPtr.Zero
@@ -123,30 +167,47 @@ Partial Friend NotInheritable Class DisconnectRecovery
             Dim reading = If(_read.Status = TaskStatus.RanToCompletion AndAlso now - _readAt < 5000, _read.Result, Nothing)
             _read = Nothing
             If reading IsNot Nothing AndAlso reading.Size <> size Then reading = Nothing
-            If reading Is Nothing OrElse reading.Kind = DialogKind.Death Then
+            If Not watchDeath OrElse Not _readForDeath OrElse reading Is Nothing OrElse reading.Kind = DialogKind.Death Then
                 _deathAbsentReads = 0
-            ElseIf _respawnClicked Then
+            ElseIf _death.Confirmed Then
                 _deathAbsentReads += 1
-                If _deathAbsentReads >= 2 Then _respawnClicked = False
+                If _deathAbsentReads >= 2 Then
+                    _death.Confirmed = False
+                    _death.RespawnClicked = False
+                    reportDeathCleared?.Invoke()
+                End If
             End If
             If reading IsNot Nothing AndAlso ((reading.Kind = DialogKind.PartyInvite AndAlso Not acceptParty) OrElse
                 (reading.Kind = DialogKind.Disconnect AndAlso Not reconnect) OrElse reading.Kind = DialogKind.None OrElse
-                (reading.Kind = DialogKind.Death AndAlso (Not autoRespawn OrElse Not _readMayRespawn OrElse _respawnClicked))) Then reading = Nothing
+                (reading.Kind = DialogKind.Death AndAlso (Not watchDeath OrElse Not _readForDeath OrElse
+                    (_death.Confirmed AndAlso (Not autoRespawn OrElse _death.RespawnClicked))))) Then reading = Nothing
             If reading IsNot Nothing AndAlso _previous IsNot Nothing AndAlso now - _previousReadAt < 5000 AndAlso
                 reading.Kind = _previous.Kind AndAlso reading.Size = _previous.Size AndAlso
-                reading.Button = _previous.Button AndAlso KeyPresserInput.TryClickBackground(_window.Handle, _window.Pid, reading.Button) Then
-                If reading.Kind = DialogKind.Disconnect Then _clickedAt = now
-                If reading.Kind = DialogKind.Death Then _respawnClicked = True
-                _previous = Nothing
-                _nextRead = now + If(reading.Kind = DialogKind.Death, 1000, 2000)
-                Return reading.Kind
+                reading.Button = _previous.Button Then
+                If reading.Kind = DialogKind.Death Then
+                    If TryMarkDeathReported() Then reportDeath?.Invoke()
+                    _previous = Nothing
+                    _nextRead = now + 1000
+                    If autoRespawn AndAlso _readMayRespawn AndAlso KeyPresserInput.TryClickBackground(_window.Handle, _window.Pid, reading.Button) Then
+                        _death.RespawnClicked = True
+                        Return DialogKind.Death
+                    End If
+                    Return DialogKind.None
+                End If
+                If KeyPresserInput.TryClickBackground(_window.Handle, _window.Pid, reading.Button) Then
+                    If reading.Kind = DialogKind.Disconnect Then _clickedAt = now
+                    _previous = Nothing
+                    _nextRead = now + 2000
+                    Return reading.Kind
+                End If
             End If
             _previous = reading
             _previousReadAt = _readAt
         End If
-        If _previous IsNot Nothing OrElse (_respawnClicked AndAlso _deathAbsentReads = 1) OrElse now >= _nextRead Then
+        If _previous IsNot Nothing OrElse (_death.Confirmed AndAlso _deathAbsentReads = 1) OrElse now >= _nextRead Then
             _readAt = now
             _nextRead = now + 3000
+            _readForDeath = watchDeath
             _readMayRespawn = autoRespawn
             _read = Task.Run(Function() ReadDialog(size, reconnect OrElse acceptParty))
         End If
@@ -278,6 +339,7 @@ Partial Friend NotInheritable Class DisconnectRecovery
 
     Public Sub Dispose() Implements IDisposable.Dispose
         ResetFreeze()
+        _exitHandle.Dispose()
         _process.Dispose()
         If _read IsNot Nothing AndAlso Not _read.IsCompleted Then
             _read.ContinueWith(Sub(t) _capture.Dispose(), TaskScheduler.Default)

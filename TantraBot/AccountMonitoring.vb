@@ -119,7 +119,18 @@ Public Class ExperienceProgress
     Private _elapsed As Long
     Private _gained As Long
     Private _idle As Long
+    Private _stallAcknowledged As Boolean
     Public Property Stalled As Boolean
+
+    Friend ReadOnly Property StallAlertVisible As Boolean
+        Get
+            Return Stalled AndAlso Not _stallAcknowledged
+        End Get
+    End Property
+
+    Friend Sub AcknowledgeStall()
+        If Stalled Then _stallAcknowledged = True
+    End Sub
 
     Public Sub Pause()
         _previousTime = Nothing
@@ -127,6 +138,7 @@ Public Class ExperienceProgress
         _candidate = Nothing
         _idle = 0
         Stalled = False
+        _stallAcknowledged = False
     End Sub
 
     Public Sub Observe(percent As Integer?, now As Long, repeating As Boolean, alertMinutes As Integer)
@@ -157,6 +169,7 @@ Public Class ExperienceProgress
         End If
         _candidate = percent
         Stalled = repeating AndAlso alertMinutes > 0 AndAlso _idle >= alertMinutes * 60000L
+        If Not Stalled Then _stallAcknowledged = False
     End Sub
 
     Public ReadOnly Property Rate As Double?

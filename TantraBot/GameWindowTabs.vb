@@ -25,7 +25,13 @@ Partial Public Class SimpleKeyPresserForm
             Dim bound = game._boundLauncher
             If open.TryGetValue(slot, current) AndAlso current.Pid = bound.Pid AndAlso
                 current.Started = bound.Started AndAlso current.Handle = bound.Handle Then Continue For
+            Dim monitor = _recoveries.GetValueOrDefault(slot)
+            Dim unexpectedExit = monitor IsNot Nothing AndAlso monitor.Matches(bound) AndAlso monitor.ExitedUnexpectedly()
+            Dim label = If(game._confirmedWindowName.Length > 0, game._confirmedWindowName, game.DashboardAccountLabel())
             RemoveGameTab(slot)
+            If unexpectedExit AndAlso Visible Then
+                ShowGameNotification($"Game {slot} closed unexpectedly", $"Check the game for {label}.", True, exitWarning:=True)
+            End If
             changed = True
         Next
         For Each launcher In open.Values.OrderBy(Function(window) window.Number)
@@ -103,7 +109,7 @@ Partial Public Class SimpleKeyPresserForm
         game.SaveSettings()
         _gameTabs.TabPages.Remove(page)
         page.Dispose()
-        UpdateReconnectTitle()
+        UpdateAlertTitle()
     End Sub
 
     Private Function HotkeyController() As SimpleKeyPresserForm
@@ -117,12 +123,12 @@ Partial Public Class SimpleKeyPresserForm
     End Function
 
     Private Sub ShowRepeatMatch()
-        Dim choices = {"All 13 keys"}.Concat(KeyPresserSettings.SupportedKeys).ToArray()
+        Dim choices = {$"All {KeyPresserSettings.SupportedKeys.Count} keys"}.Concat(KeyPresserSettings.SupportedKeys).ToArray()
         ShowMatchDialog("Match repeat keys from " & AccountLabel(), "Copy settings for", choices,
             Sub(index, games) MatchRepeatKeys(If(index = 0, Nothing, choices(index)), games))
     End Sub
 
-    Private Const AllSettingsChoice As String = "All repeat keys, recovery and alerts"
+    Private Const AllSettingsChoice As String = "All repeat keys, recovery, alerts and mob targets"
 
     <Flags>
     Private Enum RecoveryRules
@@ -211,7 +217,7 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub MatchAllSettings(games As SimpleKeyPresserForm())
         Dim repeats = ReadRepeatRules(KeyPresserSettings.SupportedKeys)
-        MatchSelectedTabs(AllSettingsChoice, games, Function(game) game.ApplyMatch(Me, RecoveryRules.All, repeats))
+        MatchSelectedTabs(AllSettingsChoice, games, Function(game) game.ApplyMatch(Me, RecoveryRules.All, repeats, copyMobFilter:=True))
     End Sub
 
     Private Sub MatchSelectedTabs(description As String, games As SimpleKeyPresserForm(), apply As Func(Of SimpleKeyPresserForm, String))
@@ -241,7 +247,7 @@ Partial Public Class SimpleKeyPresserForm
         MatchSelectedTabs(description, games, Function(game) game.ApplyMatch(Me, selected, Array.Empty(Of KeyPresserRule)()))
     End Sub
 
-    Private Function ApplyMatch(source As SimpleKeyPresserForm, selected As RecoveryRules, repeats As KeyPresserRule()) As String
+    Private Function ApplyMatch(source As SimpleKeyPresserForm, selected As RecoveryRules, repeats As KeyPresserRule(), Optional copyMobFilter As Boolean = False) As String
         Dim changes As New List(Of (Watch As PixelWatchControl, Rule As PixelTriggerRule, State As PixelTriggerState))
         Dim sharedHealth = If(selected.HasFlag(RecoveryRules.Health), source._healthWatch.ReadRule(), _healthWatch.ReadRule())
         If selected.HasFlag(RecoveryRules.Health) Then changes.Add((_healthWatch, source._healthWatch.ReadRule(), _healthState))
@@ -289,6 +295,8 @@ Partial Public Class SimpleKeyPresserForm
         Dim previousRepeats = ReadRepeatRules(repeats.Select(Function(rule) rule.Key))
         Dim previousMinutes = _expWatch.AlertMinutes.Value
         Dim previousText = If(copyText, ReadTextControls(), Nothing)
+        Dim previousMobs = If(copyMobFilter, ReadMobFilterControls(), Nothing)
+        If copyMobFilter Then LoadMobFilterControls(source.ReadMobFilterControls())
         If copyText Then LoadTextControls(incomingText)
         If selected.HasFlag(RecoveryRules.Experience) Then _expWatch.AlertMinutes.Value = source._expWatch.AlertMinutes.Value
         For Each change In changes
@@ -297,6 +305,7 @@ Partial Public Class SimpleKeyPresserForm
         Next
         SetRepeatRows(repeats)
         If Not SaveSettings() Then
+            If copyMobFilter Then LoadMobFilterControls(previousMobs)
             If copyText Then LoadTextControls(previousText)
             _expWatch.AlertMinutes.Value = previousMinutes
             For i = 0 To changes.Count - 1

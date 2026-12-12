@@ -9,9 +9,16 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="CharacterHud.png" LogicalName="CharacterHud.png" />
+    <EmbeddedResource Include="MobTargetHudSamples.png" LogicalName="MobTargetHudSamples.png" />
     <EmbeddedResource Include="CharacterSelectionGlyphs.png" LogicalName="CharacterSelectionGlyphs.png" />
     <EmbeddedResource Include="PartyDialogButtons.png" LogicalName="PartyDialogButtons.png" />
     <EmbeddedResource Include="DeathDialogSample.png" LogicalName="DeathDialogSample.png" />
+    <EmbeddedResource Include="MapLandmarkSamples.png" LogicalName="MapLandmarkSamples.png" />
+    <EmbeddedResource Include="JinaParkedLabelSamples.png" LogicalName="JinaParkedLabelSamples.png" />
+    <EmbeddedResource Include="MapCompassSamples.png" LogicalName="MapCompassSamples.png" />
+    <EmbeddedResource Include="MapReadoutSamples.png" LogicalName="MapReadoutSamples.png" />
+    <EmbeddedResource Include="InventoryTitleSamples.png" LogicalName="InventoryTitleSamples.png" />
+    <EmbeddedResource Include="GMNoticeSamples.png" LogicalName="GMNoticeSamples.png" />
     <ProjectReference Include="..\..\TantraBot\TantraBot.vbproj" />
   </ItemGroup>
 </Project>

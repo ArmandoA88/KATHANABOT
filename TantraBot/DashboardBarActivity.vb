@@ -7,10 +7,12 @@ Friend NotInheritable Class DashboardBarActivity
     Private ReadOnly _seen(2) As Long
     Private _tracked As Integer
     Private _stillSince As Long
+    Private _acknowledged As Boolean
 
     Public Sub Reset()
         Array.Clear(_values)
         _tracked = 0
+        _acknowledged = False
     End Sub
 
     Public Function Display(index As Integer, now As Long, maxAge As Long) As Integer?
@@ -41,11 +43,18 @@ Friend NotInheritable Class DashboardBarActivity
         Dim manaChanged = Record(1, now, mana)
         Dim expChanged = Record(2, now, exp)
         If restart OrElse ((tracked And 1) <> 0 AndAlso healthChanged) OrElse
-            ((tracked And 2) <> 0 AndAlso manaChanged) OrElse ((tracked And 4) <> 0 AndAlso expChanged) Then _stillSince = now
+            ((tracked And 2) <> 0 AndAlso manaChanged) OrElse ((tracked And 4) <> 0 AndAlso expChanged) Then
+            _stillSince = now
+            _acknowledged = False
+        End If
+    End Sub
+
+    Public Sub AcknowledgeAlert(now As Long)
+        If AlertText(now) <> "" Then _acknowledged = True
     End Sub
 
     Public Function AlertText(now As Long) As String
-        If Not AllRecent(now) OrElse now - _stillSince < AlertAfterMs Then Return ""
+        If _acknowledged OrElse Not AllRecent(now) OrElse now - _stillSince < AlertAfterMs Then Return ""
         Dim names = {"HP", "MP", "EXP"}
         Return String.Join("/", names.Where(Function(name, i) (_tracked And (1 << i)) <> 0)) &
             $" unchanged for {(now - _stillSince) \ 60000} min"

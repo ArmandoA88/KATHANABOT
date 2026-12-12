@@ -3,8 +3,19 @@ Imports TantraBot
 
 Friend Module RespawnChecks
     Public Sub Run(check As Action(Of Boolean, String))
+        CheckWalkingWaypoints(check)
+        JinaLandmarkChecks.Run(check)
+        MapRequestFrameChecks.Run(check)
+        ReturnInventoryChecks.Run(check)
+        GMNoticeChecks.Run(check)
+        CoveredGroundStepChecks.Run(check)
+        GroundSteeringChecks.Run(check)
+        WalkingWaypointChecks.Run(check)
+        WaypointRecoveryChecks.Run(check)
         Dim spawn As New Drawing.Point(100, 200), farm As New Drawing.Point(112, 206)
         Dim plan As New RespawnPlan With {.Route = New List(Of Drawing.Point) From {spawn, New Drawing.Point(106, 202), farm}}
+        CheckOrdinaryIdentity(check, plan, spawn)
+        CheckPlaybackReadLoss(check, plan)
         Dim state As New RespawnState
         Dim dead As Action = Sub()
             state.Observe(plan, 1000, "Test", 82, False, farm)
@@ -37,7 +48,8 @@ Friend Module RespawnChecks
         dead()
         state.Observe(plan, 4000, "Test", 80, False, farm)
         state.Observe(plan, 4400, "Test", 80, False, farm)
-        check(state.Phase = RespawnPhase.Paused AndAlso state.Notice.Contains("112 / 206"), "Unknown spawn reports coordinates without moving")
+        check(state.Phase = RespawnPhase.AwaitSavedSpawn AndAlso state.Notice.Contains("100 / 200") AndAlso state.ActiveRoute Is Nothing,
+              "A respawn outside the registered radius reports the saved spawn to walk to")
         state = New RespawnState()
         dead()
         state.Observe(plan, 4000, "Other", 65, False, spawn)
@@ -50,6 +62,18 @@ Friend Module RespawnChecks
         check(state.Observe(plan, 2200, "Test", 60, True, Nothing) = RespawnAction.None, "Positive HP prevents a respawn click")
         state.Observe(plan, 40000, "", Nothing, Nothing, Nothing)
         check(state.Phase = RespawnPhase.Paused, "Missing confirmation times out with combat paused")
+        state = New RespawnState()
+        state.Observe(plan, 1000, "Test", 80, False, farm)
+        check(state.HasRecentRoute(plan, 1400) AndAlso Not state.HasRecentRoute(plan, 20000),
+              "Return owns the death prompt only while the matching character's map evidence is fresh")
+        state.Observe(plan, 21000, "Test", 80, False, Nothing, "")
+        state.Observe(plan, 21400, "Test", 0, True, Nothing, "")
+        check(state.Observe(plan, 21800, "Test", 0, True, Nothing, "") = RespawnAction.None AndAlso state.Phase = RespawnPhase.Monitoring,
+              "An unknown pre-death map leaves the Aceptar click with the ordinary death monitor")
+        state.Observe(plan, 22000, "Test", 80, False, farm, "New map")
+        state.Observe(plan, 22400, "Test", 0, True, Nothing, "")
+        check(Not state.HasRecentRoute(plan, 22800) AndAlso state.Phase = RespawnPhase.Monitoring,
+              "A recognized map with no saved path can still record its first return after death")
 
         Using image As New Bitmap(160, 90)
             Using g = Graphics.FromImage(image)
@@ -77,6 +101,101 @@ Friend Module RespawnChecks
         End Using
     End Sub
 
+    Private Sub CheckOrdinaryIdentity(check As Action(Of Boolean, String), plan As RespawnPlan, spawn As Point)
+        Dim state As New RespawnState
+        state.AwaitOrdinaryRespawn("", 1000)
+        state.Observe(plan, 1300, "Test", 75, False, spawn)
+        state.Observe(plan, 1700, "Test", 75, False, spawn)
+        check(state.Phase = RespawnPhase.AwaitSpawn AndAlso state.ActiveRoute Is Nothing,
+              "A native death without an identified character waits for account HUD confirmation before selecting a saved route")
+        state.ConfirmOrdinaryIdentity("Test")
+        state.Observe(plan, 2100, "Test", 75, False, spawn)
+        check(state.Observe(plan, 2500, "Test", 75, False, spawn) = RespawnAction.StartRoute,
+              "A confirmed native identity and two matching spawn samples unlock that character's route")
+        state = New RespawnState()
+        state.AwaitOrdinaryRespawn("Test", 3000)
+        state.Observe(plan, 3400, "Other", 75, False, spawn)
+        check(state.Phase = RespawnPhase.Paused AndAlso state.ActiveRoute Is Nothing,
+              "A different living character cannot move on the ordinary death handoff")
+        state = New RespawnState()
+        state.AwaitOrdinaryRespawn("Test", 4000)
+        Dim wrongSpawn = New Point(spawn.X + 30, spawn.Y)
+        state.Observe(plan, 4400, "Test", 75, False, wrongSpawn)
+        check(state.Observe(plan, 4800, "Test", 75, False, wrongSpawn) = RespawnAction.WaitForSavedSpawn AndAlso
+              state.Phase = RespawnPhase.AwaitSavedSpawn AndAlso state.ActiveRoute Is Nothing,
+              "Ordinary Aceptar outside the registered spawn holds combat and waits for the player to reposition")
+        state.DashboardNoticeAcknowledged = True
+        check(state.Observe(plan, 90000, "Test", 75, False, wrongSpawn) = RespawnAction.None AndAlso
+              state.DashboardNoticeAcknowledged AndAlso state.ActiveRoute Is Nothing,
+              "Waiting outside the saved spawn for over a minute leaves the dismissed warning quiet")
+        state.Observe(plan, 90400, "Test", 75, False, spawn)
+        check(state.Observe(plan, 90600, "Test", 75, False, spawn, capturedAt:=90400) = RespawnAction.None,
+              "Repeating the same captured frame cannot start the waiting route")
+        check(state.Observe(plan, 93000, "Test", 75, False, spawn) = RespawnAction.None,
+              "A long observation gap requires a new pair of stable spawn readings")
+        state.Observe(plan, 93200, "", Nothing, Nothing, Nothing)
+        check(state.Observe(plan, 93500, "Test", 75, False, spawn) = RespawnAction.None AndAlso
+              state.Observe(plan, 93900, "Test", 75, False, spawn) = RespawnAction.StartRoute,
+              "Two fresh living readings at the saved spawn after a HUD gap automatically start the return")
+        state = New RespawnState()
+        state.AwaitOrdinaryRespawn("Test", 1000)
+        state.Observe(plan, 40000, "", Nothing, True, Nothing)
+        state.Observe(plan, 60000, "Test", 75, False, spawn)
+        check(state.Observe(plan, 60400, "Test", 75, False, spawn) = RespawnAction.StartRoute,
+              "The player can leave Aceptar visible for over 45 seconds and still follow the saved route after clicking")
+    End Sub
+
+    Private Sub CheckPlaybackReadLoss(check As Action(Of Boolean, String), plan As RespawnPlan)
+        Dim spawn = plan.Route.First(), middle = plan.Route(1), farm = plan.Route.Last()
+        Dim startReturn As Func(Of RespawnState) =
+            Function()
+                Dim result As New RespawnState()
+                result.AwaitOrdinaryRespawn("Test", 1000)
+                result.Observe(plan, 1400, "Test", 75, False, spawn)
+                result.Observe(plan, 1800, "Test", 75, False, spawn)
+                Return result
+            End Function
+        Dim state = startReturn()
+        state.Observe(plan, 2200, "Test", 75, False, Nothing, "")
+        state.Observe(plan, 720000, "", Nothing, Nothing, Nothing, "")
+        check(state.Phase = RespawnPhase.Walking AndAlso state.Notice.Contains($"{farm.X} / {farm.Y}"),
+              "A long coordinate outage holds the active walk and names its farm destination")
+        check(state.Observe(plan, 720400, "Test", 75, False, middle) = RespawnAction.None AndAlso
+              state.Observe(plan, 720700, "Test", 75, False, middle, capturedAt:=720400) = RespawnAction.None AndAlso
+              state.Observe(plan, 720800, "Test", 75, False, middle) = RespawnAction.AdvanceRoute,
+              "Two fresh matching readings resume the walk where the character settled")
+        state.Arrived(721000)
+        state.Observe(plan, 721400, "Test", 75, False, farm)
+        state.Observe(plan, 721800, "Test", 75, False, Nothing, "")
+        state.Observe(plan, 820000, "Test", 75, False, farm)
+        check(state.Phase = RespawnPhase.AwaitArrival, "A missing map at the endpoint keeps combat suspended during reacquisition")
+        state.Observe(plan, 820400, "Test", 75, False, farm)
+        state.Observe(plan, 820800, "Test", 75, False, farm)
+        check(state.Phase = RespawnPhase.Monitoring, "The same farm and healthy HUD complete the return after a long read outage")
+        For Each change In {"character", "map", "death"}
+            state = startReturn()
+            state.Observe(plan, 2200, "Test", 75, False, Nothing, "")
+            state.Observe(plan, 770000, If(change = "character", "Other", "Test"), If(change = "death", 0, 75),
+                          change = "death", middle, If(change = "map", "Other map", RespawnPlan.BuiltInMap))
+            check(state.Phase = RespawnPhase.Paused, $"A confirmed {change} during a long coordinate outage still stops recovery")
+        Next
+    End Sub
+
+    Private Sub CheckWalkingWaypoints(check As Action(Of Boolean, String))
+        Dim straight = Enumerable.Range(0, 61).Select(Function(x) New Point(x, 0))
+        Dim aroundCorner = Enumerable.Range(1, 5).Select(Function(y) New Point(60, y))
+        Dim backtrack = Enumerable.Range(1, 5).Select(Function(i) New Point(60, 5 - i))
+        Dim diagonal = Enumerable.Range(1, 3).Select(Function(i) New Point(60 + i, i))
+        Dim raw = straight.Concat(aroundCorner).Concat(backtrack).Concat(diagonal).ToArray()
+        Dim map As New ReturnMap With {.Route = raw.ToList()}
+        Dim walk = map.WalkingWaypoints()
+        check(walk.SequenceEqual({New Point(0, 0), New Point(25, 0), New Point(50, 0), New Point(60, 0),
+                                 New Point(60, 5), New Point(60, 0), New Point(63, 3)}),
+              "Playback simplifies straight runs and retains the turn, reversal and diagonal endpoint")
+        check(Enumerable.Range(1, walk.Count - 1).All(Function(i) RespawnPlan.Distance(walk(i - 1), walk(i)) <= 25) AndAlso
+              map.Route.SequenceEqual(raw), "Playback uses legs of at most 25 units for a dense trail and preserves every raw breadcrumb")
+    End Sub
+
     Private Sub CheckMapRoutes(check As Action(Of Boolean, String), plan As RespawnPlan, frame As GameTextReading)
         Const map = "Second map"
         Dim safe = plan.Route.First(), farm As New Drawing.Point(safe.X, safe.Y + 18)
@@ -84,8 +203,16 @@ Friend Module RespawnChecks
             .Route = New List(Of Drawing.Point) From {safe, farm}}
         plan.OtherMaps.Add(map, path)
         check(MapNavigator.IdentifyMap(frame, Nothing, plan) = map, "A learned landmark identifies its map without Mandara artwork")
+        Dim shift As New Size(45, 70)
+        Dim movedFrame As New GameTextReading With {.ClientSize = MapNavigator.GameSize, .Pixels = frame.Pixels,
+            .CapturedArea = New Rectangle(frame.CapturedArea.Location + shift, frame.CapturedArea.Size)}
+        Dim movedReadout As New GameTextReading With {.ClientSize = MapNavigator.GameSize,
+            .CapturedArea = New Rectangle(MapNavigator.MapArea.Location + shift, MapNavigator.MapArea.Size)}
+        check(MapNavigator.IdentifyMap(movedFrame, movedReadout, plan) = map AndAlso
+              Not path.Landmark.Matches(movedFrame), "A moved map resolves the saved landmark relative to its coordinate readout")
         plan.OtherMaps.Add("Conflicting map", path)
         check(MapNavigator.IdentifyMap(frame, Nothing, plan) = "", "Ambiguous landmarks never select a route")
+        check(MapNavigator.IdentifyMap(movedFrame, movedReadout, plan) = "", "Two matching landmarks on a moved map remain ambiguous")
         plan.OtherMaps.Remove("Conflicting map")
         Dim dead As Func(Of RespawnState) = Function()
             Dim result As New RespawnState()
@@ -109,7 +236,9 @@ Friend Module RespawnChecks
         Dim outside As New Drawing.Point(safe.X + 3, safe.Y)
         state.Observe(plan, 2200, "Test", 50, False, outside, map)
         state.Observe(plan, 2600, "Test", 50, False, outside, map)
-        check(state.Phase = RespawnPhase.Paused, "Another map's larger spawn radius cannot authorize a return")
+        check(state.Phase = RespawnPhase.AwaitSavedSpawn AndAlso state.ActiveRoute Is Nothing, "Another map's larger spawn radius cannot authorize a return")
+        state.Observe(plan, 3000, "Test", 50, False, safe, RespawnPlan.BuiltInMap)
+        check(state.Phase = RespawnPhase.Paused AndAlso state.ActiveRoute Is Nothing, "A map change while waiting for the saved spawn pauses recovery")
         state = dead()
         state.Observe(plan, 2200, "Test", 70, False, safe, map)
         state.Observe(plan, 2600, "Test", 70, False, safe, map)
@@ -138,6 +267,7 @@ Friend Module RespawnChecks
             Using nav As New MapNavigator(New LauncherWindowNumbering.NumberedLauncher(), recording, Function() True)
                 Dim flags = Reflection.BindingFlags.Instance Or Reflection.BindingFlags.NonPublic
                 Dim choice = DirectCast(GetType(MapNavigator).GetField("_mapChoice", flags).GetValue(nav), System.Windows.Forms.ComboBox)
+                Dim trail = RespawnRouteRecordingChecks.FindTrail(nav)
                 Dim assign = GetType(MapNavigator).GetMethod("UseRecordedRoute", flags)
                 assign.Invoke(nav, Nothing)
                 check(System.Text.Json.JsonSerializer.Deserialize(Of RespawnPlan)(IO.File.ReadAllText(planFile)).Route.SequenceEqual(original),
@@ -151,8 +281,24 @@ Friend Module RespawnChecks
                 radius.Value = 5
                 choice.SelectedItem = RespawnPlan.BuiltInMap
                 check(radius.Value = plan.SpawnRadius, "Switching maps restores the selected safe-zone radius")
+                check(trail.TrailMap = RespawnPlan.BuiltInMap AndAlso trail.BreadcrumbCount = original.Length AndAlso
+                      trail.LastBreadcrumb.GetValueOrDefault() = original.Last(), "Selecting Mandara displays its saved breadcrumbs")
                 choice.SelectedItem = name
                 check(radius.Value = 5, "The learned map retains its edited radius")
+                check(trail.TrailMap = name AndAlso trail.LastBreadcrumb.GetValueOrDefault() = newFarm,
+                      "A learned map shows its own trail even if its spawn matches Mandara's")
+                Dim newRoute As New List(Of Point) From {original(0), New Point(original(0).X, original(0).Y + 16)}
+                check(nav.SaveRecordedFarmRoute(name, newRoute), "A completed respawn recording can replace the learned map's path")
+                check(Not trail.Recording AndAlso trail.BreadcrumbCount = newRoute.Count AndAlso trail.LastBreadcrumb.GetValueOrDefault() = newRoute.Last(),
+                      "Replacing the selected map's saved route also refreshes its preview")
+                loaded = System.Text.Json.JsonSerializer.Deserialize(Of RespawnPlan)(IO.File.ReadAllText(planFile))
+                check(loaded.Route.SequenceEqual(original) AndAlso loaded.ForMap(name).Route.SequenceEqual(newRoute) AndAlso
+                      loaded.ForMap(name).SpawnRadius = 5 AndAlso loaded.ForMap(name).Landmark.Valid(),
+                      "Saving a new path retains the other map, landmark and learned map's radii in the legacy slot-six plan")
+                Dim saved = IO.File.ReadAllText(planFile)
+                check(Not nav.SaveRecordedFarmRoute("Unknown", newRoute) AndAlso
+                      Not nav.SaveRecordedFarmRoute(name, New List(Of Point) From {original(0)}) AndAlso IO.File.ReadAllText(planFile) = saved,
+                      "Unknown maps and incomplete paths cannot overwrite a working route")
             End Using
         Finally
             folder.Delete(True)

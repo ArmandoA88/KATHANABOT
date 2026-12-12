@@ -17,13 +17,19 @@ Public NotInheritable Class KeyPresserInput
 
     Public Shared Function TryPressBackground(hwnd As IntPtr, processId As Integer, key As String,
                                              ByRef errorMessage As String) As Boolean
-        errorMessage = String.Empty
-        Dim token As String = If(key, String.Empty).Trim().ToUpperInvariant()
-        If token.Length <> 1 OrElse "1234567890ERF".IndexOf(token, StringComparison.Ordinal) < 0 Then
-            errorMessage = "Choose a supported key: 1-0, E, R or F."
-            Return False
+        Dim virtualKey = SkillVirtualKey(key, errorMessage)
+        Return virtualKey <> 0 AndAlso TryPressBackgroundKey(hwnd, processId, virtualKey, errorMessage)
+    End Function
+
+    Private Shared Function SkillVirtualKey(key As String, ByRef errorMessage As String) As UInteger
+        Dim token = If(key, String.Empty).Trim().ToUpperInvariant()
+        If Not KeyPresserSettings.SupportedKeys.Contains(token) Then
+            errorMessage = "Choose a supported key (1–0, E, R, F, or F1–F10)."
+            Return 0UI
         End If
-        Return TryPressBackgroundKey(hwnd, processId, CUInt(AscW(token(0))), errorMessage)
+        errorMessage = String.Empty
+        If token.Length = 1 Then Return CUInt(AscW(token(0)))
+        Return CUInt([Enum].Parse(Of Keys)(token))
     End Function
 
     Friend Shared Function BackgroundReceiver(hwnd As IntPtr, processId As Integer) As IntPtr
@@ -64,13 +70,23 @@ Public NotInheritable Class KeyPresserInput
     End Function
 
     Friend Shared Function TryPressBackgroundKey(hwnd As IntPtr, processId As Integer, virtualKey As UInteger,
-                                                 ByRef errorMessage As String, Optional expectedReceiver As IntPtr = Nothing) As Boolean
+                                                 ByRef errorMessage As String, Optional expectedReceiver As IntPtr = Nothing,
+                                                 Optional foregroundOnly As Boolean = False) As Boolean
+        Dim receiver, upParam As IntPtr
+        Return TryPostBackgroundDown(hwnd, processId, virtualKey, receiver, upParam, errorMessage, expectedReceiver, foregroundOnly) AndAlso
+            TryPostBackgroundUp(hwnd, processId, virtualKey, receiver, upParam, errorMessage)
+    End Function
+
+    ' A held key must return to the original receiver with the original scan code.
+    Friend Shared Function TryPostBackgroundDown(hwnd As IntPtr, processId As Integer, virtualKey As UInteger,
+                                                  ByRef receiver As IntPtr, ByRef upParam As IntPtr, ByRef errorMessage As String,
+                                                  expectedReceiver As IntPtr, Optional foregroundOnly As Boolean = False) As Boolean
         If Not IsValidTarget(hwnd, processId) Then
             errorMessage = "The selected target window is no longer available. Select it again."
             Return False
         End If
 
-        Dim receiver = BackgroundReceiver(hwnd, processId)
+        receiver = BackgroundReceiver(hwnd, processId)
         If expectedReceiver <> IntPtr.Zero AndAlso receiver <> expectedReceiver Then
             errorMessage = "The target input field changed."
             Return False
@@ -90,7 +106,7 @@ Public NotInheritable Class KeyPresserInput
         Dim downBits As UInteger = 1UI Or ((scanCode And &HFFUI) << 16)
         Dim upBits As UInteger = downBits Or &HC0000000UI
         Dim downParam As IntPtr = ToMessageLParam(downBits)
-        Dim upParam As IntPtr = ToMessageLParam(upBits)
+        upParam = ToMessageLParam(upBits)
         Dim keyParam As New IntPtr(CLng(virtualKey))
 
         ' PostMessage targets this HWND directly. Do not activate the target or
@@ -100,13 +116,21 @@ Public NotInheritable Class KeyPresserInput
             errorMessage = "The target input window changed before the key could be queued. Select the target again."
             Return False
         End If
+        If foregroundOnly AndAlso (Not IsTargetForeground(hwnd, processId) OrElse IsModifierPressed() OrElse IsPressed(CInt(virtualKey))) Then
+            errorMessage = "Waiting for the selected target window and released keys."
+            Return False
+        End If
 
         Marshal.SetLastPInvokeError(0)
         If Not NativeMethods.PostMessage(receiver, NativeMethods.WM_KEYDOWN, keyParam, downParam) Then
             errorMessage = BackgroundFailure("key-down", Marshal.GetLastWin32Error())
             Return False
         End If
+        Return True
+    End Function
 
+    Friend Shared Function TryPostBackgroundUp(hwnd As IntPtr, processId As Integer, virtualKey As UInteger,
+                                                receiver As IntPtr, upParam As IntPtr, ByRef errorMessage As String) As Boolean
         ' Recheck identity before the release as handles may be destroyed/reused.
         If Not IsValidTarget(hwnd, processId) OrElse Not IsValidTarget(receiver, processId) OrElse
             (receiver <> hwnd AndAlso Not NativeMethods.IsChild(hwnd, receiver)) Then
@@ -114,7 +138,7 @@ Public NotInheritable Class KeyPresserInput
             Return False
         End If
         Marshal.SetLastPInvokeError(0)
-        If Not NativeMethods.PostMessage(receiver, NativeMethods.WM_KEYUP, keyParam, upParam) Then
+        If Not NativeMethods.PostMessage(receiver, NativeMethods.WM_KEYUP, New IntPtr(CLng(virtualKey)), upParam) Then
             errorMessage = BackgroundFailure("key-up", Marshal.GetLastWin32Error())
             Return False
         End If
@@ -123,7 +147,7 @@ Public NotInheritable Class KeyPresserInput
         Return True
     End Function
 
-    Private Shared Function ToMessageLParam(bits As UInteger) As IntPtr
+    Friend Shared Function ToMessageLParam(bits As UInteger) As IntPtr
         If IntPtr.Size = 8 Then
             Return New IntPtr(CLng(bits))
         End If
@@ -156,13 +180,8 @@ Public NotInheritable Class KeyPresserInput
 
     Public Shared Function TryPress(hwnd As IntPtr, processId As Integer, key As String,
                                    ByRef errorMessage As String) As Boolean
-        errorMessage = String.Empty
-        Dim token As String = If(key, String.Empty).Trim().ToUpperInvariant()
-        If token.Length <> 1 OrElse "1234567890ERF".IndexOf(token, StringComparison.Ordinal) < 0 Then
-            errorMessage = "Choose a supported key: 1–0, E, R or F."
-            Return False
-        End If
-        Return TryPressForegroundKey(hwnd, processId, CUInt(AscW(token(0))), errorMessage)
+        Dim virtualKey = SkillVirtualKey(key, errorMessage)
+        Return virtualKey <> 0 AndAlso TryPressForegroundKey(hwnd, processId, virtualKey, errorMessage)
     End Function
 
     Friend Shared Function TryPressForegroundKey(hwnd As IntPtr, processId As Integer, virtualKey As UInteger,
@@ -176,16 +195,23 @@ Public NotInheritable Class KeyPresserInput
             Return False
         End If
 
+        Dim keyName = If(virtualKey >= CUInt(Keys.F1) AndAlso virtualKey <= CUInt(Keys.F10),
+                         CType(virtualKey, Keys).ToString(), ChrW(CInt(virtualKey)).ToString())
         If IsPressed(CInt(virtualKey)) Then
-            errorMessage = $"Waiting for key {ChrW(CInt(virtualKey))} to be released."
+            errorMessage = $"Waiting for key {keyName} to be released."
             Return False
+        End If
+        ' These two physical keys are global NeoBot shortcuts. A skill press goes directly
+        ' to the game so Windows leaves the physical toggle and emergency stop available.
+        If virtualKey = CUInt(Keys.F8) OrElse virtualKey = CUInt(Keys.F10) Then
+            Return TryPressBackgroundKey(hwnd, processId, virtualKey, errorMessage, foregroundOnly:=True)
         End If
 
         Dim actualProcessId As UInteger
         Dim threadId As UInteger = NativeMethods.GetWindowThreadProcessId(hwnd, actualProcessId)
         Dim scanCode As UInteger = NativeMethods.MapVirtualKeyEx(virtualKey, 0UI, NativeMethods.GetKeyboardLayout(threadId))
         If scanCode = 0 Then
-            errorMessage = $"Windows could not map key {ChrW(CInt(virtualKey))} for the target keyboard layout."
+            errorMessage = $"Windows could not map key {keyName} for the target keyboard layout."
             Return False
         End If
 
