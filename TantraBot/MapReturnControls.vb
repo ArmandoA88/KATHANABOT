@@ -216,7 +216,7 @@ Partial Friend NotInheritable Class MapNavigator
             _notice.Text = $"Start in the saved safe zone on {EditingMap} to follow this farming route."
             Return
         End If
-        BeginWalk(selected.WalkingWaypoints(), _useKeys.Checked, selected.Route)
+        BeginWalk(selected.WalkingWaypoints(), _useKeys.Checked, selected.Route, selected)
     End Sub
 
     Private Function EditedPlan() As RespawnPlan
@@ -228,7 +228,7 @@ Partial Friend NotInheritable Class MapNavigator
             plan.SpawnRadius = CInt(_spawnRadius.Value)
         Else
             Dim old = _returnPlan.ForMap(EditingMap)
-            plan.OtherMaps(EditingMap) = New ReturnMap With {.Landmark = old.Landmark, .Route = old.Route, .HasManualGaps = old.HasManualGaps,
+            plan.OtherMaps(EditingMap) = New ReturnMap With {.Landmark = old.Landmark, .Route = old.Route, .HasManualGaps = old.HasManualGaps, .RoadOwner = old.RoadOwner,
                 .FarmRadius = CInt(_farmRadius.Value), .SpawnRadius = CInt(_spawnRadius.Value)}
         End If
         Return plan
@@ -282,6 +282,9 @@ Partial Friend NotInheritable Class MapNavigator
         If selected.HasRoute() Then
             Dim a = selected.Route.First(), b = selected.Route.Last()
             _planLabel.Text = $"{EditingMap} · safe zone {a.X}/{a.Y} → farm {b.X}/{b.Y} · {selected.Route.Count} waypoints. {message}"
+            If Not String.IsNullOrEmpty(selected.RoadOwner) Then
+                _planLabel.Text &= $" This road uses background clicks for {selected.RoadOwner} even with WASD enabled."
+            End If
         Else
             _planLabel.Text = $"{EditingMap} · Record a path from its safe zone to its farming area. {message}"
         End If
@@ -310,6 +313,7 @@ Partial Friend NotInheritable Class MapNavigator
         Dim plan = _returnPlan.Copy()
         If map = RespawnPlan.BuiltInMap Then
             plan.Route = candidate.Route
+            plan.MandaraRoadOwner = Nothing
             plan.HasManualGaps = candidate.HasManualGaps
         Else
             plan.OtherMaps(map) = candidate
@@ -382,7 +386,7 @@ Partial Friend NotInheritable Class MapNavigator
                 landmark.Area = canonical
                 Dim plan = EditedPlan()
                 Dim old = If(plan.ForMap(name), New ReturnMap())
-                plan.OtherMaps(name) = New ReturnMap With {.Landmark = landmark, .Route = old.Route, .HasManualGaps = old.HasManualGaps,
+                plan.OtherMaps(name) = New ReturnMap With {.Landmark = landmark, .Route = old.Route, .HasManualGaps = old.HasManualGaps, .RoadOwner = old.RoadOwner,
                     .SpawnRadius = old.SpawnRadius, .FarmRadius = old.FarmRadius}
                 If IdentifyMap(frame, mapFrame, plan) <> name Then
                     _notice.Text = "This view also matches another saved map. Relearn its landmark using text unique to that map."
@@ -629,13 +633,13 @@ Partial Friend NotInheritable Class MapNavigator
                     RaiseEvent RespawnRequested()
                 End If
             Case RespawnAction.StartRoute
-                _steering = If(_useKeys.Checked, New MapKeyboardSteering(), Nothing)
+                If Not SetRouteSteering(sample.Character, _returnState.ActiveMap, _returnState.ActiveRoute, _useKeys.Checked) Then Return
                 _stepFrom = Nothing
                 Dim leg = _returnState.ActiveRoute.WalkingWaypoints()
                 _recordedLegOrigin = leg.First()
                 ' The spawn check has already confirmed the first breadcrumb within its configured radius.
                 Dim startsWithGap = leg.Count > 1 AndAlso ReturnMap.IsManualGap(leg(0), leg(1))
-                If leg.Count > 1 AndAlso (startsWithGap OrElse Not ReturnMap.IsManualGap(sample.Position.Value, leg(1))) Then leg.RemoveAt(0)
+                If leg.Count > 1 AndAlso (_roadSteering IsNot Nothing OrElse startsWithGap OrElse Not ReturnMap.IsManualGap(sample.Position.Value, leg(1))) Then leg.RemoveAt(0)
                 _targets = New Queue(Of MapPoint)(leg)
                 BeginPlaybackTrail(_returnState.ActiveMap, _returnState.ActiveRoute.Route, sample.Character)
                 If startsWithGap Then WatchNextWaypoint(now, reason:="Gap in the recorded path.")
@@ -678,7 +682,7 @@ Partial Friend NotInheritable Class MapNavigator
         Dim remaining = _targets
         Halt(reason)
         _targets = remaining
-        If _useKeys.Checked Then _steering = New MapKeyboardSteering()
+        If Not SetRouteSteering(_playbackOwner, _returnState.ActiveMap, _returnState.ActiveRoute, _useKeys.Checked) Then Return
         WatchNextWaypoint(now, reason:=reason)
     End Sub
 
@@ -700,11 +704,15 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         Halt("")
         _returnState.RestoreRouteIdentity(character, mapName, path)
-        If _useKeys.Checked Then _steering = New MapKeyboardSteering()
+        If Not SetRouteSteering(character, mapName, path, _useKeys.Checked) Then
+            HaltReturn(_notice.Text)
+            Return False
+        End If
         _targets = New Queue(Of MapPoint)(points.Skip(index))
         BeginPlaybackTrail(mapName, path.Route, character)
         If origin.HasValue Then
-            If index > 0 AndAlso ReturnMap.OnWalkingLeg(points(index - 1), waypoint, origin.Value) Then
+            If index > 0 AndAlso (ReturnMap.OnWalkingLeg(points(index - 1), waypoint, origin.Value) OrElse
+                (index = 1 AndAlso _roadSteering IsNot Nothing AndAlso _roadSteering.InTownApproach(origin.Value))) Then
                 _recordedLegOrigin = points(index - 1)
             Else
                 origin = Nothing

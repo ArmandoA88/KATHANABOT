@@ -58,6 +58,10 @@ End Class
 Friend Class ReturnMap
     Public Property Landmark As PromptPattern
     Public Property Route As List(Of MapPoint) = New List(Of MapPoint)
+    ' Preserve the saved key used by existing Jina profiles. Mandara is stored at the plan root.
+    <System.Text.Json.Serialization.JsonPropertyName("JinaRoadOwner")>
+    <System.Text.Json.Serialization.JsonIgnore(Condition:=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)>
+    Public Property RoadOwner As String
     <System.Text.Json.Serialization.JsonIgnore(Condition:=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)>
     Public Property HasManualGaps As Boolean
     Public Property SpawnRadius As Integer = 4
@@ -198,6 +202,8 @@ Friend Class RespawnPlan
     Public Property Message As PromptPattern
     Public Property Button As PromptPattern
     Public Property Route As List(Of MapPoint) = New List(Of MapPoint)
+    <System.Text.Json.Serialization.JsonIgnore(Condition:=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)>
+    Public Property MandaraRoadOwner As String
     <System.Text.Json.Serialization.JsonIgnore(Condition:=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)>
     Public Property HasManualGaps As Boolean
     Public Property SpawnRadius As Integer = 4
@@ -219,7 +225,8 @@ Friend Class RespawnPlan
     End Function
 
     Public Function ForMap(name As String) As ReturnMap
-        If name = BuiltInMap Then Return New ReturnMap With {.Route = Route, .HasManualGaps = HasManualGaps, .SpawnRadius = SpawnRadius, .FarmRadius = FarmRadius}
+        If name = BuiltInMap Then Return New ReturnMap With {.Route = Route, .RoadOwner = MandaraRoadOwner,
+            .HasManualGaps = HasManualGaps, .SpawnRadius = SpawnRadius, .FarmRadius = FarmRadius}
         If String.IsNullOrEmpty(name) OrElse OtherMaps Is Nothing Then Return Nothing
         If name = JinaMap AndAlso Not OtherMaps.Keys.Contains(JinaMap, StringComparer.OrdinalIgnoreCase) Then
             Return New ReturnMap With {.Landmark = JinaLabel}
@@ -457,7 +464,8 @@ Friend Class RespawnState
             Return RespawnAction.None
         End If
         If Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint Then Notice = _holdNotice
-        If _waitingForTravelRead OrElse Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint OrElse Phase = RespawnPhase.AwaitArrival Then
+        Dim checkingMandara = Phase = RespawnPhase.AwaitSpawn AndAlso mapName = RespawnPlan.BuiltInMap AndAlso plan.MandaraRoadOwner = character
+        If checkingMandara OrElse _waitingForTravelRead OrElse Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint OrElse Phase = RespawnPhase.AwaitArrival Then
             If Not FreshVerificationSample(capturedAt.GetValueOrDefault(now), now) Then Return RespawnAction.None
         End If
         If _waitingForTravelRead Then
@@ -487,7 +495,8 @@ Friend Class RespawnState
                         Pause($"Respawn map {mapName} differs from the character's last map, {_livingMap}.")
                     ElseIf selected Is Nothing OrElse Not selected.HasRoute() Then
                         Pause($"No return route for {mapName} at {p.X} / {p.Y}.")
-                    ElseIf RespawnPlan.Distance(p, selected.Route.First()) > selected.SpawnRadius Then
+                    ElseIf RespawnPlan.Distance(p, selected.Route.First()) > selected.SpawnRadius AndAlso
+                        Not FarmRoadSteering.AtMandaraApproach(character, mapName, selected, p) Then
                         If Phase = RespawnPhase.AwaitSavedSpawn Then Return RespawnAction.None
                         Dim start = selected.Route.First()
                         ActiveMap = mapName

@@ -24,7 +24,9 @@ Partial Friend NotInheritable Class MapNavigator
     Private ReadOnly _canWalk As Func(Of Boolean)
     Private ReadOnly _file As String
     Private _saved As SavedRoute
-    Private ReadOnly _timer As New System.Windows.Forms.Timer With {.Interval = 400}
+    Private Const NormalPollMs As Integer = 400
+    Private Const RoadPollMs As Integer = 125
+    Private ReadOnly _timer As New System.Windows.Forms.Timer With {.Interval = NormalPollMs}
     Private _capture As BackgroundPixelCapture
     Private _busy As Boolean
     Private _position As MapPoint?
@@ -67,6 +69,7 @@ Partial Friend NotInheritable Class MapNavigator
     Private _generation As Integer
     Private ReadOnly _useKeys As New CheckBox With {.Text = "Use WASD in the background for movement", .AutoSize = True}
     Private _steering As MapKeyboardSteering
+    Private _roadSteering As FarmRoadSteering
     Private _movementPulse As Threading.CancellationTokenSource
     Private _heldGroundClick As IntPtr?
     Private ReadOnly _x As New NumericUpDown With {.Maximum = 9999, .Width = 70, .AccessibleName = "Destination X"}
@@ -547,9 +550,21 @@ Partial Friend NotInheritable Class MapNavigator
         BeginWalk(points, _useKeys.Checked)
     End Sub
 
-    Private Sub BeginWalk(points As IEnumerable(Of MapPoint), useKeyboard As Boolean, Optional chartRoute As IReadOnlyList(Of MapPoint) = Nothing)
+    Private Function SetRouteSteering(character As String, mapName As String, path As ReturnMap, useKeyboard As Boolean) As Boolean
+        _roadSteering = FarmRoadSteering.ForRoute(character, mapName, path)
+        If Not String.IsNullOrEmpty(path?.RoadOwner) AndAlso _roadSteering Is Nothing Then
+            Halt(If(character <> path.RoadOwner, $"The saved {mapName} road belongs to a different character.",
+                    $"Check the saved {mapName} road before returning. Its path has changed."))
+            Return False
+        End If
+        _steering = If(useKeyboard AndAlso _roadSteering Is Nothing, New MapKeyboardSteering(), Nothing)
+        Return True
+    End Function
+
+    Private Sub BeginWalk(points As IEnumerable(Of MapPoint), useKeyboard As Boolean, Optional chartRoute As IReadOnlyList(Of MapPoint) = Nothing,
+                          Optional farmRoute As ReturnMap = Nothing)
         If ReturnPolling() OrElse RecordingRespawnRoute Then Return
-        If Not Ready(Sub() BeginWalk(points, _useKeys.Checked, chartRoute), forWalking:=True) Then Return
+        If Not Ready(Sub() BeginWalk(points, _useKeys.Checked, chartRoute, farmRoute), forWalking:=True) Then Return
         Halt("")
         Dim route = New Queue(Of MapPoint)(points)
         If Not _canWalk() Then
@@ -560,12 +575,11 @@ Partial Friend NotInheritable Class MapNavigator
             _targets = route
             _manualMap = _currentMap
             _manualWalkOwner = RecordingOwner(_latestReading)
+            If Not SetRouteSteering(_manualWalkOwner, _manualMap, farmRoute, useKeyboard) Then Return
+            If _roadSteering IsNot Nothing Then _recordedLegOrigin = _targets.Dequeue()
             _lastManualWalkPoint = _position
             BeginPlaybackTrail(_manualMap, chartRoute, _manualWalkOwner)
             _notice.Text = "Following coordinates…"
-            If useKeyboard Then
-                _steering = New MapKeyboardSteering()
-            End If
         End If
     End Sub
 
@@ -597,6 +611,7 @@ Partial Friend NotInheritable Class MapNavigator
         _movementPulse?.Cancel()
         ReleaseGroundClick()
         _steering = Nothing
+        _roadSteering = Nothing
         _groundSteering.ResetLeg()
         _recordedLegOrigin = Nothing
         If _targets IsNot Nothing OrElse _draft IsNot Nothing OrElse reason <> "Navigation stopped." Then _notice.Text = reason
@@ -656,9 +671,7 @@ Partial Friend NotInheritable Class MapNavigator
             If returning AndAlso _targets IsNot Nothing AndAlso
                     (Not sample.Position.HasValue OrElse sample.Character = "" OrElse sample.Hp.GetValueOrDefault() <= 0 OrElse
                      Not sample.Prompt.HasValue OrElse sample.CapturedAt <= 0 OrElse sample.CapturedAt > now OrElse now - sample.CapturedAt > 1500) Then
-                _stepFrom = Nothing
-                _coveredStep = Nothing
-                _groundAfterDrag = Nothing
+                LostStepReading(now)
             End If
             If checkMap Then RequestMapIfNeeded(sample, now)
             If sample.ReadoutArea.Size = MapArea.Size Then _fullReadoutAt = sample.CapturedAt
@@ -722,8 +735,26 @@ Partial Friend NotInheritable Class MapNavigator
             If Not ShouldPoll() Then
                 If Not IsDisposed AndAlso Not Disposing Then _timer.Stop()
                 ReleaseCapture()
+            Else
+                Dim onRoad = _roadSteering IsNot Nothing AndAlso _targets IsNot Nothing AndAlso Not WaitingForWaypoint
+                Dim checkingRoadSpawn = _returnState.Phase = RespawnPhase.AwaitSpawn AndAlso
+                    Not String.IsNullOrEmpty(_latestReading?.Character) AndAlso
+                    _returnPlan.ForMap(_latestReading.MapName)?.RoadOwner = _latestReading.Character
+                _timer.Interval = If(onRoad OrElse checkingRoadSpawn, RoadPollMs, NormalPollMs)
             End If
         End Try
+    End Sub
+
+    Private Sub LostStepReading(now As Long)
+        _coveredStep = Nothing
+        _groundAfterDrag = Nothing
+        If _roadSteering Is Nothing Then
+            _stepFrom = Nothing
+        ElseIf _stepFrom.HasValue Then
+            ' Keep the pending displacement, but do not count unreadable
+            ' frames against the time allowed for a movement to settle.
+            _stepAt = now
+        End If
     End Sub
 
     Private Function CheckManualMapContinuity(sample As NavigationReading, now As Long) As Boolean
@@ -734,9 +765,7 @@ Partial Friend NotInheritable Class MapNavigator
             sample.CapturedAt > now OrElse now - sample.CapturedAt > FreshFarmSampleMs Then
             _waitingForWalkReading = True
             _walkCandidate = Nothing
-            _stepFrom = Nothing
-            _coveredStep = Nothing
-            _groundAfterDrag = Nothing
+            LostStepReading(now)
             _notice.Text = $"Waiting for {_manualWalkOwner}'s coordinates on {_manualMap}. Next waypoint: {target.X} / {target.Y}."
             Return False
         End If
@@ -776,19 +805,29 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         Dim target = _targets.Peek()
         Dim groundStepFrom As MapPoint?
+        Dim continuing As Boolean = False
+        Dim settleMs = If(_roadSteering Is Nothing, 500, 230)
         If _stepFrom.HasValue Then
             If Distance(current, _stepFrom.Value) > If(_steering Is Nothing, 20, 10) Then
                 Halt("Navigation stopped: unexpected change in position.")
                 Return
             End If
-            If now - _stepAt < 900 OrElse (now - _stillSince < 500 AndAlso now - _stepAt < 6000) Then Return
-            If now - _stillSince < 500 Then
-                HoldBlockedWaypoint("Movement did not settle after the last step.", now)
-                Return
+            Dim elapsed = now - _stepAt
+            continuing = _roadSteering IsNot Nothing AndAlso _roadSteering.CanContinueMoving(_stepFrom.Value, current, elapsed) AndAlso
+                ReadyForRoadStep(sample, current)
+            If Not continuing Then
+                If elapsed < If(_roadSteering Is Nothing, 900, 400) OrElse (now - _stillSince < settleMs AndAlso elapsed < 6000) Then Return
+                If now - _stillSince < settleMs Then
+                    If _roadSteering IsNot Nothing Then Return
+                    HoldBlockedWaypoint("Movement did not settle after the last step.", now)
+                    Return
+                End If
+                If current = _stepFrom.Value AndAlso Not (_steering IsNot Nothing AndAlso _steering.TurnInPlace) AndAlso
+                    elapsed < If(_roadSteering IsNot Nothing, 950, If(_steering Is Nothing, 1800, 3000)) Then Return
             End If
-            If current = _stepFrom.Value AndAlso Not (_steering IsNot Nothing AndAlso _steering.TurnInPlace) AndAlso
-                now - _stepAt < If(_steering Is Nothing, 1800, 3000) Then Return
-            If _steering IsNot Nothing Then
+            If _roadSteering IsNot Nothing Then
+                _roadSteering.Observe(_stepFrom.Value, current, continuing)
+            ElseIf _steering IsNot Nothing Then
                 _steering.Observe(_stepFrom.Value, current)
             Else
                 groundStepFrom = _stepFrom
@@ -801,8 +840,15 @@ Partial Friend NotInheritable Class MapNavigator
             If _recordedLegOrigin.HasValue AndAlso ReturnMap.IsManualGap(_recordedLegOrigin.Value, target) AndAlso
                 WaitForRecordedGap(sample, current, target, now) Then Return
             Dim radius = If(_targets.Count = 1, 0.0, ArrivalRadius)
-            If Distance(current, target) > radius AndAlso Not (_targets.Count > 1 AndAlso groundStepFrom.HasValue AndAlso
-                MapGroundSteering.PassedRoutePoint(groundStepFrom.Value, current, _recordedLegOrigin, target, _targets.ElementAt(1), ArrivalRadius)) Then Exit Do
+            If Distance(current, target) > radius Then
+                If _targets.Count = 1 Then Exit Do
+                If _roadSteering IsNot Nothing Then
+                    If Not _roadSteering.Passed(current, target) Then Exit Do
+                ElseIf Not groundStepFrom.HasValue OrElse Not MapGroundSteering.PassedRoutePoint(
+                    groundStepFrom.Value, current, _recordedLegOrigin, target, _targets.ElementAt(1), ArrivalRadius) Then
+                    Exit Do
+                End If
+            End If
             ' One measured crossing cannot count again for a later breadcrumb on a backtrack.
             groundStepFrom = Nothing
             _recordedLegOrigin = _targets.Dequeue()
@@ -817,11 +863,15 @@ Partial Friend NotInheritable Class MapNavigator
             _adaptiveDrags.Clear()
         End If
         Dim length = Distance(current, target)
-        If length > 30 AndAlso (Not _groundSteering.Tracking(target) OrElse length > 40) Then
+        If _roadSteering Is Nothing AndAlso length > 30 AndAlso (Not _groundSteering.Tracking(target) OrElse length > 40) Then
             Halt("Waypoint is too far for one local leg. Start near the recorded route or use intermediate points.")
             Return
         End If
-        If now - _stillSince < 500 Then Return
+        If Not continuing AndAlso now - _stillSince < settleMs Then Return
+        If _roadSteering IsNot Nothing Then
+            Await AdvanceFarmRoad(sample, current, now, continuing)
+            Return
+        End If
         If _steering IsNot Nothing Then
             Dim key = _steering.Choose(current, target)
             If key = Keys.None Then
@@ -944,7 +994,82 @@ Partial Friend NotInheritable Class MapNavigator
         Return False
     End Function
 
-    Private Async Function SendGroundStep(current As MapPoint, groundClick As MapPoint, now As Long) As Task
+    Private Function ReadyForRoadStep(sample As NavigationReading, current As MapPoint) As Boolean
+        If sample Is Nothing OrElse Not ReferenceEquals(sample, _latestReading) OrElse _roadSteering Is Nothing Then Return False
+        Dim age = Environment.TickCount64 - sample.CapturedAt
+        Return age >= 0 AndAlso age <= FreshFarmSampleMs AndAlso sample.InventoryInspected AndAlso
+            sample.MapName = _roadSteering.MapName AndAlso sample.MapName = GroundRouteMap() AndAlso sample.Position.Equals(current) AndAlso
+            Not sample.MapLayoutAmbiguous AndAlso Not sample.CompactMapVisible AndAlso sample.MapPanel.Size = New Size(514, 520) AndAlso
+            RecordingOwner(sample) = _roadSteering.Owner AndAlso sample.Hp.GetValueOrDefault() > 0 AndAlso
+            If(_returnState.Phase = RespawnPhase.Walking, ReturnPolling(), _canWalk()) AndAlso CanDragMap()
+    End Function
+
+    Private Async Function AdvanceFarmRoad(sample As NavigationReading, current As MapPoint, now As Long, continuing As Boolean) As Task
+        If Not ReadyForRoadStep(sample, current) OrElse sample.OtherPanelOpen Then Return
+        If Not _roadSteering.NearRoute(current) Then
+            _returnState.Notice = $"Waiting for reliable coordinates near the {sample.MapName} road."
+            Return
+        End If
+        ' Retain the current waypoint, camera and combat lock during recovery.
+        ' Even a long-lived obstruction can clear without a manual restart.
+        If _returnState.Phase = RespawnPhase.Walking Then
+            _returnState.RenewWalkAfterPanel(now)
+            _returnState.Notice = If(_roadSteering.Recovering, "Finding a way around the obstruction", "Returning to the farm") &
+                $" on {sample.MapName} from {current.X} / {current.Y}."
+        End If
+        _groundAfterDrag = Nothing
+        Dim canExpose = _capture IsNot Nothing AndAlso Not _adaptiveDrags.Contains(current)
+        Dim click = _roadSteering.Choose(current, sample.MapPanel, sample.HudPanel, sample.NoticePanels, canExpose)
+        If Not click.HasValue OrElse HoldForInventory(sample, now, click) Then Return
+        If sample.MapPanel.Contains(click.Value) Then
+            If continuing OrElse now - _stillSince < 230 Then Return
+            ' Keep the coordinates visible when there is a clear dock. A GM
+            ' notice can instead occupy the entire opposite side of the view.
+            If sample.NoticePanels.Count = 0 AndAlso Await TryMoveExpandedMap(sample, current, click.Value, now, executeClick:=True) Then Return
+            _adaptiveDrags.Add(current)
+            If Not Await ExposeRoadGround(sample, current, click.Value) Then Return
+        End If
+        If Not ReadyForRoadStep(sample, current) Then Return
+        _adaptiveDrags.Remove(current)
+        Await SendGroundStep(current, click.Value, Environment.TickCount64, sample)
+    End Function
+
+    ' One short-lived, stationary map reading authorizes exactly one step.
+    ' Recheck the living HUD and exposed ground after M. Normal polling then
+    ' restores the map and requires new X/Y before any subsequent movement.
+    Private Async Function ExposeRoadGround(sample As NavigationReading, current As MapPoint, click As MapPoint) As Task(Of Boolean)
+        Dim generation = _generation, capture = _capture, plan = _returnPlan
+        If capture Is Nothing OrElse Not ReadyForRoadStep(sample, current) OrElse Not SendGameMapRequest() Then Return False
+        ResetMapRequest()
+        Dim clearAt As Long = 0
+        For attempt = 1 To 6
+            Await Task.Delay(80)
+            If generation <> _generation OrElse Not ReadyForRoadStep(sample, current) Then Return False
+            Dim frame As NavigationReading
+            Try
+                frame = Await Task.Run(Function() ReadNavigation(capture, True, True, sample.HudPanel, plan, 45))
+            Catch When generation <> _generation OrElse _roadSteering IsNot Nothing
+                ' A lost image invalidates this one click. Reacquire the map
+                ' and position through the normal poll loop before retrying.
+                ReleaseCapture()
+                Return False
+            End Try
+            If generation <> _generation OrElse Not ReadyForRoadStep(sample, current) OrElse
+                frame.CapturedAt <= sample.CapturedAt OrElse RecordingOwner(frame) <> sample.Character OrElse
+                frame.Hp.GetValueOrDefault() <= 0 OrElse frame.Prompt.GetValueOrDefault(True) OrElse
+                frame.MapLayoutAmbiguous OrElse Not frame.InventoryInspected OrElse frame.OtherPanelOpen OrElse
+                frame.HudPanel.Contains(click) OrElse PanelCoversGround(frame, click) Then Return False
+            If frame.MapPanelVisible OrElse frame.CompactMapVisible OrElse frame.DisplayPosition.HasValue Then
+                If clearAt <> 0 OrElse Not frame.Position.Equals(current) OrElse frame.MapName <> sample.MapName Then Return False
+                Continue For
+            End If
+            If clearAt > 0 AndAlso frame.CapturedAt > clearAt Then Return True
+            clearAt = frame.CapturedAt
+        Next
+        Return False
+    End Function
+
+    Private Async Function SendGroundStep(current As MapPoint, groundClick As MapPoint, now As Long, Optional roadSample As NavigationReading = Nothing) As Task
         Dim rect As NativeMethods.RECT
         If Not KeyPresserInput.IsValidTarget(_window.Handle, _window.Pid) OrElse NativeMethods.IsIconic(_window.Handle) OrElse
             Not NativeMethods.GetClientRect(_window.Handle, rect) OrElse rect.Right <> GameSize.Width OrElse rect.Bottom <> GameSize.Height Then
@@ -960,6 +1085,7 @@ Partial Friend NotInheritable Class MapNavigator
         ' The client samples world clicks across frames, unlike clicks on a dialog button.
         Await Task.Delay(90)
         If generation <> _generation Then Return
+        If roadSample IsNot Nothing AndAlso Not ReadyForRoadStep(roadSample, current) Then Return
         If Not KeyPresserInput.IsValidTarget(_window.Handle, _window.Pid) OrElse NativeMethods.IsIconic(_window.Handle) OrElse
             Not NativeMethods.PostMessage(_window.Handle, &H201, New IntPtr(1), location) Then
             Halt("Game did not accept the ground click.")
@@ -978,7 +1104,7 @@ Partial Friend NotInheritable Class MapNavigator
             Return
         End If
         _stepFrom = current
-        _groundSteering.Sent(groundClick)
+        If _roadSteering Is Nothing Then _groundSteering.Sent(groundClick)
         _stepAt = now
     End Function
 

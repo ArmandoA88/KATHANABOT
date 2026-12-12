@@ -520,12 +520,18 @@ Partial Friend NotInheritable Class MapNavigator
             Return
         End If
         _mapCleanupPending = True
-        ' One M per confirmed state change. Allow one delayed retry if the game ignored the first key.
-        If _mapPressesWithoutChange >= 2 OrElse (_mapPressesWithoutChange > 0 AndAlso now - _mapRequestedAt.GetValueOrDefault() < MapTransitionRetryMs) Then Return
+        ' A pending farm return needs the map back after an exposed step.
+        ' Retry only the map key, at the existing delay, on a clear living HUD.
+        If _mapPressesWithoutChange > 0 AndAlso now - _mapRequestedAt.GetValueOrDefault() < MapTransitionRetryMs Then Return
+        If _mapPressesWithoutChange >= 2 Then
+            If Not open OrElse _roadSteering Is Nothing OrElse _returnState.Phase <> RespawnPhase.Walking OrElse
+                RecordingOwner(sample) <> _roadSteering.Owner OrElse sample.Hp.GetValueOrDefault() <= 0 OrElse
+                sample.OtherPanelOpen OrElse Not sample.Inventory.IsEmpty OrElse Not CanDragMap() Then Return
+        End If
         If SendGameMapRequest() Then
             _sentFromLayout = layout
             _mapRequestedAt = now
-            _mapPressesWithoutChange += 1
+            _mapPressesWithoutChange = Math.Min(2, _mapPressesWithoutChange + 1)
             If _farmRecording AndAlso _farmDraft Is Nothing AndAlso Not _firstSpawnMapRequestAt.HasValue Then _firstSpawnMapRequestAt = now
         End If
     End Sub

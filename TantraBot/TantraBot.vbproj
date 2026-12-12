@@ -41,6 +41,7 @@
     <Compile Include="MapKeyboardSteering.vb" />
     <Compile Include="MovementInput.vb" />
     <Compile Include="MapGroundSteering.vb" />
+    <Compile Include="FarmRoadSteering.vb" />
     <Compile Include="HudBarDetection.vb" />
     <Compile Include="Program.vb" />
     <Compile Include="SimpleKeyPresserForm.vb" />

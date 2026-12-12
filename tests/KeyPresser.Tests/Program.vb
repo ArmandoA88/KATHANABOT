@@ -73,6 +73,19 @@ Friend Module Program
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
+        If args.Contains("--mandara-road") Then
+            MandaraRoadChecks.Run(AddressOf Check)
+            WaypointRecoveryChecks.CheckMandaraRoad(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--jina-road") Then
+            JinaRoadChecks.Run(AddressOf Check)
+            JinaCameraChecks.Run(AddressOf Check)
+            WaypointRecoveryChecks.CheckJinaRoad(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--respawn-routes") OrElse args.Contains("--respawn-replay") Then
             DeathDialogChecks.Run(AddressOf Check)
             RespawnChecks.Run(AddressOf Check)
