@@ -66,12 +66,34 @@ Friend Class ReturnMap
     Public Property HasManualGaps As Boolean
     Public Property SpawnRadius As Integer = 4
     Public Property FarmRadius As Integer = 2
+    Public Property ResumeHp As Integer?
+    Public Property UseWasd As Boolean?
+
+    ' Paths and landmark samples are replaced as units. Editing a scalar
+    ' must not mutate an in-flight return or its original settings.
+    Friend Function Copy() As ReturnMap
+        Return DirectCast(MemberwiseClone(), ReturnMap)
+    End Function
+
+    Friend Function MaxSpawnRadius(Optional mapName As String = Nothing) As Integer
+        If (mapName Is Nothing OrElse mapName = ShambalaRoute.MapName) AndAlso ShambalaRoute.IsRecorded(Me) Then
+            Return ShambalaRoute.TownSpawnRadius
+        End If
+        Return 15
+    End Function
 
     Public Function HasRoute() As Boolean
-        If Route Is Nothing OrElse Route.Count < 2 OrElse SpawnRadius < 1 OrElse SpawnRadius > 15 OrElse FarmRadius < 1 OrElse FarmRadius > 15 OrElse
+        If Route Is Nothing OrElse Route.Count < 2 OrElse SpawnRadius < 1 OrElse SpawnRadius > MaxSpawnRadius() OrElse FarmRadius < 1 OrElse FarmRadius > 15 OrElse
             Route.Any(Function(p) p.X < 0 OrElse p.Y < 0 OrElse p.X > 9999 OrElse p.Y > 9999) Then Return False
         Return RespawnPlan.Distance(Route.First(), Route.Last()) > SpawnRadius + FarmRadius AndAlso
             (HasManualGaps OrElse Not ContainsManualGap(Route))
+    End Function
+
+    ' Both a manual start and a respawn use the same validated path and
+    ' the same map-specific alternative spawns.
+    Friend Function AtSpawn(character As String, mapName As String, position As MapPoint) As Boolean
+        Return HasRoute() AndAlso (RespawnPlan.Distance(position, Route.First()) <= SpawnRadius OrElse
+            FarmRoadSteering.AtMandaraApproach(character, mapName, Me, position))
     End Function
 
     Friend Shared Function IsManualGap(first As MapPoint, last As MapPoint) As Boolean
@@ -97,6 +119,7 @@ Friend Class ReturnMap
     End Function
 
     Friend Function WalkingWaypoints() As List(Of MapPoint)
+        If ShambalaRoute.IsRecorded(Me) Then Return ShambalaRoute.Waypoints()
         Dim turns As New List(Of MapPoint)
         If Route Is Nothing OrElse Route.Count = 0 Then Return turns
         turns.Add(Route(0))
@@ -150,64 +173,60 @@ Friend Class RespawnPlan
     ' The original fields hold Mandara so existing plans keep their recorded path.
     Public Const BuiltInMap As String = "Mandara"
     Public Const JinaMap As String = "Jina"
-    ' The upper Mandara Village label remains visible when inventory overlaps the Tomb of Avatara label.
-    Friend Shared ReadOnly MandaraVillage As New PromptPattern With {
-        .Area = New Rectangle(689, 76, 128, 18),
-        .Light = {898, 1668, 520, 779, 1421, 1807, 274, 1812, 1943, 1306, 285, 1951, 1826, 805,
-                  1320, 811, 430, 1840, 1716, 1207, 1848, 958, 1600, 839, 1227, 846, 1490, 598,
-                  1111, 1500, 1887, 613, 999, 1643, 1006, 368, 1650, 758, 2039, 762},
-        .Dark = {897, 1667, 519, 778, 1422, 1935, 275, 1684, 2071, 1307, 157, 2079, 1698, 677,
-                 1319, 939, 431, 1712, 1715, 1206, 1720, 957, 1601, 840, 1355, 718, 1489, 597,
-                 1112, 1501, 1759, 612, 1000, 1642, 1005, 240, 1651, 759, 2167, 634}}
-    ' Paired light and dark strokes across the native JINA TOWN label, relative to the default map layout.
-    Friend Shared ReadOnly JinaLabel As New PromptPattern With {
-        .Area = New Rectangle(670, 363, 70, 17),
-        .Light = {911, 843, 774, 566, 916, 637, 219, 709, 500, 222, 364, 644, 646, 296,
-                  928, 511, 441, 513, 793, 654, 656, 797, 240, 593, 733, 525, 1014, 1015,
-                  878, 878, 949, 1020, 882, 604, 325, 814, 466, 677, 397, 608, 610, 680,
-                  1031, 334, 966, 478, 899, 689, 621, 342, 622, 763, 415, 345, 276, 837},
-        .Dark = {912, 913, 775, 565, 986, 638, 218, 708, 501, 292, 363, 645, 645, 297,
-                 927, 510, 442, 512, 863, 724, 655, 796, 170, 592, 734, 524, 1084, 1085,
-                 877, 879, 879, 950, 812, 603, 324, 884, 465, 676, 398, 609, 609, 681,
-                 1101, 335, 965, 477, 898, 690, 620, 341, 623, 693, 414, 346, 346, 836}}
-    ' Independent native FARMING AREA and FERRY OF JINA text can remain visible when inventory covers JINA TOWN.
-    Private Shared ReadOnly JinaFarmingArea As New PromptPattern With {
-        .Area = New Rectangle(562, 228, 96, 20),
-        .Light = {482, 1346, 388, 1252, 870, 490, 1260, 1167, 688, 882, 1554, 1172,
-                  1559, 410, 892, 702, 1090, 1475, 997, 1286, 424, 1098, 620, 1294,
-                  1007, 913, 435, 1588, 1589, 1499, 1501, 448, 1026, 548, 1316, 1318,
-                  647, 456, 650, 461, 750, 463, 1615, 1617, 756, 1333, 1432, 1338},
-        .Dark = {481, 1347, 484, 1253, 774, 489, 1356, 1166, 689, 881, 1555, 1173,
-                  1655, 314, 891, 701, 1089, 1476, 996, 1287, 328, 1002, 621, 1293,
-                  1008, 912, 339, 1492, 1685, 1498, 1500, 352, 1025, 547, 1317, 1319,
-                  551, 552, 746, 557, 749, 559, 1711, 1713, 755, 1332, 1433, 1339}}
-    Private Shared ReadOnly JinaFerry As New PromptPattern With {
-        .Area = New Rectangle(838, 310, 89, 19),
-        .Light = {269, 271, 894, 1161, 896, 456, 990, 725, 815, 1172, 908, 287,
-                  377, 734, 290, 292, 648, 1004, 472, 741, 653, 477, 568, 570,
-                  1109, 1111, 490, 1026, 494, 319, 321, 596, 1397, 599, 955, 1402,
-                  870, 337, 783, 873, 1231, 522, 878, 791, 348, 883, 1330, 1243},
-        .Dark = {180, 182, 805, 1162, 985, 367, 991, 814, 814, 1173, 819, 198,
-                  466, 733, 201, 203, 649, 1003, 473, 742, 742, 476, 569, 481,
-                  1108, 1110, 401, 1027, 493, 408, 410, 597, 1486, 600, 956, 1491,
-                  871, 426, 784, 874, 1230, 521, 877, 790, 259, 972, 1329, 1244}}
-
-    Friend Shared Function ShowsJina(frame As GameTextReading) As Boolean
-        Return JinaLabel.Matches(frame) OrElse (JinaFarmingArea.Matches(frame) AndAlso JinaFerry.Matches(frame))
-    End Function
+    Friend Shared ReadOnly MandaraVillage As PromptPattern = MandaraRoute.Village
+    Friend Shared ReadOnly JinaLabel As PromptPattern = JinaRoute.Town
 
     Public Property OtherMaps As New Dictionary(Of String, ReturnMap)
     Public Property Enabled As Boolean
     Public Property RecordAfterRespawn As Boolean = True
     Public Property Message As PromptPattern
     Public Property Button As PromptPattern
-    Public Property Route As List(Of MapPoint) = New List(Of MapPoint)
+    ' Expose the old JSON fields for legacy imports. In memory Mandara
+    ' uses the same route object and per-map settings as every other map.
+    Private _mandara As New ReturnMap()
+    Public Property Route As List(Of MapPoint)
+        Get
+            Return _mandara.Route
+        End Get
+        Set(value As List(Of MapPoint))
+            _mandara.Route = value
+        End Set
+    End Property
     <System.Text.Json.Serialization.JsonIgnore(Condition:=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)>
     Public Property MandaraRoadOwner As String
+        Get
+            Return _mandara.RoadOwner
+        End Get
+        Set(value As String)
+            _mandara.RoadOwner = value
+        End Set
+    End Property
     <System.Text.Json.Serialization.JsonIgnore(Condition:=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)>
     Public Property HasManualGaps As Boolean
-    Public Property SpawnRadius As Integer = 4
-    Public Property FarmRadius As Integer = 2
+        Get
+            Return _mandara.HasManualGaps
+        End Get
+        Set(value As Boolean)
+            _mandara.HasManualGaps = value
+        End Set
+    End Property
+    Public Property SpawnRadius As Integer
+        Get
+            Return _mandara.SpawnRadius
+        End Get
+        Set(value As Integer)
+            _mandara.SpawnRadius = value
+        End Set
+    End Property
+    Public Property FarmRadius As Integer
+        Get
+            Return _mandara.FarmRadius
+        End Get
+        Set(value As Integer)
+            _mandara.FarmRadius = value
+        End Set
+    End Property
+    ' Default for newly recorded maps and legacy plans.
     Public Property ResumeHp As Integer = 50
 
     Public Shared Function Distance(a As MapPoint, b As MapPoint) As Double
@@ -220,13 +239,21 @@ Friend Class RespawnPlan
 
     Public Function Copy() As RespawnPlan
         Dim plan = DirectCast(MemberwiseClone(), RespawnPlan)
+        plan._mandara = _mandara.Copy()
         plan.OtherMaps = New Dictionary(Of String, ReturnMap)(OtherMaps)
         Return plan
     End Function
 
+    Friend Sub SetMap(name As String, path As ReturnMap)
+        If name = BuiltInMap Then
+            _mandara = path
+        Else
+            OtherMaps(name) = path
+        End If
+    End Sub
+
     Public Function ForMap(name As String) As ReturnMap
-        If name = BuiltInMap Then Return New ReturnMap With {.Route = Route, .RoadOwner = MandaraRoadOwner,
-            .HasManualGaps = HasManualGaps, .SpawnRadius = SpawnRadius, .FarmRadius = FarmRadius}
+        If name = BuiltInMap Then Return _mandara
         If String.IsNullOrEmpty(name) OrElse OtherMaps Is Nothing Then Return Nothing
         If name = JinaMap AndAlso Not OtherMaps.Keys.Contains(JinaMap, StringComparer.OrdinalIgnoreCase) Then
             Return New ReturnMap With {.Landmark = JinaLabel}
@@ -464,8 +491,8 @@ Friend Class RespawnState
             Return RespawnAction.None
         End If
         If Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint Then Notice = _holdNotice
-        Dim checkingMandara = Phase = RespawnPhase.AwaitSpawn AndAlso mapName = RespawnPlan.BuiltInMap AndAlso plan.MandaraRoadOwner = character
-        If checkingMandara OrElse _waitingForTravelRead OrElse Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint OrElse Phase = RespawnPhase.AwaitArrival Then
+        Dim checkingRoad = Phase = RespawnPhase.AwaitSpawn AndAlso FarmRoadSteering.IsRoad(mapName, plan.ForMap(mapName))
+        If checkingRoad OrElse _waitingForTravelRead OrElse Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint OrElse Phase = RespawnPhase.AwaitArrival Then
             If Not FreshVerificationSample(capturedAt.GetValueOrDefault(now), now) Then Return RespawnAction.None
         End If
         If _waitingForTravelRead Then
@@ -484,7 +511,7 @@ Friend Class RespawnState
         End If
         If inTravel AndAlso now >= _deadline Then
             Pause(If(Phase = RespawnPhase.Walking, $"No progress toward the farming area on {ActiveMap}.",
-                     $"Still waiting for {plan.ResumeHp}% HP at the farming area on {ActiveMap}."))
+                     $"Still waiting for {If(ActiveRoute.ResumeHp, plan.ResumeHp)}% HP at the farming area on {ActiveMap}."))
             Return RespawnAction.None
         End If
         Select Case Phase
@@ -495,8 +522,7 @@ Friend Class RespawnState
                         Pause($"Respawn map {mapName} differs from the character's last map, {_livingMap}.")
                     ElseIf selected Is Nothing OrElse Not selected.HasRoute() Then
                         Pause($"No return route for {mapName} at {p.X} / {p.Y}.")
-                    ElseIf RespawnPlan.Distance(p, selected.Route.First()) > selected.SpawnRadius AndAlso
-                        Not FarmRoadSteering.AtMandaraApproach(character, mapName, selected, p) Then
+                    ElseIf Not selected.AtSpawn(character, mapName, p) Then
                         If Phase = RespawnPhase.AwaitSavedSpawn Then Return RespawnAction.None
                         Dim start = selected.Route.First()
                         ActiveMap = mapName
@@ -531,7 +557,7 @@ Friend Class RespawnState
                 If RespawnPlan.Distance(p, ActiveRoute.Route.Last()) > ActiveRoute.FarmRadius Then
                     Pause($"Left the farming area at {p.X} / {p.Y}.")
                 Else
-                    _count = If(hp.Value >= plan.ResumeHp, _count + 1, 0)
+                    _count = If(hp.Value >= If(ActiveRoute.ResumeHp, plan.ResumeHp), _count + 1, 0)
                     If _count >= 2 Then
                         _lastHealthy = now
                         Enter(RespawnPhase.Monitoring, "", 0)

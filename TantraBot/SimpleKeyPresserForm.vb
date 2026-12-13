@@ -61,6 +61,7 @@ Partial Public Class SimpleKeyPresserForm
     Private _ctrlShiftRegistered As Boolean
     Private ReadOnly _settingsPath As String = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeoimperioKeyPresser", "settings.json")
+    Private _sharedFarmRoutes As FarmRouteStore.SharedRoutes
     Private ReadOnly _clock As Stopwatch = Stopwatch.StartNew()
     Private ReadOnly _timer As New System.Windows.Forms.Timer With {.Interval = 25}
     Private ReadOnly _overlayTimer As New System.Windows.Forms.Timer With {.Interval = 100}
@@ -150,6 +151,10 @@ Partial Public Class SimpleKeyPresserForm
 
     Public Sub New()
         Me.New(Nothing, Nothing)
+    End Sub
+
+    Friend Sub InitializeSharedRoutes()
+        _sharedFarmRoutes = New FarmRouteStore.SharedRoutes(Path.Combine(Path.GetDirectoryName(_settingsPath), "games"))
     End Sub
 
     Private Sub New(workspace As SimpleKeyPresserForm, launcher As LauncherWindowNumbering.NumberedLauncher)
@@ -406,7 +411,8 @@ Partial Public Class SimpleKeyPresserForm
         featureTabs.TabPages.Add(BuildTextTab())
         If _boundLauncher IsNot Nothing Then
             _map = New MapNavigator(_boundLauncher, Path.Combine(Path.GetDirectoryName(_settingsPath), $"map-{_boundLauncher.Number}.json"),
-                                    Function() Not _running AndAlso Not _pickingPixel AndAlso Not IsDisposed)
+                                    Function() Not _running AndAlso Not _pickingPixel AndAlso Not IsDisposed,
+                                    sharedRoutes:=_workspace._sharedFarmRoutes)
             _map.BindReturn(Function() _running AndAlso Not IsDisposed,
                 Function() If(_observedHud Is Nothing, Rectangle.Empty, _observedHud.Frame.CapturedArea),
                 Function() _settings.HealthPixel.Tolerance,

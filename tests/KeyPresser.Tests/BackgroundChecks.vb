@@ -74,13 +74,12 @@ Friend Module BackgroundChecks
             End Using
             Using nav As New MapNavigator(slot, mapFile, Function() True)
                 Dim keys = ModernUiChecks.Descendants(nav).OfType(Of CheckBox)().Single(Function(box) box.Text.StartsWith("Use WASD"))
-                Dim saved = System.Text.Json.JsonSerializer.Deserialize(Of MapNavigator.SavedRoute)(IO.File.ReadAllText(mapFile))
+                Dim saved = New FarmRouteStore(IO.Path.Combine(folder.FullName, "return-1.json")).LoadManual("Jina")
                 check(Not keys.Checked AndAlso saved.RouteMap = "Jina" AndAlso saved.Waypoints.Single() = New Drawing.Point(100, 25),
                       "An explicit ground-click choice and the existing route both survive reopening the account")
             End Using
         Finally
-            IO.File.Delete(mapFile)
-            folder.Delete()
+            folder.Delete(recursive:=True)
         End Try
     End Sub
 

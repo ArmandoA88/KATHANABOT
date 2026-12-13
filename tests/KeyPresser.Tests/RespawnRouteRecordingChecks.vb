@@ -287,7 +287,8 @@ Partial Friend Module RespawnRouteRecordingChecks
                       sixTrail.LastBreadcrumb.GetValueOrDefault() = New Point(300, 418),
                       "The trail follows a repositioned map panel mid-walk and standing still adds no duplicates")
                 check(twoMap.CanFinishRespawnRoute AndAlso twoMap.FinishRespawnRecording(), "Saving at the farming site completes slot two's recording")
-                Dim savedTwo = File.ReadAllText(twoPlan)
+                Dim twoRoute = New FarmRouteStore(twoPlan).RoutePath(RespawnPlan.BuiltInMap)
+                Dim savedTwo = File.ReadAllText(twoRoute)
                 Dim plan = LoadPlan(twoPlan)
                 check(plan.Ready() AndAlso plan.Route.SequenceEqual(walk) AndAlso Not twoTrail.Recording AndAlso
                       twoTrail.BreadcrumbCount = walk.Length AndAlso twoTrail.LastBreadcrumb.GetValueOrDefault() = farm AndAlso
@@ -302,7 +303,7 @@ Partial Friend Module RespawnRouteRecordingChecks
                 two.ReportMapRespawned("xBLASTx")
                 check(twoMap.RecordingRespawnRoute, "The same account automatically arms on its next respawn")
                 two.ReportCharacterDeath()
-                check(Not twoMap.RecordingRespawnRoute AndAlso File.ReadAllText(twoPlan) = savedTwo,
+                check(Not twoMap.RecordingRespawnRoute AndAlso File.ReadAllText(twoRoute) = savedTwo,
                       "Dying again discards an unfinished replacement and retains the previous farming route")
                 two.ReportMapRespawned("xBLASTx")
                 six.ReportCharacterDeath()
@@ -310,7 +311,7 @@ Partial Friend Module RespawnRouteRecordingChecks
                 Dim stopAll = Message.Create(root.Handle, NativeMethods.WM_HOTKEY, New IntPtr(4102), IntPtr.Zero)
                 formType.GetMethod("WndProc", Members).Invoke(root, New Object() {stopAll})
                 check(Not twoMap.RecordingRespawnRoute AndAlso Not sixMap.RecordingRespawnRoute AndAlso
-                      File.ReadAllText(twoPlan) = savedTwo AndAlso File.ReadAllText(sixPlan) = oldSix,
+                      File.ReadAllText(twoRoute) = savedTwo AndAlso File.ReadAllText(sixPlan) = oldSix,
                       "F10 cancels both recordings without changing either saved farming path")
                 twoWindow.Hud = Nothing
                 sixWindow.Hud = Nothing
@@ -730,10 +731,15 @@ Partial Friend Module RespawnRouteRecordingChecks
             check(nav.Visible AndAlso Not nav.RecordingRespawnRoute AndAlso game.View = MapView.Hidden AndAlso game.MapKeyMessages.Count = initialKeys,
                   "Opening the idle Farm route page leaves the game map hidden")
             game.View = MapView.Compact
-            Dim hidden = PumpUntil(windows, Function() game.View = MapView.Hidden)
             waitForSamples()
-            check(hidden AndAlso game.MapKeyMessages.Skip(initialKeys).SequenceEqual(expected.Concat(expected)) AndAlso host.MapKeyMessages.Count = otherKeys,
-                  "An idle compact map advances through large to hidden and further idle samples send no M")
+            check(game.View = MapView.Compact AndAlso game.MapKeyMessages.Count = initialKeys,
+                  "The farm editor leaves a manually opened compact map alone")
+            game.View = MapView.Expanded
+            waitForSamples()
+            check(nav.MapPanelVisible AndAlso game.View = MapView.Expanded AndAlso game.MapKeyMessages.Count = initialKeys AndAlso
+                  host.MapKeyMessages.Count = otherKeys, "The editor reads an expanded map without closing it")
+            game.View = MapView.Hidden
+            waitForSamples()
             CheckManualRecording(check, windows, nav, pages, idle)
             CheckManualWalking(check, windows, nav)
             game.ToggleMapOnKey = True
@@ -743,7 +749,7 @@ Partial Friend Module RespawnRouteRecordingChecks
             Dim stopButton = ModernUiChecks.Descendants(nav).OfType(Of Button)().Single(Function(button) button.Text = "Stop navigation")
             stopButton.PerformClick()
             pages.SelectedTab = idle
-            hidden = PumpUntil(windows, Function() game.View = MapView.Hidden)
+            Dim hidden = PumpUntil(windows, Function() game.View = MapView.Hidden)
             waitForSamples()
             check(started AndAlso hidden AndAlso game.MapKeyMessages.Skip(beforeStop).SequenceEqual(Enumerable.Repeat(expected, 3).SelectMany(Function(keys) keys)) AndAlso
                   host.MapKeyMessages.Count = otherKeys,
@@ -787,7 +793,8 @@ Partial Friend Module RespawnRouteRecordingChecks
             End If
             pages.SelectedTab = nav
             record.PerformClick()
-            Dim file = CStr(GetType(MapNavigator).GetField("_file", Members).GetValue(nav))
+            Dim store = DirectCast(GetType(MapNavigator).GetField("_routeFiles", Members).GetValue(nav), FarmRouteStore)
+            Dim file = store.ManualPath(RespawnPlan.BuiltInMap)
             Dim saved = JsonSerializer.Deserialize(Of MapNavigator.SavedRoute)(IO.File.ReadAllText(file))
             check(saved.Waypoints.SequenceEqual({start, first, afterGap, last}) AndAlso
                   PumpUntil(windows, Function() game.View = MapView.Hidden),
@@ -936,6 +943,18 @@ Partial Friend Module RespawnRouteRecordingChecks
                 sampleType.GetField("MapName").SetValue(sample, "")
                 observe(6)
                 check(received(5), "Once hidden, later samples never reopen the map")
+                Dim state = DirectCast(GetType(MapNavigator).GetField("_returnState", Members).GetValue(nav), RespawnState)
+                state.Pause("Return paused at spawn")
+                pages.SelectedTab = idle
+                GetType(MapNavigator).GetField("_mapCleanupPending", Members).SetValue(nav, True)
+                sampleType.GetField("MapPanelVisible").SetValue(sample, True)
+                sampleType.GetField("DisplayPosition").SetValue(sample, New Point(335, 819))
+                sampleType.GetField("MapName").SetValue(sample, RespawnPlan.JinaMap)
+                observe(12)
+                check(received(5), "Pausing a return at the Jina spawn leaves the map open even after switching tabs")
+                sampleType.GetField("MapPanelVisible").SetValue(sample, False)
+                sampleType.GetField("DisplayPosition").SetValue(sample, Nothing)
+                sampleType.GetField("MapName").SetValue(sample, "")
                 nav.RecordFarmFromHere()
                 timer.Stop()
                 sampleType.GetField("MapLayoutAmbiguous").SetValue(sample, True)
@@ -949,7 +968,7 @@ Partial Friend Module RespawnRouteRecordingChecks
     End Sub
 
     Private Function LoadPlan(path As String) As RespawnPlan
-        Return JsonSerializer.Deserialize(Of RespawnPlan)(File.ReadAllText(path))
+        Return New FarmRouteStore(path).Load()
     End Function
 
     Friend Function FindTrail(nav As MapNavigator) As FarmBreadcrumbTrail

@@ -9,6 +9,8 @@ Partial Friend NotInheritable Class MapNavigator
     Friend Event FarmingAreaReached()
 
     Private _returnPlan As New RespawnPlan
+    Private ReadOnly _routeFiles As FarmRouteStore
+    Private ReadOnly _sharedRoutes As FarmRouteStore.SharedRoutes
     Private _returnState As New RespawnState
     Private _combatRunning As Func(Of Boolean)
     Private _autoRespawn As Func(Of Boolean)
@@ -167,25 +169,18 @@ Partial Friend NotInheritable Class MapNavigator
 
     Private Sub BuildReturnControls(layout As FlowLayoutPanel)
         Try
-            If File.Exists(PlanPath()) Then _returnPlan = If(JsonSerializer.Deserialize(Of RespawnPlan)(File.ReadAllText(PlanPath())), New RespawnPlan())
-            ' Ignore incomplete landmark entries when loading older or hand-edited files.
-            _returnPlan.OtherMaps = If(_returnPlan.OtherMaps, New Dictionary(Of String, ReturnMap)).Where(
-                Function(entry) Not String.IsNullOrWhiteSpace(entry.Key) AndAlso Not entry.Key.Equals(RespawnPlan.BuiltInMap, StringComparison.OrdinalIgnoreCase) AndAlso
-                    entry.Value IsNot Nothing AndAlso entry.Value.Landmark IsNot Nothing AndAlso entry.Value.Landmark.Valid()).
-                ToDictionary(Function(entry) entry.Key, Function(entry) entry.Value)
-            If Not _returnPlan.Ready() Then _returnPlan.Enabled = False
-        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is JsonException
+            _returnPlan = _routeFiles.Load(_sharedRoutes)
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is JsonException OrElse TypeOf ex Is InvalidDataException
             _returnPlan = New RespawnPlan()
+            _notice.Text = "Could not load the route folder. " & ex.Message
         End Try
-        _resumeHp.Value = Math.Clamp(_returnPlan.ResumeHp, 1, 100)
-        _spawnRadius.Value = Math.Clamp(_returnPlan.SpawnRadius, 1, 15)
-        _farmRadius.Value = Math.Clamp(_returnPlan.FarmRadius, 1, 15)
         _enableReturn.Checked = _returnPlan.Enabled
         Dim learn = ActionButton("Learn death prompt…", Sub() LearnPrompt())
         _mapChoice.Items.Add(RespawnPlan.BuiltInMap)
         If Not _returnPlan.OtherMaps.Keys.Contains(RespawnPlan.JinaMap, StringComparer.OrdinalIgnoreCase) Then _mapChoice.Items.Add(RespawnPlan.JinaMap)
         _mapChoice.Items.AddRange(_returnPlan.OtherMaps.Keys.OrderBy(Function(name) name).ToArray())
-        _mapChoice.SelectedIndex = 0
+        _mapChoice.SelectedIndex = Math.Max(0, _mapChoice.Items.IndexOf(_routeFiles.InitialMap))
+        LoadMapFields()
         Dim mapRow As New FlowLayoutPanel With {.AutoSize = True}
         mapRow.Controls.AddRange({_mapChoice, ActionButton("Learn map…", Sub() LearnMap()),
             ActionButton("Use recorded return route", AddressOf UseRecordedRoute), ActionButton("Follow saved farm route", AddressOf TestReturnRoute)})
@@ -195,10 +190,17 @@ Partial Friend NotInheritable Class MapNavigator
             New Label With {.AutoSize = True, .Text = "Farm radius"}, _farmRadius,
             New Label With {.AutoSize = True, .Text = "Resume HP %"}, _resumeHp})
         _setup.Controls.AddRange({mapRow, limits})
-        layout.Controls.AddRange({_enableReturn, _setup, _planLabel})
+        If _sharedRoutes IsNot Nothing Then
+            _setup.Controls.Add(New Label With {.AutoSize = True, .MaximumSize = New Size(660, 0), .Tag = "accent",
+                .Text = "All characters share farm routes and radii. Saving a walk replaces this map’s route for everyone."})
+        End If
+        layout.Controls.AddRange({_setup, _planLabel})
         AddHandler _enableReturn.CheckedChanged, Sub()
+            If _updatingReturn Then Return
             Dim enabled = _returnPlan.Enabled
-            EditPlan()
+            Dim plan = _returnPlan.Copy()
+            plan.Enabled = _enableReturn.Checked
+            StorePlan(plan)
             If enabled <> _returnPlan.Enabled AndAlso Not RecordingRespawnRoute AndAlso _combatRunning IsNot Nothing AndAlso _combatRunning() Then CombatChanged()
         End Sub
         AddHandler _mapChoice.SelectedIndexChanged, Sub() LoadMapFields()
@@ -209,35 +211,43 @@ Partial Friend NotInheritable Class MapNavigator
     End Sub
 
     Private Sub TestReturnRoute()
-        Dim selected = _returnPlan.ForMap(EditingMap)
-        If selected.HasRoute() AndAlso Not Ready(AddressOf TestReturnRoute, forWalking:=True) Then Return
-        If Not selected.HasRoute() OrElse _currentMap <> EditingMap OrElse
-            RespawnPlan.Distance(_position.Value, selected.Route.First()) > selected.SpawnRadius Then
-            _notice.Text = $"Start in the saved safe zone on {EditingMap} to follow this farming route."
+        If Not Ready(AddressOf TestReturnRoute, forWalking:=True) Then Return
+        ' The editor can still be showing the last map this slot used.
+        ' Only a fresh map and living character can select a walk.
+        Dim name = _currentMap
+        Dim selected = _returnPlan.ForMap(name)
+        ' If the walk cannot start, leave X/Y visible in the editor.
+        ' BeginWalk reclaims the map through Ready when it starts.
+        _mapCleanupPending = False
+        If selected Is Nothing OrElse Not selected.HasRoute() Then
+            _notice.Text = $"No saved farm route for {name}. Check the route file or save a walk on this map."
             Return
         End If
-        BeginWalk(selected.WalkingWaypoints(), _useKeys.Checked, selected.Route, selected)
+        If name <> EditingMap Then _mapChoice.SelectedItem = name
+        If Not selected.AtSpawn(RecordingOwner(_latestReading), name, _position.Value) Then
+            _notice.Text = $"Start in the saved safe zone on {name} to follow this farming route."
+            Return
+        End If
+        BeginWalk(selected.WalkingWaypoints(), UsesKeys(name), selected.Route, selected)
     End Sub
 
-    Private Function EditedPlan() As RespawnPlan
-        Dim plan = _returnPlan.Copy()
-        plan.Enabled = _enableReturn.Checked
-        plan.ResumeHp = CInt(_resumeHp.Value)
-        If EditingMap = RespawnPlan.BuiltInMap Then
-            plan.FarmRadius = CInt(_farmRadius.Value)
-            plan.SpawnRadius = CInt(_spawnRadius.Value)
-        Else
-            Dim old = _returnPlan.ForMap(EditingMap)
-            plan.OtherMaps(EditingMap) = New ReturnMap With {.Landmark = old.Landmark, .Route = old.Route, .HasManualGaps = old.HasManualGaps, .RoadOwner = old.RoadOwner,
-                .FarmRadius = CInt(_farmRadius.Value), .SpawnRadius = CInt(_spawnRadius.Value)}
-        End If
-        Return plan
+    Private Function UsesKeys(name As String) As Boolean
+        Dim path = _returnPlan.ForMap(name)
+        If path IsNot Nothing AndAlso path.UseWasd.HasValue Then Return path.UseWasd.Value
+        Return If(_saved IsNot Nothing AndAlso _saved.RouteMap = name, _saved.UseWasd, _routeFiles.DefaultWasd)
     End Function
 
     Private Sub LoadMapFields()
         Dim selected = _returnPlan.ForMap(EditingMap)
         _updatingReturn = True
-        _spawnRadius.Value = Math.Clamp(selected.SpawnRadius, 1, 15)
+        If _saved Is Nothing OrElse _saved.RouteMap <> EditingMap Then
+            _saved = _routeFiles.LoadManual(EditingMap)
+            SetDestination(If(_saved.Spot.HasValue AndAlso Valid(_saved.Spot.Value), _saved.Spot.Value, MapPoint.Empty))
+        End If
+        _useKeys.Checked = UsesKeys(EditingMap)
+        _resumeHp.Value = Math.Clamp(selected.ResumeHp.GetValueOrDefault(_returnPlan.ResumeHp), 1, 100)
+        _spawnRadius.Maximum = selected.MaxSpawnRadius(EditingMap)
+        _spawnRadius.Value = Math.Clamp(selected.SpawnRadius, 1, CInt(_spawnRadius.Maximum))
         _farmRadius.Value = Math.Clamp(selected.FarmRadius, 1, 15)
         _updatingReturn = False
         ShowReturnPlan()
@@ -245,31 +255,63 @@ Partial Friend NotInheritable Class MapNavigator
 
     Private Sub EditPlan()
         If _updatingReturn Then Return
-        StorePlan(EditedPlan(), EditingMap)
+        Dim plan = _returnPlan.Copy()
+        Dim previous = plan.ForMap(EditingMap)
+        Dim updated = previous.Copy()
+        updated.FarmRadius = CInt(_farmRadius.Value)
+        updated.SpawnRadius = CInt(_spawnRadius.Value)
+        updated.ResumeHp = CInt(_resumeHp.Value)
+        updated.UseWasd = _useKeys.Checked
+        plan.SetMap(EditingMap, updated)
+        StorePlan(plan, EditingMap, preferencesOnly:=previous.SpawnRadius = updated.SpawnRadius AndAlso previous.FarmRadius = updated.FarmRadius)
     End Sub
 
-    Private Function StorePlan(plan As RespawnPlan, Optional validateMap As String = Nothing) As Boolean
+    Private Sub SharedRouteChanged(source As FarmRouteStore, name As String)
+        If ReferenceEquals(source, _routeFiles) OrElse IsDisposed OrElse Disposing Then Return
+        ' Replace the plan as a unit. The active walk keeps its original
+        ' route, steering state and queue until the next return.
+        Dim plan = _returnPlan.Copy()
+        _routeFiles.ApplySharedRoute(plan, _sharedRoutes, name)
+        _returnPlan = plan
+        Dim index = _mapChoice.FindStringExact(name)
+        If index < 0 Then
+            _mapChoice.Items.Add(name)
+        ElseIf CStr(_mapChoice.Items(index)) <> name Then
+            _mapChoice.Items(index) = name
+        End If
+        If EditingMap = name Then
+            If _playbackMap = name AndAlso _targets Is Nothing AndAlso Not ReturnRecoveryActive Then _playbackRoute = Nothing
+            LoadMapFields()
+        End If
+    End Sub
+
+    Private Function StorePlan(plan As RespawnPlan, Optional validateMap As String = Nothing,
+                               Optional preferencesOnly As Boolean = False) As Boolean
         Try
             Dim edited = plan.ForMap(validateMap)
             If plan.Enabled AndAlso (Not plan.Ready() OrElse (edited IsNot Nothing AndAlso edited.Route IsNot Nothing AndAlso edited.Route.Count > 0 AndAlso Not edited.HasRoute())) Then
                 _notice.Text = "Save a route with separate spawn and farm areas before enabling return after death."
                 Return False
             End If
-            Dim path = PlanPath()
-            Directory.CreateDirectory(IO.Path.GetDirectoryName(path))
-            File.WriteAllText(path & ".tmp", JsonSerializer.Serialize(plan))
-            File.Move(path & ".tmp", path, True)
+            If _sharedRoutes Is Nothing OrElse validateMap Is Nothing Then
+                _routeFiles.Save(plan, validateMap)
+            ElseIf preferencesOnly Then
+                _routeFiles.SavePreferences(plan, validateMap)
+            Else
+                _sharedRoutes.Save(_routeFiles, validateMap, plan.ForMap(validateMap))
+            End If
             _returnPlan = plan
-            _generation += 1
-            _movementPulse?.Cancel()
+            If validateMap Is Nothing OrElse _targets Is Nothing OrElse validateMap = GroundRouteMap() Then
+                _generation += 1
+                _movementPulse?.Cancel()
+            End If
             Return True
-        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is JsonException OrElse TypeOf ex Is InvalidDataException
             _notice.Text = "Could not save return settings: " & ex.Message
             Return False
         Finally
             _updatingReturn = True
             _enableReturn.Checked = _returnPlan.Enabled
-            _resumeHp.Value = Math.Clamp(_returnPlan.ResumeHp, 1, 100)
             _updatingReturn = False
             LoadMapFields()
         End Try
@@ -282,12 +324,15 @@ Partial Friend NotInheritable Class MapNavigator
         If selected.HasRoute() Then
             Dim a = selected.Route.First(), b = selected.Route.Last()
             _planLabel.Text = $"{EditingMap} · safe zone {a.X}/{a.Y} → farm {b.X}/{b.Y} · {selected.Route.Count} waypoints. {message}"
-            If Not String.IsNullOrEmpty(selected.RoadOwner) Then
-                _planLabel.Text &= $" This road uses background clicks for {selected.RoadOwner} even with WASD enabled."
+            If EditingMap = ShambalaRoute.MapName AndAlso ShambalaRoute.IsRecorded(selected) Then
+                _planLabel.Text &= $" Background clicks. Portal 78/513 → Entrada a Shambala (0 oro) → within {ShambalaRoute.LandingRadius} of 171/369."
+            ElseIf Not String.IsNullOrEmpty(selected.RoadOwner) Then
+                _planLabel.Text &= " This road uses background clicks even with WASD enabled."
             End If
         Else
             _planLabel.Text = $"{EditingMap} · Record a path from its safe zone to its farming area. {message}"
         End If
+        If _routeFiles.Warnings.Count > 0 Then _planLabel.Text &= " Could not load " & String.Join(", ", _routeFiles.Warnings) & "."
     End Sub
 
     Private Sub UseRecordedRoute()
@@ -304,20 +349,23 @@ Partial Friend NotInheritable Class MapNavigator
             _notice.Text = "Learn this map before saving a return route."
             Return False
         End If
-        Dim candidate As New ReturnMap With {.Landmark = previous.Landmark, .Route = points?.ToList(), .HasManualGaps = ReturnMap.ContainsManualGap(points),
-            .SpawnRadius = previous.SpawnRadius, .FarmRadius = previous.FarmRadius}
+        Dim candidate = previous.Copy()
+        candidate.Route = points?.ToList()
+        candidate.HasManualGaps = ReturnMap.ContainsManualGap(points)
+        ' A changed recording uses normal navigation. Saving the identical
+        ' shared walk again must keep its steering and any verified portal.
+        If _sharedRoutes Is Nothing OrElse points Is Nothing OrElse Not previous.Route.SequenceEqual(points) Then
+            candidate.RoadOwner = Nothing
+        End If
+        candidate.SpawnRadius = Math.Min(candidate.SpawnRadius, candidate.MaxSpawnRadius(map))
+        candidate.UseWasd = UsesKeys(map)
+        candidate.ResumeHp = previous.ResumeHp.GetValueOrDefault(_returnPlan.ResumeHp)
         If Not candidate.HasRoute() Then
             _notice.Text = "Record at least two valid coordinates, from the spawn area to a separate farming area."
             Return False
         End If
         Dim plan = _returnPlan.Copy()
-        If map = RespawnPlan.BuiltInMap Then
-            plan.Route = candidate.Route
-            plan.MandaraRoadOwner = Nothing
-            plan.HasManualGaps = candidate.HasManualGaps
-        Else
-            plan.OtherMaps(map) = candidate
-        End If
+        plan.SetMap(map, candidate)
         If Not StorePlan(plan, map) Then Return False
         If map = _playbackMap AndAlso _targets Is Nothing AndAlso Not ReturningToFarm AndAlso Not WaitingForWaypoint Then _playbackRoute = Nothing
         _mapChoice.SelectedItem = map
@@ -384,16 +432,15 @@ Partial Friend NotInheritable Class MapNavigator
                 Dim canonical = landmark.Area
                 canonical.Offset(MapArea.X - readout.X, MapArea.Y - readout.Y)
                 landmark.Area = canonical
-                Dim plan = EditedPlan()
-                Dim old = If(plan.ForMap(name), New ReturnMap())
-                plan.OtherMaps(name) = New ReturnMap With {.Landmark = landmark, .Route = old.Route, .HasManualGaps = old.HasManualGaps, .RoadOwner = old.RoadOwner,
-                    .SpawnRadius = old.SpawnRadius, .FarmRadius = old.FarmRadius}
+                Dim plan = _returnPlan.Copy()
+                Dim learned = If(plan.ForMap(name), New ReturnMap()).Copy()
+                learned.Landmark = landmark
+                plan.SetMap(name, learned)
                 If IdentifyMap(frame, mapFrame, plan) <> name Then
                     _notice.Text = "This view also matches another saved map. Relearn its landmark using text unique to that map."
                     Return
                 End If
-                StorePlan(plan)
-                If _returnPlan Is plan Then
+                If StorePlan(plan, name) Then
                     If priorName Is Nothing Then _mapChoice.Items.Add(name)
                     _mapChoice.SelectedItem = name
                     _notice.Text = $"Learned {name}. Record a path from its safe zone to the farming zone."
@@ -421,7 +468,7 @@ Partial Friend NotInheritable Class MapNavigator
                 Return
             End If
             Using bitmap = frame.CreateBitmap()
-                Dim plan = EditedPlan()
+                Dim plan = _returnPlan.Copy()
                 For i = 0 To 1
                     Dim title = If(i = 0, "Mark the distinctive death message text", "Mark the respawn button around its label")
                     Using picker As New PixelPickerForm(bitmap, title, markBar:=True, textArea:=True)
@@ -469,6 +516,7 @@ Partial Friend NotInheritable Class MapNavigator
         Public HudPanel As Rectangle
         Public InventoryInspected As Boolean
         Public OtherPanelOpen As Boolean
+        Public Portal As PortalView
         Public NoticePanels As New List(Of Rectangle)
         Public Inventory As Rectangle
         Public MapPanel As Rectangle
@@ -477,7 +525,7 @@ Partial Friend NotInheritable Class MapNavigator
     End Class
 
     Private Shared Function ReadNavigation(capture As BackgroundPixelCapture, readMap As Boolean, returning As Boolean,
-                                           hud As Rectangle, plan As RespawnPlan, tolerance As Integer) As NavigationReading
+                                           hud As Rectangle, plan As RespawnPlan, tolerance As Integer, readPortal As Boolean) As NavigationReading
         Dim reading As New NavigationReading()
         Dim fullClient As New Rectangle(MapPoint.Empty, GameSize)
         Dim region = fullClient
@@ -489,10 +537,17 @@ Partial Friend NotInheritable Class MapNavigator
         ' Map transitions, the movable panel, and the living character must come from the same frame.
         Dim frame = CharacterNameReader.CaptureRegion(capture, region, GameSize)
         If frame Is Nothing Then Return reading
+        Return InspectNavigationFrame(frame, readMap, returning, hud, plan, tolerance, readPortal)
+    End Function
+
+    Private Shared Function InspectNavigationFrame(frame As GameTextReading, readMap As Boolean, returning As Boolean,
+                                                   hud As Rectangle, plan As RespawnPlan, tolerance As Integer, readPortal As Boolean) As NavigationReading
+        Dim reading As New NavigationReading()
         reading.CapturedAt = Environment.TickCount64
         If readMap Then
             reading.ReadoutArea = FindMapReadout(frame, reading.MapPanelVisible, reading.CompactMapVisible, reading.MapLayoutAmbiguous)
             InspectReturnPanels(frame, reading)
+            If readPortal Then InspectShambalaPortal(frame, reading, plan)
             InspectGroundPanels(frame, reading)
         End If
         If returning Then
@@ -502,7 +557,7 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         If readMap AndAlso Not reading.ReadoutArea.IsEmpty Then
             Dim mapFrame = Crop(frame, reading.ReadoutArea)
-            reading.DisplayPosition = ReadMapPosition(mapFrame)
+            If Not reading.DisplayPosition.HasValue Then reading.DisplayPosition = ReadMapPosition(mapFrame)
             If Not reading.CompactMapVisible Then reading.MapName = IdentifyMap(frame, mapFrame, plan)
             If reading.MapName <> "" Then reading.Position = reading.DisplayPosition
         End If
@@ -573,7 +628,7 @@ Partial Friend NotInheritable Class MapNavigator
         If name = "" AndAlso mapFrame IsNot Nothing AndAlso RespawnPlan.MandaraVillage.Matches(frame) AndAlso ReadMapPosition(mapFrame).HasValue Then
             name = RespawnPlan.BuiltInMap
         End If
-        Dim jina = mapFrame IsNot Nothing AndAlso RespawnPlan.ShowsJina(frame)
+        Dim jina = mapFrame IsNot Nothing AndAlso JinaRoute.IsVisible(frame)
         For Each entry In plan.OtherMaps
             Dim marker = entry.Value.Landmark
             ' Saved built-in Jina routes contain a serialized copy of the original JINA TOWN template.
@@ -609,11 +664,16 @@ Partial Friend NotInheritable Class MapNavigator
             Return
         End If
         If now - sample.CapturedAt > 1500 Then sample = New NavigationReading()
+        If Not sample.Position.HasValue OrElse sample.Portal = PortalView.Blocked OrElse sample.OtherPanelOpen Then _transit?.Invalidate()
         If ReturnNeedsCoordinates AndAlso HoldForInventory(sample, now, Nothing) Then Return
+        If _transit IsNot Nothing AndAlso Await DockShambalaMap(sample, now) Then Return
         If _coveredStep IsNot Nothing AndAlso HandleCoveredGroundStep(sample, now) Then Return
         Dim previousPhase = _returnState.Phase
         Dim prompt = If((_returnState.FollowingOrdinaryRespawn OrElse WaitingForWaypoint) AndAlso sample.OrdinaryDeathPrompt, CType(True, Boolean?), sample.Prompt)
-        Dim action = _returnState.Observe(_returnPlan, now, sample.Character, sample.Hp, prompt, sample.Position, sample.MapName, sample.CapturedAt)
+        Dim position = sample.Position
+        If WaitingForWaypoint AndAlso AwaitingShambalaLanding() AndAlso sample.MapName = ShambalaRoute.MapName AndAlso
+            Not ClearShambalaLanding(sample) Then position = Nothing
+        Dim action = _returnState.Observe(_returnPlan, now, sample.Character, sample.Hp, prompt, position, sample.MapName, sample.CapturedAt)
         Select Case action
             Case RespawnAction.ClickRespawn
                 RaiseEvent CharacterDeathConfirmed()
@@ -633,7 +693,7 @@ Partial Friend NotInheritable Class MapNavigator
                     RaiseEvent RespawnRequested()
                 End If
             Case RespawnAction.StartRoute
-                If Not SetRouteSteering(sample.Character, _returnState.ActiveMap, _returnState.ActiveRoute, _useKeys.Checked) Then Return
+                If Not SetRouteSteering(sample.Character, _returnState.ActiveMap, _returnState.ActiveRoute, UsesKeys(_returnState.ActiveMap)) Then Return
                 _stepFrom = Nothing
                 Dim leg = _returnState.ActiveRoute.WalkingWaypoints()
                 _recordedLegOrigin = leg.First()
@@ -647,6 +707,10 @@ Partial Friend NotInheritable Class MapNavigator
             Case RespawnAction.WaitForSavedSpawn
                 RaiseEvent LivingRespawnConfirmed(sample.Character)
             Case RespawnAction.ReachedWaypoint
+                If AwaitingShambalaLanding() Then
+                    FinishShambalaLanding()
+                    Return
+                End If
                 _recordedLegOrigin = _targets.Dequeue()
                 If _targets.Count = 0 Then
                     _targets = Nothing
@@ -668,6 +732,7 @@ Partial Friend NotInheritable Class MapNavigator
 
     Private Sub WatchNextWaypoint(now As Long, Optional restartOrigin As MapPoint? = Nothing, Optional reason As String = "")
         Dim radius = If(_targets.Count = 1, 0.0, ArrivalRadius)
+        If AwaitingShambalaLanding() Then radius = ShambalaRoute.LandingRadius
         _returnState.WaitForWaypoint(_targets.Peek(), radius, now, restartOrigin, reason)
         _notice.Text = RecoveryNotice
         _timer.Start()
@@ -682,7 +747,7 @@ Partial Friend NotInheritable Class MapNavigator
         Dim remaining = _targets
         Halt(reason)
         _targets = remaining
-        If Not SetRouteSteering(_playbackOwner, _returnState.ActiveMap, _returnState.ActiveRoute, _useKeys.Checked) Then Return
+        If Not SetRouteSteering(_playbackOwner, _returnState.ActiveMap, _returnState.ActiveRoute, UsesKeys(_returnState.ActiveMap)) Then Return
         WatchNextWaypoint(now, reason:=reason)
     End Sub
 
@@ -704,14 +769,17 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         Halt("")
         _returnState.RestoreRouteIdentity(character, mapName, path)
-        If Not SetRouteSteering(character, mapName, path, _useKeys.Checked) Then
+        If Not SetRouteSteering(character, mapName, path, UsesKeys(mapName)) Then
             HaltReturn(_notice.Text)
             Return False
         End If
         _targets = New Queue(Of MapPoint)(points.Skip(index))
+        Dim afterPortal = _transit IsNot Nothing AndAlso index > points.IndexOf(ShambalaRoute.Landing)
+        If afterPortal Then _transit = Nothing
         BeginPlaybackTrail(mapName, path.Route, character)
         If origin.HasValue Then
             If index > 0 AndAlso (ReturnMap.OnWalkingLeg(points(index - 1), waypoint, origin.Value) OrElse
+                (afterPortal AndAlso points(index - 1) = ShambalaRoute.Landing AndAlso ShambalaRoute.AtLanding(origin.Value)) OrElse
                 (index = 1 AndAlso _roadSteering IsNot Nothing AndAlso _roadSteering.InTownApproach(origin.Value))) Then
                 _recordedLegOrigin = points(index - 1)
             Else

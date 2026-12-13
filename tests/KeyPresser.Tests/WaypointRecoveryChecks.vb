@@ -6,6 +6,8 @@ Imports TantraBot
 Friend Module WaypointRecoveryChecks
     Private Const Members As BindingFlags = BindingFlags.Instance Or BindingFlags.NonPublic
     Private Const CharacterName As String = "RouteTest"
+    Private Const ShambalaCharacter As String = "xCOSMICGAROUx"
+    Private Const ShambalaSlot As Integer = 2
     Private Const MapName As String = RespawnPlan.BuiltInMap
     Private ReadOnly Spawn As New Point(100, 100)
     Private ReadOnly Turn As New Point(110, 100)
@@ -16,21 +18,35 @@ Friend Module WaypointRecoveryChecks
         Inherits Form
         Friend ReadOnly Nav As MapNavigator
         Friend ReadOnly Plan As RespawnPlan
+        Friend ActiveCharacter As String
         Friend Clock As Long = Environment.TickCount64
         Friend Clicks As Integer
+        Friend MapPanel As New Rectangle(510, 0, 514, 520)
+        Friend MapDrags As Integer
+        Friend MapKeys As Integer
+        Friend MapReleases As Integer
+        Friend PollMap As Boolean
+        Friend ManualContinuity As Boolean?
+        Friend IgnoreMapDrag As Boolean
+        Private _dragging As Boolean
         Friend ReadOnly GroundClicks As New List(Of Point)
         Private ReadOnly _reading As Type = GetType(MapNavigator).GetNestedType("NavigationReading", BindingFlags.NonPublic)
 
-        Friend Sub New()
+        Friend Sub New(Optional owner As String = CharacterName, Optional slotNumber As Integer = 3,
+                       Optional sharedFolder As String = Nothing)
+            ActiveCharacter = owner
             ClientSize = MapNavigator.GameSize
-            Dim slot As New LauncherWindowNumbering.NumberedLauncher With {.Number = 3, .Handle = Handle, .Pid = Environment.ProcessId}
-            Dim directory = IO.Path.Combine(IO.Path.GetTempPath(), "NeoBot-waypoint-" & Guid.NewGuid().ToString("N"))
-            Nav = New MapNavigator(slot, IO.Path.Combine(directory, "map-3.json"), Function() False)
-            Nav.BindReturn(Function() True, Function() Rectangle.Empty, Function() 0, Function() False, Function() True, Function() CharacterName)
+            Dim slot As New LauncherWindowNumbering.NumberedLauncher With {.Number = slotNumber, .Handle = Handle, .Pid = Environment.ProcessId}
+            Dim directory = If(sharedFolder, IO.Path.Combine(IO.Path.GetTempPath(), "NeoBot-waypoint-" & Guid.NewGuid().ToString("N")))
+            Dim library = If(sharedFolder Is Nothing, Nothing, New FarmRouteStore.SharedRoutes(directory))
+            Nav = New MapNavigator(slot, IO.Path.Combine(directory, $"map-{slotNumber}.json"), Function() False, Function() False, library)
+            Nav.BindReturn(Function() True, Function() Rectangle.Empty, Function() 0, Function() False, Function() True, Function() ActiveCharacter)
             Plan = DirectCast(GetType(MapNavigator).GetField("_returnPlan", Members).GetValue(Nav), RespawnPlan)
-            Plan.Route = {Spawn, Turn, Checkpoint, Farm}.ToList()
+            If library Is Nothing Then
+                Plan.Route = {Spawn, Turn, Checkpoint, Farm}.ToList()
+                Plan.FarmRadius = 4
+            End If
             Plan.Enabled = True
-            Plan.FarmRadius = 4
             Plan.ResumeHp = 65
         End Sub
 
@@ -55,10 +71,16 @@ Friend Module WaypointRecoveryChecks
             Return restored
         End Function
 
+        Friend Sub ObserveShambala(position As Point, Optional portal As PortalView = PortalView.None, Optional hp As Integer = 85,
+                                   Optional capturedAt As Long? = Nothing)
+            Observe(position, hp, ActiveCharacter, ShambalaRoute.MapName, portal:=portal, capturedAt:=capturedAt)
+        End Sub
+
         Friend Sub Observe(position As Point?, Optional hp As Integer = 85, Optional character As String = CharacterName,
-                           Optional map As String = MapName, Optional age As Long = 0, Optional prompt As Boolean = False)
-            Dim road = Not String.IsNullOrEmpty(character) AndAlso Plan.ForMap(map)?.RoadOwner = character
-            If road Then
+                           Optional map As String = MapName, Optional age As Long = 0, Optional prompt As Boolean = False,
+                           Optional portal As PortalView = PortalView.None, Optional capturedAt As Long? = Nothing)
+            Dim fullFrame = map = ShambalaRoute.MapName OrElse FarmRoadSteering.IsRoad(map, Plan.ForMap(map))
+            If fullFrame Then
                 ' Road clicks recheck the real time after dispatch. A mock frame
                 ' must be newer than the handoff without being in the future.
                 If Not Threading.SpinWait.SpinUntil(Function() Environment.TickCount64 > Clock, 1000) Then Throw New TimeoutException()
@@ -67,19 +89,30 @@ Friend Module WaypointRecoveryChecks
                 Clock += 100
             End If
             Dim sample = Activator.CreateInstance(_reading, True)
+            _reading.GetField("Portal").SetValue(sample, portal)
             _reading.GetField("Position").SetValue(sample, position)
             _reading.GetField("Character").SetValue(sample, character)
-            _reading.GetField("MapName").SetValue(sample, map)
+            _reading.GetField("MapName").SetValue(sample, If(MapPanel.IsEmpty, "", map))
             _reading.GetField("Hp").SetValue(sample, hp)
             _reading.GetField("Prompt").SetValue(sample, prompt)
-            _reading.GetField("CapturedAt").SetValue(sample, Clock - age)
-            If road Then
-                _reading.GetField("MapPanel").SetValue(sample, New Rectangle(510, 0, 514, 520))
-                _reading.GetField("MapPanelVisible").SetValue(sample, True)
+            _reading.GetField("CapturedAt").SetValue(sample, capturedAt.GetValueOrDefault(Clock - age))
+            If fullFrame Then
+                _reading.GetField("DisplayPosition").SetValue(sample, position)
+                Dim area = MapNavigator.MapArea
+                area.X = MapPanel.X
+                _reading.GetField("ReadoutArea").SetValue(sample, If(position.HasValue, area, Rectangle.Empty))
+                _reading.GetField("MapPanel").SetValue(sample, MapPanel)
+                _reading.GetField("MapPanelVisible").SetValue(sample, Not MapPanel.IsEmpty)
+                _reading.GetField("CompactMapVisible").SetValue(sample, MapPanel.Size = MapNavigator.CompactMapSize)
                 _reading.GetField("CanRequestMap").SetValue(sample, True)
                 _reading.GetField("InventoryInspected").SetValue(sample, True)
                 GetType(MapNavigator).GetField("_latestReading", Members).SetValue(Nav, sample)
                 GetType(MapNavigator).GetField("_stepAt", Members).SetValue(Nav, Clock - 2100)
+                If PollMap Then GetType(MapNavigator).GetMethod("RequestMapIfNeeded", Members).Invoke(Nav, {sample, Clock})
+            End If
+            If ManualContinuity.HasValue Then
+                ManualContinuity = CBool(GetType(MapNavigator).GetMethod("CheckManualMapContinuity", Members).Invoke(Nav, {sample, Clock}))
+                Return
             End If
             Dim tick = DirectCast(GetType(MapNavigator).GetMethod("HandleReturn", Members).Invoke(Nav, {sample, Clock}), Task)
             While Not tick.IsCompleted
@@ -101,9 +134,22 @@ Friend Module WaypointRecoveryChecks
         End Sub
 
         Protected Overrides Sub WndProc(ByRef message As Message)
-            If message.Msg = &H201 Then
-                Clicks += 1
-                GroundClicks.Add(New Point(message.LParam.ToInt32()))
+            If message.Msg = &H100 AndAlso message.WParam.ToInt32() = CInt(Keys.M) Then
+                MapKeys += 1
+            ElseIf message.Msg = &H101 AndAlso message.WParam.ToInt32() = CInt(Keys.M) Then
+                MapReleases += 1
+            ElseIf message.Msg = &H201 Then
+                Dim p As New Point(message.LParam.ToInt32())
+                _dragging = p = MapPanel.Location + New Size(92, 7)
+                If _dragging Then
+                    MapDrags += 1
+                Else
+                    Clicks += 1
+                    GroundClicks.Add(p)
+                End If
+            ElseIf message.Msg = &H202 AndAlso _dragging Then
+                If Not IgnoreMapDrag Then MapPanel.Location = New Point(message.LParam.ToInt32()) - New Size(92, 7)
+                _dragging = False
             End If
             MyBase.WndProc(message)
         End Sub
@@ -117,6 +163,7 @@ Friend Module WaypointRecoveryChecks
     Friend Sub Run(check As Action(Of Boolean, String))
         CheckJinaRoad(check)
         CheckMandaraRoad(check)
+        CheckShambalaRoad(check)
         CheckStalledKeyboard(check)
         CheckRestartOrigin(check)
         CheckSavedGap(check)
@@ -149,7 +196,355 @@ Friend Module WaypointRecoveryChecks
         CheckInterruptions(check)
     End Sub
 
+    Private Sub CheckShambalaReturn(check As Action(Of Boolean, String), character As String, slotNumber As Integer)
+        Dim route = ShambalaRoute.Waypoints()
+        Dim gate = ShambalaRoute.Entry, landing = ShambalaRoute.Landing
+        Dim secondWalk = route.Skip(route.IndexOf(landing) + 1).ToArray()
+        Using game As New Game(character, slotNumber)
+            game.Plan.OtherMaps(ShambalaRoute.MapName) = ShambalaRoute.Create()
+            game.State.AwaitOrdinaryRespawn(character, game.Clock)
+            game.ObserveShambala(ShambalaRoute.Spawn)
+            game.ObserveShambala(ShambalaRoute.Spawn)
+            check(game.Nav.ReturningToFarm AndAlso game.Remaining.SequenceEqual(route.Skip(1)) AndAlso game.Clicks = 0,
+                  "Two verified Shambala spawn readings queue both walks and the portal in order")
+            For Each p In route.TakeWhile(Function(point) point <> gate)
+                game.ObserveShambala(p)
+                If game.MapDrags > 0 AndAlso p = New Point(92, 510) Then
+                    game.ObserveShambala(p)
+                    game.ObserveShambala(p)
+                End If
+            Next
+            check(game.MapDrags = 1 AndAlso game.MapPanel.Location = Point.Empty,
+                  "The final town approach moves the map left before the portal opens and keeps it there")
+            Dim before = game.Clicks
+            check(before > 0 AndAlso game.Remaining.FirstOrDefault() = gate AndAlso game.Nav.BlocksCombat,
+                  "Town movement uses background clicks and keeps the exact 78/513 portal pending")
+
+            game.ObserveShambala(gate)
+            game.ObserveShambala(New Point(79, 513))
+            check(game.Clicks = before AndAlso game.Remaining.SequenceEqual(route.Skip(route.IndexOf(gate))),
+                  "Drifting off the pad before selection requeues the portal approach and preserves the river route")
+
+            ' The cursor passes over a paid row before the free destination in the recording.
+            game.ObserveShambala(gate, PortalView.Blocked)
+            game.ObserveShambala(gate, PortalView.Destination)
+            game.ObserveShambala(gate, PortalView.Blocked)
+            game.ObserveShambala(gate, PortalView.Destination)
+            game.ObserveShambala(gate, PortalView.Destination, capturedAt:=game.Clock)
+            check(game.Clicks = before AndAlso game.Nav.BlocksCombat,
+                  "An obscured portal resets selection and a duplicate frame cannot confirm the free row")
+            game.ObserveShambala(gate, PortalView.Destination)
+            check(game.Clicks = before + 1 AndAlso game.GroundClicks.LastOrDefault() = ShambalaPortalReader.Target,
+                  "Two fresh matching destination readings select only the first row")
+            game.ObserveShambala(gate, PortalView.Destination)
+            game.ObserveShambala(gate, PortalView.Destination)
+            game.ObserveShambala(gate)
+            game.ObserveShambala(New Point(79, 513))
+            check(game.GroundClicks.Skip(before).SequenceEqual({ShambalaPortalReader.Target}) AndAlso game.Nav.BlocksCombat AndAlso
+                  game.Remaining.FirstOrDefault() = landing,
+                  "A lingering portal and a delayed jump receive exactly one Entrada a Shambala click")
+            game.ObserveShambala(landing)
+            game.ObserveShambala(landing, capturedAt:=game.Clock)
+            check(game.Clicks = before + 1 AndAlso game.Nav.BlocksCombat AndAlso game.Remaining.Contains(landing),
+                  "A repeated 171/369 capture cannot clear the landing or start movement")
+            game.ObserveShambala(landing)
+            check(game.Clicks = before + 1 AndAlso game.Remaining.SequenceEqual(secondWalk) AndAlso
+                  game.State.Phase = RespawnPhase.Walking AndAlso game.Nav.BlocksCombat,
+                  "Two fresh landing readings discard town movement and preserve the entire river bend")
+            game.ObserveShambala(landing)
+            check(game.Clicks = before + 2 AndAlso game.GroundClicks.LastOrDefault() <> ShambalaPortalReader.Target,
+                  "The next frame sends a fresh background step from the landing")
+            For Each p In secondWalk
+                game.ObserveShambala(p)
+            Next
+            Dim arrived = game.Clicks
+            game.ObserveShambala(ShambalaRoute.Farm, hp:=40)
+            game.ObserveShambala(ShambalaRoute.Farm)
+            check(game.Remaining.Length = 0 AndAlso game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat,
+                  "The exact Shambala farm at 132/325 still requires two healthy readings")
+            game.ObserveShambala(ShambalaRoute.Farm)
+            check(Not game.Nav.BlocksCombat AndAlso game.Clicks = arrived AndAlso
+                  game.GroundClicks.Where(Function(p) p = ShambalaPortalReader.Target).Count() = 1,
+                  $"{character} in Game {slotNumber} resumes combat at the farm after exactly one portal click")
+        End Using
+    End Sub
+
+    Friend Sub CheckShambalaRoad(check As Action(Of Boolean, String))
+        CheckShambalaSpawn(check)
+        CheckShiftedLanding(check)
+        CheckShambalaReturn(check, ShambalaCharacter, ShambalaSlot)
+        CheckShambalaReturn(check, CharacterName, 6)
+        CheckCoveredPortal(check)
+        CheckMapOverPortal(check)
+
+        Dim gate = ShambalaRoute.Entry
+        For Each interruption In {"Stop", "character change", "ordinary gap"}
+            Using game As New Game(ShambalaCharacter, ShambalaSlot)
+                game.MapPanel.Location = Point.Empty
+                Dim path = ShambalaRoute.Create()
+                If interruption = "ordinary gap" Then
+                    path.RoadOwner = Nothing
+                    path.SpawnRadius = 15
+                End If
+                game.Plan.OtherMaps(ShambalaRoute.MapName) = path
+                Dim restored = game.Restore(gate, ShambalaCharacter, ShambalaRoute.MapName)
+                DirectCast(GetType(MapNavigator).GetField("_timer", Members).GetValue(game.Nav), Timer).Stop()
+                game.ObserveShambala(gate)
+                game.ObserveShambala(gate)
+                game.ObserveShambala(gate, PortalView.Destination)
+                Select Case interruption
+                    Case "Stop"
+                        game.Nav.Halt("Stopped.")
+                    Case "character change"
+                        game.ActiveCharacter = "OtherPlayer"
+                        game.ObserveShambala(gate, PortalView.Destination)
+                        game.ActiveCharacter = ShambalaCharacter
+                End Select
+                game.ObserveShambala(gate, PortalView.Destination)
+                game.ObserveShambala(gate, PortalView.Destination)
+                check(restored AndAlso game.Clicks = 0 AndAlso game.Nav.BlocksCombat AndAlso
+                      If(interruption = "ordinary gap", game.Nav.WaitingForWaypoint, Not game.Nav.ReturningToFarm),
+                      $"Shambala {interruption} cannot authorize a portal click after a restart")
+            End Using
+        Next
+    End Sub
+
+    Private Sub CheckShambalaSpawn(check As Action(Of Boolean, String))
+        Dim actual As New Point(129, 512), first As New Point(115, 512)
+        Using game As New Game(ShambalaCharacter, ShambalaSlot)
+            game.Plan.OtherMaps(ShambalaRoute.MapName) = ShambalaRoute.Create()
+            game.State.AwaitOrdinaryRespawn(ShambalaCharacter, game.Clock)
+            game.ObserveShambala(actual)
+            game.ObserveShambala(actual, capturedAt:=game.Clock)
+            check(game.State.Phase = RespawnPhase.AwaitSpawn AndAlso game.Clicks = 0,
+                  "A duplicate 129/512 frame cannot start the Shambala return")
+            game.ObserveShambala(actual)
+            check(game.Nav.ReturningToFarm AndAlso game.Remaining.FirstOrDefault() = first AndAlso game.Clicks = 0,
+                  "Two live 129/512 readings start the recorded Shambala approach without a manual move")
+            game.ObserveShambala(actual)
+            game.ObserveShambala(actual)
+            check(game.GroundClicks.Distinct().Count() = 2 AndAlso game.Nav.BlocksCombat AndAlso game.Remaining.FirstOrDefault() = first,
+                  "A blocked first click at 129/512 tries another direction while holding combat")
+        End Using
+        Using game As New Game(ShambalaCharacter, ShambalaSlot)
+            game.Plan.OtherMaps(ShambalaRoute.MapName) = ShambalaRoute.Create()
+            game.State.AwaitOrdinaryRespawn(ShambalaCharacter, game.Clock)
+            game.ObserveShambala(New Point(143, 512))
+            game.ObserveShambala(New Point(143, 512))
+            check(game.State.Phase = RespawnPhase.AwaitSavedSpawn AndAlso game.Clicks = 0,
+                  "The extra room for a moving character does not expand the confirmed spawn area")
+            game.ObserveShambala(New Point(142, 512))
+            game.ObserveShambala(New Point(142, 512))
+            check(game.Nav.ReturningToFarm AndAlso game.Remaining.FirstOrDefault() = first,
+                  "The Shambala spawn at 20 units starts after two fresh readings while 21 units is rejected")
+        End Using
+        Using game As New Game(ShambalaCharacter, ShambalaSlot)
+            game.Plan.OtherMaps(ShambalaRoute.MapName) = ShambalaRoute.Create()
+            Dim restored = game.Restore(first, ShambalaCharacter, ShambalaRoute.MapName, actual)
+            DirectCast(GetType(MapNavigator).GetField("_timer", Members).GetValue(game.Nav), Timer).Stop()
+            game.ObserveShambala(actual)
+            game.ObserveShambala(actual)
+            game.ObserveShambala(actual)
+            check(restored AndAlso game.Nav.ReturningToFarm AndAlso game.Clicks = 1 AndAlso game.Remaining.FirstOrDefault() = first,
+                  "A restart at 129/512 resumes the saved first Shambala checkpoint")
+        End Using
+    End Sub
+
+    Private Sub CheckShiftedLanding(check As Action(Of Boolean, String))
+        Dim landing = ShambalaRoute.Landing, first As New Point(165, 364)
+        Dim edge = landing + New Size(12, 16), outside = landing + New Size(13, 16)
+        Using game As New Game(ShambalaCharacter, ShambalaSlot)
+            game.Plan.OtherMaps(ShambalaRoute.MapName) = ShambalaRoute.Create()
+            game.Restore(landing, ShambalaCharacter, ShambalaRoute.MapName)
+            DirectCast(GetType(MapNavigator).GetField("_timer", Members).GetValue(game.Nav), Timer).Stop()
+            GetType(MapNavigator).GetField("_manualMap", Members).SetValue(game.Nav, ShambalaRoute.MapName)
+            GetType(MapNavigator).GetField("_manualWalkOwner", Members).SetValue(game.Nav, ShambalaCharacter)
+            GetType(MapNavigator).GetField("_lastManualWalkPoint", Members).SetValue(game.Nav, ShambalaRoute.Entry)
+            game.ManualContinuity = False
+            game.Observe(Nothing, character:=ShambalaCharacter, map:=ShambalaRoute.MapName)
+            game.ObserveShambala(outside)
+            game.ObserveShambala(outside)
+            check(Not game.ManualContinuity.Value, "A manual walk after a hidden map rejects an out-of-range teleport")
+            game.ObserveShambala(edge)
+            game.ObserveShambala(edge)
+            check(game.ManualContinuity.Value, "A manual walk recognizes the 20-unit landing after a hidden map")
+        End Using
+        For Each pending In {landing, first}
+            Using game As New Game(ShambalaCharacter, ShambalaSlot)
+                game.Plan.OtherMaps(ShambalaRoute.MapName) = ShambalaRoute.Create()
+                Dim restored = game.Restore(pending, ShambalaCharacter, ShambalaRoute.MapName, edge)
+                DirectCast(GetType(MapNavigator).GetField("_timer", Members).GetValue(game.Nav), Timer).Stop()
+                If pending = landing Then
+                    game.ObserveShambala(outside)
+                    game.ObserveShambala(outside)
+                    game.ObserveShambala(edge, PortalView.Destination)
+                    game.ObserveShambala(edge, PortalView.Destination)
+                    check(game.Nav.WaitingForWaypoint AndAlso game.Clicks = 0, "A restart cannot accept a distant or menu-covered landing")
+                End If
+                game.ObserveShambala(edge)
+                game.ObserveShambala(edge, capturedAt:=game.Clock)
+                check(game.Nav.WaitingForWaypoint AndAlso game.Clicks = 0, "A repeated landing image cannot restore the river walk")
+                game.ObserveShambala(edge)
+                check(restored AndAlso game.Nav.ReturningToFarm AndAlso game.Remaining.FirstOrDefault() = first AndAlso game.Clicks = 0,
+                      $"A 20-unit diagonal landing resumes after a restart with {pending} pending")
+                game.ObserveShambala(edge)
+                check(game.Clicks = 1 AndAlso game.GroundClicks.Last() <> ShambalaPortalReader.Target,
+                      "The first river movement uses the actual landing without selecting the portal again")
+            End Using
+        Next
+    End Sub
+
+    Private Sub CheckCoveredPortal(check As Action(Of Boolean, String))
+        Dim pad As New Point(82, 511)
+        For Each ignore In {False, True}
+            Using game As New Game(ShambalaCharacter, ShambalaSlot)
+                game.Plan.OtherMaps(ShambalaRoute.MapName) = ShambalaRoute.Create()
+                game.MapPanel.Location = Point.Empty
+                game.State.AwaitOrdinaryRespawn(ShambalaCharacter, game.Clock)
+                game.ObserveShambala(ShambalaRoute.Spawn)
+                For Each p In ShambalaRoute.Waypoints().TakeWhile(Function(pt) pt <> ShambalaRoute.Entry)
+                    game.ObserveShambala(p)
+                Next
+                Dim before = game.Clicks
+                game.MapPanel.X = 510
+                game.IgnoreMapDrag = ignore
+                Dim hidden As Action = Sub() game.Observe(Nothing, character:=ShambalaCharacter,
+                    map:=ShambalaRoute.MapName, portal:=PortalView.Destination)
+                hidden()
+                check(game.MapDrags = 1 AndAlso game.Clicks = before AndAlso game.Nav.BlocksCombat AndAlso
+                      game.Remaining.FirstOrDefault() = ShambalaRoute.Entry, "Hidden portal digits authorize just the map header drag")
+                If ignore Then
+                    hidden()
+                    hidden()
+                    check(game.MapDrags = 1 AndAlso game.Clicks = before AndAlso game.MapPanel.X = 510,
+                          "Ignored drag does not spam input, assume coordinates or select a destination")
+                    game.IgnoreMapDrag = False
+                    Threading.Thread.Sleep(1600)
+                    hidden()
+                    check(game.MapDrags = 2 AndAlso game.MapPanel.Location = Point.Empty AndAlso game.Clicks = before,
+                          "A missed Shambala drag retries only the header after the cooldown")
+                    Continue For
+                End If
+                game.ObserveShambala(pad, PortalView.Destination, capturedAt:=game.Clock)
+                check(game.Remaining.FirstOrDefault() = ShambalaRoute.Entry AndAlso game.Clicks = before,
+                      "A left-side reading from before the drag completed cannot consume the portal approach")
+                game.ObserveShambala(pad, PortalView.Destination)
+                game.ObserveShambala(pad, PortalView.Destination, capturedAt:=game.Clock)
+                check(game.MapPanel.Location = Point.Empty AndAlso game.Clicks = before,
+                      "A repeated left-docked 82/511 frame cannot authorize the free row")
+                game.ObserveShambala(New Point(84, 511), PortalView.Destination)
+                game.ObserveShambala(New Point(84, 511), PortalView.Destination)
+                check(game.Clicks = before, "A menu beyond the portal trigger area cannot authorize a click")
+                game.ObserveShambala(pad, PortalView.Destination)
+                game.ObserveShambala(pad, PortalView.Destination)
+                game.ObserveShambala(pad, PortalView.Destination)
+                check(game.GroundClicks.Skip(before).SequenceEqual({ShambalaPortalReader.Target}) AndAlso
+                      Not game.MapPanel.Contains(ShambalaPortalReader.Target) AndAlso game.Remaining.FirstOrDefault() = ShambalaRoute.Landing,
+                      "The early menu at 82/511 receives just one free-row click outside the parked map")
+                Dim outside = ShambalaRoute.Landing + New Size(21, 0)
+                Dim edge = ShambalaRoute.Landing + New Size(20, 0)
+                game.ObserveShambala(outside)
+                game.ObserveShambala(outside)
+                game.ObserveShambala(edge)
+                game.ObserveShambala(edge, capturedAt:=game.Clock)
+                check(game.Remaining.FirstOrDefault() = ShambalaRoute.Landing AndAlso game.Clicks = before + 1,
+                      "A 21-unit landing and duplicate boundary frame cannot advance or reclick the portal")
+                game.ObserveShambala(edge)
+                check(game.Clicks = before + 1 AndAlso game.Remaining.FirstOrDefault() = New Point(165, 364),
+                      "After the 82/511 jump, a landing 20 units away resumes at the first river waypoint")
+                game.ObserveShambala(edge)
+                check(game.Clicks = before + 2 AndAlso game.GroundClicks.Last() <> ShambalaPortalReader.Target,
+                      "A 191/369 landing produces a fresh river step")
+            End Using
+        Next
+    End Sub
+
+    Private Sub CheckMapOverPortal(check As Action(Of Boolean, String))
+        Dim pad As New Point(82, 512)
+        For Each scenario In {"clear", "readable", "disappeared", "obscured", "changed character", "stop", "stale"}
+            Using game As New Game(ShambalaCharacter, ShambalaSlot)
+                game.Plan.OtherMaps(ShambalaRoute.MapName) = ShambalaRoute.Create()
+                game.MapPanel.Location = Point.Empty
+                game.State.AwaitOrdinaryRespawn(ShambalaCharacter, game.Clock)
+                game.ObserveShambala(ShambalaRoute.Spawn)
+                For Each p In ShambalaRoute.Waypoints().TakeWhile(Function(pt) pt <> New Point(92, 510))
+                    game.ObserveShambala(p)
+                Next
+                Dim before = game.Clicks, remaining = game.Remaining
+                If scenario = "clear" Then game.MapPanel.Location = New Point(2, 1)
+                If scenario = "readable" Then
+                    game.ObserveShambala(pad, PortalView.Destination)
+                    game.ObserveShambala(pad, PortalView.Destination)
+                    check(game.MapKeys = 0 AndAlso game.GroundClicks.Skip(before).SequenceEqual({ShambalaPortalReader.Target}),
+                          "A fully visible portal at 82/512 can finish the last town bend without hiding the map")
+                    Continue For
+                End If
+                game.PollMap = scenario = "clear"
+                game.ObserveShambala(pad, PortalView.MapOverlap)
+                game.ObserveShambala(pad, PortalView.MapOverlap, capturedAt:=game.Clock)
+                If scenario = "clear" Then
+                    check(game.MapKeys = 0 AndAlso game.Clicks = before AndAlso remaining.First() = New Point(92, 510),
+                          "A duplicate 82/512 read cannot hide the map or skip the pending town bend")
+                End If
+                game.ObserveShambala(pad, PortalView.MapOverlap)
+                game.ObserveShambala(pad, PortalView.MapOverlap)
+                If scenario = "clear" Then
+                    check(game.MapKeys = 1 AndAlso game.MapReleases = 1 AndAlso game.Clicks = before AndAlso
+                          game.Remaining.SequenceEqual(remaining) AndAlso game.Nav.BlocksCombat,
+                          "Two covered 82/512 readings request one background M and no portal or ground click")
+                End If
+                game.MapPanel = Rectangle.Empty
+                Dim hidden As Action(Of PortalView, String, Long?) =
+                    Sub(menu, owner, stamp) game.Observe(Nothing, character:=owner, map:=ShambalaRoute.MapName, portal:=menu, capturedAt:=stamp)
+                hidden(PortalView.Destination, ShambalaCharacter, Nothing)
+                hidden(PortalView.Destination, ShambalaCharacter, game.Clock)
+                If scenario = "clear" Then
+                    check(game.Clicks = before AndAlso game.Remaining.SequenceEqual(remaining),
+                          "A single unobstructed menu frame cannot authorize a click while X/Y is hidden")
+                End If
+                Select Case scenario
+                    Case "disappeared"
+                        hidden(PortalView.None, ShambalaCharacter, Nothing)
+                    Case "obscured"
+                        hidden(PortalView.Blocked, ShambalaCharacter, Nothing)
+                    Case "changed character"
+                        ' Even matching HUD and window identities cannot inherit another walk's pending selection.
+                        game.ActiveCharacter = "OtherPlayer"
+                        hidden(PortalView.Destination, game.ActiveCharacter, Nothing)
+                        game.ActiveCharacter = ShambalaCharacter
+                    Case "stop"
+                        game.Nav.Halt("Stopped.")
+                    Case "stale"
+                        hidden(PortalView.Destination, ShambalaCharacter, game.Clock - 2000)
+                End Select
+                hidden(PortalView.Destination, ShambalaCharacter, Nothing)
+                hidden(PortalView.Destination, ShambalaCharacter, Nothing)
+                If scenario <> "clear" Then
+                    check(game.MapKeys = 1 AndAlso game.Clicks = before, $"Portal overlap cannot authorize a delayed click after {scenario}")
+                    Continue For
+                End If
+                check(game.MapKeys = 1 AndAlso game.GroundClicks.Skip(before).SequenceEqual({ShambalaPortalReader.Target}) AndAlso
+                      game.Remaining.FirstOrDefault() = ShambalaRoute.Landing AndAlso game.Nav.BlocksCombat,
+                      "Two unobstructed menu frames select the free row once and preserve the landing")
+                hidden(PortalView.None, ShambalaCharacter, Nothing)
+                game.MapPanel = New Rectangle(New Point(848, 0), MapNavigator.CompactMapSize)
+                hidden(PortalView.None, ShambalaCharacter, Nothing)
+                hidden(PortalView.None, ShambalaCharacter, Nothing)
+                check(game.MapKeys = 3 AndAlso game.MapReleases = 3 AndAlso game.Clicks = before + 1,
+                      "After the portal click M reopens the map through compact to expanded without another selection")
+                game.MapPanel = New Rectangle(0, 0, 514, 520)
+                For i = 1 To 5
+                    game.ObserveShambala(ShambalaRoute.Landing)
+                    If game.Remaining.FirstOrDefault() <> ShambalaRoute.Landing Then Exit For
+                Next
+                check(game.Remaining.FirstOrDefault() = New Point(165, 364) AndAlso game.Clicks = before + 1,
+                      "The restored map confirms the landing before the river walk")
+            End Using
+        Next
+    End Sub
+
     Friend Sub CheckMandaraRoad(check As Action(Of Boolean, String))
+        CheckSharedSpawn(check, CharacterName, 6, MapName, New Point(494, 190), New Point(331, 166), 60)
         Using game As New Game()
             Dim origin As New Point(494, 190), first As New Point(496, 174), farm As New Point(331, 166)
             game.Plan.Route = MandaraRoadChecks.RecordedRoute()
@@ -183,6 +578,7 @@ Friend Module WaypointRecoveryChecks
     End Sub
 
     Friend Sub CheckJinaRoad(check As Action(Of Boolean, String))
+        CheckSharedSpawn(check, ShambalaCharacter, ShambalaSlot, RespawnPlan.JinaMap, New Point(335, 819), New Point(193, 819), 55)
         Using game As New Game()
             Const jina As String = RespawnPlan.JinaMap
             Dim start As New Point(334, 820), goal As New Point(193, 819)
@@ -258,6 +654,57 @@ Friend Module WaypointRecoveryChecks
             check(game.State.Phase = RespawnPhase.Paused AndAlso game.Clicks = count AndAlso game.Nav.BlocksCombat,
                   "A character change cancels Jina retries even if the previous name reappears")
         End Using
+    End Sub
+
+    Private Sub CheckSharedSpawn(check As Action(Of Boolean, String), character As String, slotNumber As Integer,
+                                 routeName As String, start As Point, goal As Point, degrees As Integer)
+        Dim scenario = $"{character} in Game {slotNumber} on {routeName}"
+        Dim folder = IO.Directory.CreateTempSubdirectory("NeoBot-shared-")
+        Try
+            Using game As New Game(character, slotNumber, folder.FullName)
+                Dim local = New FarmRouteStore(IO.Path.Combine(folder.FullName, $"return-{slotNumber}.json"))
+                check(IO.File.Exists(IO.Path.Combine(folder.FullName, "routes", "shared", $"route-{routeName}.json")) AndAlso
+                      Not IO.File.Exists(local.RoutePath(routeName)) AndAlso game.Plan.ForMap(routeName)?.RoadOwner = FarmRoadSteering.SharedRoad,
+                      $"{scenario} loads the shared road without a private route")
+
+                game.Nav.PrepareRespawnRecording(character)
+                DirectCast(GetType(MapNavigator).GetField("_timer", Members).GetValue(game.Nav), Timer).Stop()
+                game.Nav.BeginRespawnRecording(character)
+                game.PollMap = True
+                For Each panelRect As Rectangle In {Rectangle.Empty, New Rectangle(New Point(848, 0), MapNavigator.CompactMapSize)}
+                    game.MapPanel = panelRect
+                    game.Observe(Nothing, character:=character, map:=routeName)
+                    game.Observe(Nothing, character:=character, map:=routeName)
+                Next
+                check(game.MapKeys = 2 AndAlso game.MapReleases = 2 AndAlso game.Nav.CheckingSpawn AndAlso game.Clicks = 0,
+                      $"{scenario} opens the map after death and waits for expanded coordinates")
+
+                Dim current = start
+                game.MapPanel = New Rectangle(510, 0, 514, 520)
+                game.Observe(current, character:=character, map:=routeName)
+                game.Observe(current, character:=character, map:=routeName)
+                Dim road = DirectCast(GetType(MapNavigator).GetField("_roadSteering", Members).GetValue(game.Nav), FarmRoadSteering)
+                check(game.State.ActiveMap = routeName AndAlso road?.Owner = character AndAlso game.Clicks = 0 AndAlso
+                      game.Remaining.LastOrDefault() = goal, $"{scenario} starts the correct road after two readings at {start}")
+                If road Is Nothing Then Return
+                For i = 1 To 55
+                    Dim before = game.Clicks
+                    game.Observe(current, character:=character, map:=routeName)
+                    If game.Clicks = before Then Exit For
+                    current = JinaCameraChecks.Landing(current, game.GroundClicks.Last(), degrees * Math.PI / 180)
+                Next
+                check(current = goal AndAlso game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat,
+                      $"{scenario} reaches the exact farm at {goal} from {start} (last {current})")
+                game.Observe(current, character:=character, map:=routeName)
+                game.Observe(current, character:=character, map:=routeName)
+                check(Not game.Nav.BlocksCombat AndAlso game.State.Phase = RespawnPhase.Monitoring,
+                      $"{scenario} resumes combat after healthy readings at the farm")
+                check(Not game.Nav.RestoreInterruptedWaypoint("OtherPlayer", routeName, goal),
+                      $"{scenario} rejects a shared road handoff for another character")
+            End Using
+        Finally
+            folder.Delete(recursive:=True)
+        End Try
     End Sub
 
     Private Sub CheckStalledKeyboard(check As Action(Of Boolean, String))
@@ -372,14 +819,14 @@ Friend Module WaypointRecoveryChecks
             Try
                 game.Plan.MandaraRoadOwner = CharacterName
                 Dim saved = game.Nav.SaveRecordedFarmRoute(MapName, path) AndAlso game.Nav.SaveRecordedFarmRoute(RespawnPlan.JinaMap, path)
-                Dim stored = System.Text.Json.JsonSerializer.Deserialize(Of RespawnPlan)(IO.File.ReadAllText(planFile))
+                Dim stored = New FarmRouteStore(planFile).Load()
                 check(stored.MandaraRoadOwner Is Nothing, "A replacement route does not inherit Mandara road steering")
                 check(saved AndAlso {MapName, RespawnPlan.JinaMap}.All(Function(name) stored.ForMap(name).HasRoute() AndAlso
                       stored.ForMap(name).HasManualGaps AndAlso stored.ForMap(name).Route.SequenceEqual(path)),
                       "Saving and reloading Mandara and Jina preserves only the observed gap endpoints for both maps")
             Finally
-                IO.File.Delete(planFile)
-                If IO.Directory.Exists(IO.Path.GetDirectoryName(planFile)) Then IO.Directory.Delete(IO.Path.GetDirectoryName(planFile))
+                Dim testDir = IO.Path.GetDirectoryName(planFile)
+                If IO.Directory.Exists(testDir) AndAlso IO.Path.GetFileName(testDir).StartsWith("NeoBot-waypoint-") Then IO.Directory.Delete(testDir, recursive:=True)
             End Try
         End Using
     End Sub

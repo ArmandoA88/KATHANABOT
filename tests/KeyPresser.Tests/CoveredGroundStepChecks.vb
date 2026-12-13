@@ -135,7 +135,8 @@ Friend Module CoveredGroundStepChecks
         For Each scenario In {"Jina", "manual", "ignored drag", "death while waiting", "changed map", "moved while redrawing", "obstructed", "inventory over parked label", "GM notice over parked label", "parked Jina correction", "blocked Jina correction", "alternating road"}
             Using game As New GroundWindow With {.ClientSize = MapNavigator.GameSize, .FormBorderStyle = FormBorderStyle.None}
                 Dim slot As New LauncherWindowNumbering.NumberedLauncher With {.Number = 1, .Handle = game.Handle, .Pid = Environment.ProcessId}
-                Using nav As New MapNavigator(slot, IO.Path.Combine(IO.Path.GetTempPath(), Guid.NewGuid().ToString() & ".json"), Function() True)
+                Dim modifierHeld = False
+                Using nav As New MapNavigator(slot, IO.Path.Combine(IO.Path.GetTempPath(), Guid.NewGuid().ToString() & ".json"), Function() True, Function() modifierHeld)
                     nav.BindReturn(Function() True, Function() game.Hud, Function() 0, Function() False, Function() True, Function() "Test")
                     Dim kind = GetType(MapNavigator), state = DirectCast(kind.GetField("_returnState", Members).GetValue(nav), RespawnState)
                     Dim path As New ReturnMap With {.Route = Road.ToList(), .FarmRadius = 2}
@@ -169,6 +170,13 @@ Friend Module CoveredGroundStepChecks
                         Complete(DirectCast(kind.GetMethod("Advance", Members).Invoke(nav, {game.Position, now, reading}), Task))
                     End Sub
                     game.IgnoreDrag = scenario = "ignored drag"
+                    If scenario = "Jina" Then
+                        modifierHeld = True
+                        advance()
+                        check(game.Drags = 0 AndAlso game.GroundClicks = 0 AndAlso state.Phase = RespawnPhase.Walking,
+                              "A held modifier suspends the covered step without consuming the pending Jina turn")
+                        modifierHeld = False
+                    End If
                     If scenario = "alternating road" Then
                         game.BoundsOfMap.Location = Point.Empty
                         game.Position = New Point(263,816)

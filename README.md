@@ -74,19 +74,21 @@ The tab shows the current target and what NeoBot is doing. While a name filter i
 
 ### Record the walk from respawn to the farming area
 
-Open the character’s numbered tab and select **Farm route**. From **General → Dashboard**, you can also select the character’s row and click **Farm route**.
+Open the character’s numbered tab and select **Farm route**. From **General → Dashboard**, you can also select the character’s row and click **Farm route**. Every character already has the same Mandara, Jina, and Shambala routes. Record a walk only to add or replace a path.
 
 1. Leave **Record my walk after each respawn** checked. For a character already at spawn, click **Record from here** once. Stand still until the first breadcrumb appears. NeoBot finds the map’s X/Y readout automatically in the 1024 × 768 game window, including after you drag the map.
-2. Keep the game unminimized. Starting a recording or following a route opens the large map in that character’s window. From a hidden map, NeoBot presses **M** once for the small map and once more for the large map. It keeps the large map open through the walk and hides it when the route finishes or is stopped. Opening the **Farm route** tab alone leaves the map hidden. NeoBot recognizes Mandara and Jina automatically. For another map, use **Learn map…** while the bot is stopped and mark a fixed label unique to that map.
+2. Keep the game unminimized. Starting a recording or following a route opens the large map in that character’s window. From a hidden map, NeoBot presses **M** once for the small map and once more for the large map. It keeps the large map open through the walk and hides it when the route finishes or is stopped. Opening the **Farm route** tab alone leaves the map hidden. NeoBot recognizes Mandara, Jina, and Shambala automatically. For another map, use **Learn map…** while the bot is stopped and mark a fixed label unique to that map.
 3. Walk to the farming site with the map visible. Each new sampled position adds a dot to the **Farm route** trail. Standing still keeps one dot, and walking back through an earlier spot records the return leg. Recording continues when you switch NeoBot tabs. The floating widget’s statistics line shows your latest X/Y and breadcrumb count.
 4. If the map label or X/Y disappears, keep walking. NeoBot keeps the large map open and skips unreadable or inconsistent readings. When it recognizes the same character and map again, it continues from the next verified position. A gap longer than 30 coordinate units appears as a break in the trail.
-5. At the farming site, stop walking and click **Save farming route** once the endpoint is verified. NeoBot saves the breadcrumbs for that character slot and map. **Cancel recording** keeps the previous save.
+5. At the farming site, stop walking and click **Save farming route** once the endpoint is verified. Saving replaces that map’s path for **all characters**. **Cancel recording** keeps the previous save.
 
 ### Follow a saved route after death
 
-Turn on **Return after death** on the character’s **Farm route** tab. Combat pauses when NeoBot confirms the death notice. **Profile → Auto-respawn on death** controls who clicks **Aceptar**. Whether you click it or NeoBot does, NeoBot opens the map if needed, verifies the living character at the saved spawn, and follows that map’s route. It resumes combat after confirming arrival in the farming area and the configured **Resume HP %**. A saved return takes priority over recording a new route. To record a replacement walk, disable **Return after death** before the next death.
+Turn on **Return after death** at the top of each character’s **Farm route** tab. All characters have access to the same paths, even with this switch off. Combat pauses when NeoBot confirms the death notice. **Profile → Auto-respawn on death** controls who clicks **Aceptar**. Whether you click it or NeoBot does, NeoBot opens the map if needed, verifies the living character at the saved spawn, and follows that map’s route. It resumes combat after confirming arrival in the farming area and the configured **Resume HP %**. A saved return takes priority over recording a new route. To record a replacement walk, disable **Return after death** before the next death.
 
-- Use the map dropdown to inspect **Spawn radius** and **Farm radius**. If the character respawns elsewhere on the same map, the dashboard shows the saved starting coordinates. Walk into that radius and stop briefly. NeoBot verifies the position and starts the saved route automatically. **Follow saved farm route** follows the saved route from the safe zone using the character's selected movement method.
+- For a manual return, stop that character’s bot and click **Follow saved farm route**. NeoBot reads the character’s current map and selects its route automatically, even when the editor shows another map. Both manual and automatic returns recognize the alternate Mandara spawn near 494/190.
+- Use the map dropdown to inspect **Spawn radius** and **Farm radius**. If the character respawns elsewhere on the same map, the dashboard shows the saved starting coordinates. Walk into that radius and stop briefly. NeoBot verifies the position and starts the saved route automatically.
+- You can open the game map to inspect your position while viewing the idle **Farm route** tab or while a return is paused. NeoBot leaves the map open during inspection.
 - For a custom death dialog, use **Learn death prompt…** while the bot is stopped. Mark the death message and then the respawn button on the frozen preview.
 - The cyan line shows the saved route. A yellow line traces the character's actual X/Y as it walks. A break in the yellow line marks a stretch where NeoBot could not verify the coordinates. The large map stays open during travel. If X/Y disappears, NeoBot holds the next waypoint and resumes when it confirms the character and map again.
 - NeoBot walks to the final saved X/Y. After a respawn it also checks **Farm radius** and **Resume HP %** before hiding the map and restarting combat. **Stop** or **F10** cancels recovery.
@@ -94,7 +96,29 @@ Turn on **Return after death** on the character’s **Farm route** tab. Combat p
 
 **Use WASD in the background for movement** is enabled by default. Route keys always go directly to the character’s window, including W, A, S, D, map (M) and inventory (I). This also applies when combat keys use foreground mode. Several characters can walk at once while you work in another window. NeoBot can restore a minimized game without activating it to read coordinates. If the game ignores background movement, the route waits at the waypoint. Clear the checkbox to use background ground clicks instead.
 
-For other walks, **Save this spot** saves a destination, **Go to X/Y** walks there, and **Record navigation path** and **Follow route** let you record and replay a general path while combat is stopped. Both recorders keep collecting good points if you switch tabs or a coordinate reading fails. During replay, if a long stretch was never recorded, walk to the first displayed waypoint beyond the gap and NeoBot continues there.
+For other walks, **Save this spot** saves a destination, **Go to X/Y** walks there, and **Record navigation path** and **Follow navigation path** let you record and replay a general path while combat is stopped. Both recorders keep collecting good points if you switch tabs or a coordinate reading fails. During replay, if a long stretch was never recorded, walk to the first displayed waypoint beyond the gap and NeoBot continues there.
+
+### Shared farm routes
+
+Every game tab uses one shared farm route per map. After death, the verified map selects the route, even if the editor shows another map. Changing a path, landmark, **Spawn radius**, or **Farm radius** updates that map in all tabs. A character already walking keeps its current path until the next return. Each game slot keeps its own **Return after death**, recording, **Resume HP %**, and movement settings.
+
+NeoBot stores these files under `%LOCALAPPDATA%\NeoimperioKeyPresser\games\routes\`.
+
+| File | Contents |
+| --- | --- |
+| `shared\route-Mandara.json`, `shared\route-Jina.json`, `shared\route-Shambala.json` | Separate paths, landmarks, steering mode, and radii. New maps get their own shared file. |
+| `<slot>\preferences-<map>.json` | Resume HP and movement settings for this game and map |
+| `<slot>\manual-<map>.json` | This game’s general navigation recording and saved spot |
+| `<slot>\settings.json` | This game’s return and recording switches, death prompt, and defaults for new maps |
+
+NeoBot leaves earlier per-slot farm files in place and retains their movement and HP preferences. Shared paths take precedence over older recordings for the same map. Each replacement keeps the previous file with a `.bak` suffix. An unreadable route is skipped and reported on the Farm route tab. To restore it, close NeoBot, keep a copy of the damaged file, and copy the matching backup back to its original filename. Restart NeoBot to reload external file changes.
+
+The included roads use background clicks and separate obstacle recovery. Mandara follows 51 points from 507/175 to 331/166. Jina follows 49 points from 335/821 to 193/819. Shambala follows 85 points from 122/512 to 132/325 via the portal. Replacing one of these walks with different coordinates switches that map to ordinary navigation, which requires manual help across gaps such as teleports.
+
+The Shambala return starts after two matching readings inside the saved spawn radius around 122/512. This route defaults to 20 units. From a nearby spawn such as 129/512, NeoBot joins the road toward 115/512. If an NPC or building blocks the way, it tries other directions, backs up when needed, and follows the side of the obstruction until it can rejoin the road.
+
+On the approach to Ciudad Anu, NeoBot moves the map left so the portal menu leaves X/Y visible. The portal can open early at 82/511 or 82/512. If the map obscures the menu, NeoBot verifies the character’s position twice and briefly hides the map with a background M. It checks the complete free **Entrada a Shambala** row twice before clicking once. It then restores the map and confirms two matching readings within 20 units of 171/369. The river walk starts from the actual landing and ends at 132/325. Other routes never search for or select that portal.
+
 
 ### Text triggers
 

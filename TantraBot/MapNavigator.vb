@@ -18,10 +18,11 @@ Partial Friend NotInheritable Class MapNavigator
     Friend Shared ReadOnly MapArea As New Rectangle(510, 230, 136, 290)
     Friend Shared ReadOnly CompactMapSize As New Size(176, 174)
     Private Const ArrivalRadius As Double = 1.5
-    Private ReadOnly _groundSteering As New MapGroundSteering()
+    Private _groundSteering As New MapGroundSteering()
     Private _recordedLegOrigin As MapPoint?
     Private ReadOnly _window As LauncherWindowNumbering.NumberedLauncher
     Private ReadOnly _canWalk As Func(Of Boolean)
+    Private ReadOnly _modifierPressed As Func(Of Boolean)
     Private ReadOnly _file As String
     Private _saved As SavedRoute
     Private Const NormalPollMs As Integer = 400
@@ -78,19 +79,15 @@ Partial Friend NotInheritable Class MapNavigator
     Private ReadOnly _notice As New Label With {.AutoSize = True, .MaximumSize = New Size(690, 0)}
     Private ReadOnly _record As New ModernButton With {.Text = "Record navigation path", .AutoSize = True}
 
-    Public Sub New(window As LauncherWindowNumbering.NumberedLauncher, file As String, canWalk As Func(Of Boolean))
+    Public Sub New(window As LauncherWindowNumbering.NumberedLauncher, file As String, canWalk As Func(Of Boolean),
+                   Optional modifierPressed As Func(Of Boolean) = Nothing, Optional sharedRoutes As FarmRouteStore.SharedRoutes = Nothing)
         MyBase.New("Farm route")
         _window = window
         _file = file
         _canWalk = canWalk
-        _saved = New SavedRoute()
-        Try
-            If IO.File.Exists(file) Then _saved = If(JsonSerializer.Deserialize(Of SavedRoute)(IO.File.ReadAllText(file)), New SavedRoute())
-        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is JsonException
-            _notice.Text = "Could not load the saved route."
-        End Try
-        If _saved.Waypoints Is Nothing Then _saved.Waypoints = New List(Of MapPoint)
-        If _saved.Spot.HasValue AndAlso Valid(_saved.Spot.Value) Then SetDestination(_saved.Spot.Value)
+        _modifierPressed = If(modifierPressed, New Func(Of Boolean)(AddressOf KeyPresserInput.IsModifierPressed))
+        _routeFiles = New FarmRouteStore(PlanPath())
+        _sharedRoutes = sharedRoutes
         Dim layout As New FlowLayoutPanel With {.Dock = DockStyle.Fill, .AutoScroll = True, .FlowDirection = FlowDirection.TopDown,
             .WrapContents = False, .Padding = New Padding(10)}
         BuildFarmRecorder(layout)
@@ -100,7 +97,7 @@ Partial Friend NotInheritable Class MapNavigator
         coords.Controls.AddRange({New Label With {.Text = "X", .AutoSize = True}, _x, New Label With {.Text = "Y", .AutoSize = True}, _y, go, spot})
         Dim actions As New FlowLayoutPanel With {.AutoSize = True}
         AddHandler _record.Click, Sub() ToggleRecording()
-        actions.Controls.AddRange({_record, ActionButton("Follow route", AddressOf FollowManualRoute),
+        actions.Controls.AddRange({_record, ActionButton("Follow navigation path", AddressOf FollowManualRoute),
             ActionButton("Stop navigation", Sub()
                 If RecordingRespawnRoute Then
                     CancelRespawnRecording()
@@ -110,17 +107,20 @@ Partial Friend NotInheritable Class MapNavigator
                     Halt("Navigation stopped.")
                 End If
             End Sub)})
-        _useKeys.Checked = _saved.UseWasd
         AddHandler _useKeys.CheckedChanged, Sub()
-            If _targets IsNot Nothing Then Halt("Movement mode changed.")
-            Persist(_saved)
+            If _updatingReturn Then Return
+            If _targets IsNot Nothing AndAlso GroundRouteMap() = EditingMap Then Halt("Movement mode changed.")
+            EditPlan()
         End Sub
         layout.Controls.AddRange({_reading, coords, actions, _useKeys, New Label With {.AutoSize = True, .MaximumSize = New Size(690, 0), .Tag = "muted",
-            .Text = "NeoBot locates the map's X/Y readout at 1024 × 768. Record each map separately. Ground clicks use the calibrated camera view."}, _notice})
+            .Text = "NeoBot reads X/Y at 1024 × 768. After a death, the verified map selects the shared farm route. Ground clicks use the calibrated camera view."}, _notice})
         Controls.Add(layout)
         BuildReturnControls(layout)
+        If _sharedRoutes IsNot Nothing Then AddHandler _sharedRoutes.Changed, AddressOf SharedRouteChanged
         SyncFarmRecorder()
-        If _notice.Text = "" Then _notice.Text = $"Saved route: {_saved.Waypoints.Count} waypoints."
+        If _notice.Text = "" AndAlso _sharedRoutes IsNot Nothing Then
+            _notice.Text = "Use Follow saved farm route to walk from the current map’s spawn."
+        End If
         UpdateReading()
         AddHandler _x.ValueChanged, Sub() UpdateReading()
         AddHandler _y.ValueChanged, Sub() UpdateReading()
@@ -456,23 +456,25 @@ Partial Friend NotInheritable Class MapNavigator
 
     Private Sub FollowManualRoute()
         If Not Ready(AddressOf FollowManualRoute, forWalking:=True) Then Return
-        If _currentMap = _saved.RouteMap Then
-            BeginWalk(_saved.Waypoints, _useKeys.Checked, _saved.Waypoints)
-        Else
-            _notice.Text = $"Open the recorded map: {_saved.RouteMap}."
+        If _currentMap <> EditingMap Then _mapChoice.SelectedItem = _currentMap
+        If _currentMap <> _saved.RouteMap OrElse _saved.Waypoints.Count < 2 Then
+            _notice.Text = If(_returnPlan.ForMap(_currentMap)?.HasRoute(),
+                $"Choose Follow saved farm route for the shared {_currentMap} walk.",
+                $"Record a navigation path on {_currentMap} first.")
+            _mapCleanupPending = False
+            Return
         End If
+        BeginWalk(_saved.Waypoints, UsesKeys(_currentMap), _saved.Waypoints)
     End Sub
 
     Private Function Persist(data As SavedRoute) As Boolean
-        Dim temp = _file & ".tmp"
         Try
-            data.UseWasd = _useKeys.Checked
-            Directory.CreateDirectory(Path.GetDirectoryName(_file))
-            File.WriteAllText(temp, JsonSerializer.Serialize(data))
-            File.Move(temp, _file, True)
+            data.UseWasd = UsesKeys(data.RouteMap)
+            _routeFiles.SaveManual(_returnPlan, data)
             _saved = data
+            _mapChoice.SelectedItem = data.RouteMap
             Return True
-        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is JsonException OrElse TypeOf ex Is InvalidDataException
             _notice.Text = "Could not save the map route: " & ex.Message
             Return False
         End Try
@@ -481,7 +483,8 @@ Partial Friend NotInheritable Class MapNavigator
     Private Sub SaveSpot()
         If Not Ready(AddressOf SaveSpot) Then Return
         Dim p = _position.Value
-        If Persist(New SavedRoute With {.Spot = p, .RouteMap = _saved.RouteMap, .Waypoints = _saved.Waypoints}) Then
+        Dim existing = _routeFiles.LoadManual(_currentMap)
+        If Persist(New SavedRoute With {.Spot = p, .RouteMap = _currentMap, .Waypoints = existing.Waypoints}) Then
             SetDestination(p)
             _notice.Text = $"Saved spot {p.X} / {p.Y}."
         End If
@@ -508,8 +511,7 @@ Partial Friend NotInheritable Class MapNavigator
             If points.Last() <> _manualRecordedPoint Then points.Add(_manualRecordedPoint)
             If points.Count < 2 Then
                 _notice.Text = "Walk to another point before saving."
-            ElseIf Persist(New SavedRoute With {.Spot = _saved.Spot, .RouteMap = _manualMap, .Waypoints = points}) Then
-                _mapChoice.SelectedItem = _manualMap
+            ElseIf Persist(New SavedRoute With {.Spot = _routeFiles.LoadManual(_manualMap).Spot, .RouteMap = _manualMap, .Waypoints = points}) Then
                 Halt($"Saved {points.Count} waypoints on {_manualMap}. Use recorded return route to assign them to this map.")
             End If
         End If
@@ -547,13 +549,22 @@ Partial Friend NotInheritable Class MapNavigator
     End Sub
 
     Private Sub StartWalk(points As IEnumerable(Of MapPoint))
-        BeginWalk(points, _useKeys.Checked)
+        If Not Ready(Sub() StartWalk(points), forWalking:=True) Then Return
+        BeginWalk(points, UsesKeys(_currentMap))
     End Sub
 
     Private Function SetRouteSteering(character As String, mapName As String, path As ReturnMap, useKeyboard As Boolean) As Boolean
+        ' ResetLeg intentionally retains camera calibration between waypoints.
+        ' A different route needs its own measurements and obstacle history.
+        _groundSteering = New MapGroundSteering()
+        CancelCoveredGroundStep()
         _roadSteering = FarmRoadSteering.ForRoute(character, mapName, path)
+        _transit = Nothing
+        If _roadSteering IsNot Nothing AndAlso mapName = ShambalaRoute.MapName Then
+            _transit = New ShambalaTransit(path, _roadSteering.Owner)
+        End If
         If Not String.IsNullOrEmpty(path?.RoadOwner) AndAlso _roadSteering Is Nothing Then
-            Halt(If(character <> path.RoadOwner, $"The saved {mapName} road belongs to a different character.",
+            Halt(If(Not KeyPresserSettings.IsCharacterName(character), $"Waiting for a verified character on {mapName}.",
                     $"Check the saved {mapName} road before returning. Its path has changed."))
             Return False
         End If
@@ -564,7 +575,7 @@ Partial Friend NotInheritable Class MapNavigator
     Private Sub BeginWalk(points As IEnumerable(Of MapPoint), useKeyboard As Boolean, Optional chartRoute As IReadOnlyList(Of MapPoint) = Nothing,
                           Optional farmRoute As ReturnMap = Nothing)
         If ReturnPolling() OrElse RecordingRespawnRoute Then Return
-        If Not Ready(Sub() BeginWalk(points, _useKeys.Checked, chartRoute, farmRoute), forWalking:=True) Then Return
+        If Not Ready(Sub() BeginWalk(points, useKeyboard, chartRoute, farmRoute), forWalking:=True) Then Return
         Halt("")
         Dim route = New Queue(Of MapPoint)(points)
         If Not _canWalk() Then
@@ -612,6 +623,7 @@ Partial Friend NotInheritable Class MapNavigator
         ReleaseGroundClick()
         _steering = Nothing
         _roadSteering = Nothing
+        _transit = Nothing
         _groundSteering.ResetLeg()
         _recordedLegOrigin = Nothing
         If _targets IsNot Nothing OrElse _draft IsNot Nothing OrElse reason <> "Navigation stopped." Then _notice.Text = reason
@@ -633,7 +645,8 @@ Partial Friend NotInheritable Class MapNavigator
         Try
             ' A minimized client cannot supply X/Y, including the final farm/HP
             ' check. Restore it without activation and keep all steps in the background.
-            Dim needsKeyboardWindow = _useKeys.Checked AndAlso (_pendingWalk OrElse _targets IsNot Nothing OrElse ReturnNeedsCoordinates)
+            Dim needsKeyboardWindow = ReturnNeedsCoordinates OrElse (_pendingWalk AndAlso _useKeys.Checked) OrElse
+                (_targets IsNot Nothing AndAlso _steering IsNot Nothing)
             If needsKeyboardWindow AndAlso NativeMethods.IsIconic(_window.Handle) Then
                 If Not MovementInput.RestoreForReading(_window.Handle, _window.Pid) Then
                     _notice.Text = $"Waiting to restore game {_window.Number} for navigation."
@@ -648,8 +661,8 @@ Partial Friend NotInheritable Class MapNavigator
             Dim sample As NavigationReading
             Try
                 If _capture Is Nothing Then _capture = New BackgroundPixelCapture(_window.Handle, _window.Pid)
-                Dim capture = _capture
-                sample = Await Task.Run(Function() ReadNavigation(capture, checkMap, returning, hud, plan, tolerance))
+                Dim capture = _capture, readPortal = _transit IsNot Nothing
+                sample = Await Task.Run(Function() ReadNavigation(capture, checkMap, returning, hud, plan, tolerance, readPortal))
             Catch When _targets IsNot Nothing OrElse ReturnNeedsCoordinates OrElse _pendingWalk
                 ' A failed window capture is a missing observation. Keep the route and its next waypoint.
                 ReleaseCapture()
@@ -667,6 +680,7 @@ Partial Friend NotInheritable Class MapNavigator
             _currentMap = sample.MapName
             Dim now = Environment.TickCount64
             ObservePlaybackTrail(sample, now)
+            If Not returning AndAlso _transit IsNot Nothing AndAlso Await DockShambalaMap(sample, now) Then Return
             Dim manualCanAdvance = Not returning AndAlso _targets IsNot Nothing AndAlso CheckManualMapContinuity(sample, now)
             If returning AndAlso _targets IsNot Nothing AndAlso
                     (Not sample.Position.HasValue OrElse sample.Character = "" OrElse sample.Hp.GetValueOrDefault() <= 0 OrElse
@@ -739,13 +753,14 @@ Partial Friend NotInheritable Class MapNavigator
                 Dim onRoad = _roadSteering IsNot Nothing AndAlso _targets IsNot Nothing AndAlso Not WaitingForWaypoint
                 Dim checkingRoadSpawn = _returnState.Phase = RespawnPhase.AwaitSpawn AndAlso
                     Not String.IsNullOrEmpty(_latestReading?.Character) AndAlso
-                    _returnPlan.ForMap(_latestReading.MapName)?.RoadOwner = _latestReading.Character
+                    FarmRoadSteering.IsRoad(_latestReading.MapName, _returnPlan.ForMap(_latestReading.MapName))
                 _timer.Interval = If(onRoad OrElse checkingRoadSpawn, RoadPollMs, NormalPollMs)
             End If
         End Try
     End Sub
 
     Private Sub LostStepReading(now As Long)
+        _transit?.Invalidate()
         _coveredStep = Nothing
         _groundAfterDrag = Nothing
         If _roadSteering Is Nothing Then
@@ -777,7 +792,7 @@ Partial Friend NotInheritable Class MapNavigator
             ' A ground click can still finish while the readout is covered. Accept its measured
             ' displacement or the pending waypoint, but do not steer from a distant teleport.
             If _lastManualWalkPoint.HasValue AndAlso Distance(_lastManualWalkPoint.Value, p) > MaxFarmStep AndAlso
-                Distance(p, target) > ArrivalRadius Then
+                Distance(p, target) > ArrivalRadius AndAlso Not ClearShambalaLanding(sample) Then
                 _walkCandidate = Nothing
                 _notice.Text = $"Away from the recorded leg. Move to {target.X} / {target.Y} on {_manualMap} to continue."
                 Return False
@@ -805,6 +820,13 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         Dim target = _targets.Peek()
         Dim groundStepFrom As MapPoint?
+        ' A temporary input hold must not turn a covered step into a failed
+        ' detour, or let a previous portal confirmation authorize a click.
+        If _steering Is Nothing AndAlso _modifierPressed() Then
+            _transit?.Invalidate()
+            Return
+        End If
+        If _transit IsNot Nothing AndAlso Await HandleShambalaPortal(sample, current, now) Then Return
         Dim continuing As Boolean = False
         Dim settleMs = If(_roadSteering Is Nothing, 500, 230)
         If _stepFrom.HasValue Then
@@ -837,9 +859,11 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         Do
             target = _targets.Peek()
+            If _transit IsNot Nothing AndAlso _transit.HandlesWaypoint(current, target) Then Return
+            _roadSteering?.SetLeg(_recordedLegOrigin.GetValueOrDefault(), target)
             If _recordedLegOrigin.HasValue AndAlso ReturnMap.IsManualGap(_recordedLegOrigin.Value, target) AndAlso
                 WaitForRecordedGap(sample, current, target, now) Then Return
-            Dim radius = If(_targets.Count = 1, 0.0, ArrivalRadius)
+            Dim radius = If(_targets.Count = 1 OrElse (_transit IsNot Nothing AndAlso _transit.RequiresExactPosition(target)), 0.0, ArrivalRadius)
             If Distance(current, target) > radius Then
                 If _targets.Count = 1 Then Exit Do
                 If _roadSteering IsNot Nothing Then
@@ -1005,7 +1029,9 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Async Function AdvanceFarmRoad(sample As NavigationReading, current As MapPoint, now As Long, continuing As Boolean) As Task
-        If Not ReadyForRoadStep(sample, current) OrElse sample.OtherPanelOpen Then Return
+        If Not ReadyForRoadStep(sample, current) OrElse sample.OtherPanelOpen OrElse sample.Portal <> PortalView.None Then Return
+        Dim keepLeft = _transit IsNot Nothing AndAlso _transit.KeepLeft(_targets.Peek())
+        If keepLeft AndAlso Not ShambalaPortalReader.AtLeftDock(sample.MapPanel) Then Return
         If Not _roadSteering.NearRoute(current) Then
             _returnState.Notice = $"Waiting for reliable coordinates near the {sample.MapName} road."
             Return
@@ -1025,7 +1051,7 @@ Partial Friend NotInheritable Class MapNavigator
             If continuing OrElse now - _stillSince < 230 Then Return
             ' Keep the coordinates visible when there is a clear dock. A GM
             ' notice can instead occupy the entire opposite side of the view.
-            If sample.NoticePanels.Count = 0 AndAlso Await TryMoveExpandedMap(sample, current, click.Value, now, executeClick:=True) Then Return
+            If Not keepLeft AndAlso sample.NoticePanels.Count = 0 AndAlso Await TryMoveExpandedMap(sample, current, click.Value, now, executeClick:=True) Then Return
             _adaptiveDrags.Add(current)
             If Not Await ExposeRoadGround(sample, current, click.Value) Then Return
         End If
@@ -1047,7 +1073,8 @@ Partial Friend NotInheritable Class MapNavigator
             If generation <> _generation OrElse Not ReadyForRoadStep(sample, current) Then Return False
             Dim frame As NavigationReading
             Try
-                frame = Await Task.Run(Function() ReadNavigation(capture, True, True, sample.HudPanel, plan, 45))
+                Dim readPortal = _transit IsNot Nothing
+                frame = Await Task.Run(Function() ReadNavigation(capture, True, True, sample.HudPanel, plan, 45, readPortal))
             Catch When generation <> _generation OrElse _roadSteering IsNot Nothing
                 ' A lost image invalidates this one click. Reacquire the map
                 ' and position through the normal poll loop before retrying.
@@ -1057,7 +1084,7 @@ Partial Friend NotInheritable Class MapNavigator
             If generation <> _generation OrElse Not ReadyForRoadStep(sample, current) OrElse
                 frame.CapturedAt <= sample.CapturedAt OrElse RecordingOwner(frame) <> sample.Character OrElse
                 frame.Hp.GetValueOrDefault() <= 0 OrElse frame.Prompt.GetValueOrDefault(True) OrElse
-                frame.MapLayoutAmbiguous OrElse Not frame.InventoryInspected OrElse frame.OtherPanelOpen OrElse
+                frame.MapLayoutAmbiguous OrElse Not frame.InventoryInspected OrElse frame.OtherPanelOpen OrElse frame.Portal <> PortalView.None OrElse
                 frame.HudPanel.Contains(click) OrElse PanelCoversGround(frame, click) Then Return False
             If frame.MapPanelVisible OrElse frame.CompactMapVisible OrElse frame.DisplayPosition.HasValue Then
                 If clearAt <> 0 OrElse Not frame.Position.Equals(current) OrElse frame.MapName <> sample.MapName Then Return False
@@ -1085,7 +1112,7 @@ Partial Friend NotInheritable Class MapNavigator
         ' The client samples world clicks across frames, unlike clicks on a dialog button.
         Await Task.Delay(90)
         If generation <> _generation Then Return
-        If roadSample IsNot Nothing AndAlso Not ReadyForRoadStep(roadSample, current) Then Return
+        If _modifierPressed() OrElse (roadSample IsNot Nothing AndAlso Not ReadyForRoadStep(roadSample, current)) Then Return
         If Not KeyPresserInput.IsValidTarget(_window.Handle, _window.Pid) OrElse NativeMethods.IsIconic(_window.Handle) OrElse
             Not NativeMethods.PostMessage(_window.Handle, &H201, New IntPtr(1), location) Then
             Halt("Game did not accept the ground click.")
@@ -1165,6 +1192,7 @@ Partial Friend NotInheritable Class MapNavigator
 
     Protected Overrides Sub Dispose(disposing As Boolean)
         If disposing Then
+            If _sharedRoutes IsNot Nothing Then RemoveHandler _sharedRoutes.Changed, AddressOf SharedRouteChanged
             _awaitingRecordingRespawn = False
             _farmDraft = Nothing
             _farmRecording = False

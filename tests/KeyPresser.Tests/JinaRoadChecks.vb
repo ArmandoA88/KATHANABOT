@@ -5,15 +5,45 @@ Friend Module JinaRoadChecks
     Private Const Owner As String = "xBLASTx"
     Private Const Jina As String = RespawnPlan.JinaMap
 
+    Friend Sub CheckRoadSharing(check As Action(Of Boolean, String), path As ReturnMap,
+                                mapName As String, wrongMap As String, start As Point)
+        Dim road = path.Copy()
+        Dim panel As New Rectangle(510, 0, 514, 520)
+        For Each marker In {path.RoadOwner, FarmRoadSteering.SharedRoad}
+            road.RoadOwner = marker
+            For Each invalid As String In {Nothing, "", " ", "bad name"}
+                check(FarmRoadSteering.ForRoute(invalid, mapName, road) Is Nothing,
+                      $"{mapName} ({marker}) rejects a missing or invalid live character")
+            Next
+            check(FarmRoadSteering.ForRoute("ScoutOne", wrongMap, road) Is Nothing,
+                  $"{mapName} ({marker}) cannot steer on {wrongMap}")
+            Dim first = FarmRoadSteering.ForRoute("ScoutOne", mapName, road)
+            Dim second = FarmRoadSteering.ForRoute("ScoutTwo", mapName, road)
+            check(first IsNot Nothing AndAlso second IsNot Nothing AndAlso first IsNot second AndAlso
+                  first.Owner = "ScoutOne" AndAlso second.Owner = "ScoutTwo" AndAlso road.RoadOwner = marker,
+                  $"{mapName} ({marker}) binds each walk to its live character without changing the saved road")
+            If first Is Nothing OrElse second Is Nothing Then Continue For
+            Dim probe = first.Choose(start, panel)
+            first.Observe(start, start)
+            Dim fresh = second.Choose(start, panel)
+            check(probe.HasValue AndAlso fresh.HasValue AndAlso probe.Value = fresh.Value AndAlso
+                  first.Recovering AndAlso Not second.Recovering,
+                  $"{mapName} ({marker}) keeps one character's blocked click out of the other's walk")
+        Next
+        For Each untagged As String In {Nothing, "", " "}
+            road.RoadOwner = untagged
+            check(FarmRoadSteering.ForRoute("ScoutOne", mapName, road) Is Nothing,
+                  $"An untagged {mapName} recording keeps standard navigation")
+        Next
+    End Sub
+
     Friend Sub Run(check As Action(Of Boolean, String))
         Dim road As New ReturnMap With {.Route = New List(Of Point) From {
             New Point(335, 821), New Point(315, 818), New Point(295, 818), New Point(275, 818),
             New Point(255, 818), New Point(235, 818), New Point(215, 818), New Point(193, 819)}}
         check(FarmRoadSteering.ForRoute(Owner, Jina, road) Is Nothing, "Jina road steering requires explicit profile opt-in")
         road.RoadOwner = Owner
-        check(FarmRoadSteering.ForRoute("Other", Jina, road) Is Nothing AndAlso
-              FarmRoadSteering.ForRoute(Owner, RespawnPlan.BuiltInMap, road) Is Nothing,
-              "Another character or map cannot use xBLASTx's Jina steering")
+        CheckRoadSharing(check, road, Jina, RespawnPlan.BuiltInMap, New Point(319, 818))
         Dim steering = FarmRoadSteering.ForRoute(Owner, Jina, road)
         check(steering IsNot Nothing, "The verified westbound Jina route ends at 193/819")
         If steering Is Nothing Then Return

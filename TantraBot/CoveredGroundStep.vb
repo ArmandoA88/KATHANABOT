@@ -126,6 +126,8 @@ Partial Friend NotInheritable Class MapNavigator
                 Dim i = y * w + x
                 If (pixels(i) And &HFFFFFF) <> &HC08B59 OrElse (pixels(i + w + 2) And &HFFFFFF) <> &H855320 Then Continue For
                 Dim origin As New MapPoint(frame.CapturedArea.X + x - 6, frame.CapturedArea.Y + y - 7)
+                If origin = ShambalaPortalReader.Bounds.Location AndAlso
+                    (sample.Portal = PortalView.Destination OrElse sample.Portal = PortalView.MapOverlap) Then Continue For
                 If (Not sample.MapPanel.IsEmpty AndAlso origin = sample.MapPanel.Location) OrElse
                     (Not sample.Inventory.IsEmpty AndAlso origin = sample.Inventory.Location) Then Continue For
                 Dim notice = GameNoticeBounds(frame, origin)
@@ -204,7 +206,7 @@ Partial Friend NotInheritable Class MapNavigator
 
     Private Function CanDragMap() As Boolean
         Dim bounds As NativeMethods.RECT
-        Return (_interrupted Is Nothing OrElse Not _interrupted()) AndAlso Not NativeMethods.IsIconic(_window.Handle) AndAlso Not KeyPresserInput.IsModifierPressed() AndAlso
+        Return (_interrupted Is Nothing OrElse Not _interrupted()) AndAlso Not NativeMethods.IsIconic(_window.Handle) AndAlso Not _modifierPressed() AndAlso
             KeyPresserInput.IsValidTarget(_window.Handle, _window.Pid) AndAlso
             KeyPresserInput.BackgroundReceiver(_window.Handle, _window.Pid) = _window.Handle AndAlso
             NativeMethods.GetClientRect(_window.Handle, bounds) AndAlso New Size(bounds.Right, bounds.Bottom) = GameSize
@@ -276,10 +278,21 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         pending.DraggedFrom = panel
         pending.DraggedAt = now
-        Dim generation = _generation, start = PackClientPoint(grip), finish = destination.Location + New Size(92, 7)
-        If Not NativeMethods.PostMessage(_window.Handle, &H200, IntPtr.Zero, start) Then Return True
+        Dim generation = _generation
+        Await DragMapHeader(grip, destination.Location + New Size(92, 7))
+        If generation = _generation Then
+            _returnState.Notice = "Checking the expanded map and exposed ground before walking."
+            _notice.Text = _returnState.Notice
+        End If
+        Return True
+    End Function
+
+    ' Only move the title bar. The next frame must prove the resulting dock.
+    Private Async Function DragMapHeader(grip As MapPoint, finish As MapPoint) As Task
+        Dim generation = _generation, start = PackClientPoint(grip)
+        If Not CanDragMap() OrElse Not NativeMethods.PostMessage(_window.Handle, &H200, IntPtr.Zero, start) Then Return
         Await Task.Delay(55)
-        If generation <> _generation OrElse Not CanDragMap() OrElse Not NativeMethods.PostMessage(_window.Handle, &H201, New IntPtr(1), start) Then Return True
+        If generation <> _generation OrElse Not CanDragMap() OrElse Not NativeMethods.PostMessage(_window.Handle, &H201, New IntPtr(1), start) Then Return
         _heldGroundClick = start
         Try
             For part = 1 To 4
@@ -294,11 +307,6 @@ Partial Friend NotInheritable Class MapNavigator
         Finally
             ReleaseGroundClick()
         End Try
-        If generation = _generation Then
-            _returnState.Notice = "Checking the expanded map and exposed ground before walking."
-            _notice.Text = _returnState.Notice
-        End If
-        Return True
     End Function
 
     Private Function HandleCoveredGroundStep(sample As NavigationReading, now As Long) As Boolean

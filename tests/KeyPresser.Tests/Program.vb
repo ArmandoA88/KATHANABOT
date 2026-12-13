@@ -73,6 +73,18 @@ Friend Module Program
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
+        If args.Contains("--route-files") Then
+            FarmRouteStoreChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--shambala") Then
+            ShambalaPortalReaderChecks.Run(AddressOf Check)
+            ShambalaSteeringChecks.Run(AddressOf Check)
+            WaypointRecoveryChecks.CheckShambalaRoad(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--mandara-road") Then
             MandaraRoadChecks.Run(AddressOf Check)
             WaypointRecoveryChecks.CheckMandaraRoad(AddressOf Check)

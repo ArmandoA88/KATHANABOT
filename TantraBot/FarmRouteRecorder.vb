@@ -206,7 +206,9 @@ Partial Friend NotInheritable Class MapNavigator
         End Sub)
         Dim actions As New FlowLayoutPanel With {.AutoSize = True}
         actions.Controls.AddRange({_startFarm, _saveFarm, _cancelFarm, _toggleGameMap})
-        layout.Controls.AddRange({_recordOnRespawn, actions, _farmNotice, _farmTrail})
+        Dim optionsRow As New FlowLayoutPanel With {.AutoSize = True}
+        optionsRow.Controls.AddRange({_enableReturn, _recordOnRespawn})
+        layout.Controls.AddRange({optionsRow, actions, _farmNotice, _farmTrail})
         AddHandler _recordOnRespawn.CheckedChanged, Sub()
             If _syncingFarm Then Return
             If Not SetRecordAfterRespawn(_recordOnRespawn.Checked) Then
@@ -463,7 +465,17 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Sub RequestMapIfNeeded(sample As NavigationReading, now As Long)
+        ' Keep M from reopening the map between two portal-menu reads.
+        If _transit?.MenuOrigin IsNot Nothing Then Return
         Dim open = WantsFullMap
+        ' A paused return must leave the map available for inspection.
+        ' In the route editor, only close a map after a navigation action.
+        If Not open AndAlso (_returnState.Phase = RespawnPhase.Paused OrElse
+                            (Visible AndAlso Not _mapCleanupPending)) Then
+            _mapRequestSampleAt = Nothing
+            _nextIdleMapCheck = now + If(Visible, 600, 3000)
+            Return
+        End If
         If open Then _mapCleanupPending = True
         If sample.MapLayoutAmbiguous OrElse Not sample.CanRequestMap OrElse _recordingCharacter Is Nothing OrElse Not KeyPresserSettings.IsCharacterName(sample.Character) OrElse
             Not String.Equals(sample.Character, _recordingCharacter(), StringComparison.Ordinal) OrElse
@@ -563,7 +575,7 @@ Partial Friend NotInheritable Class MapNavigator
         Dim startWindow = If(_firstSpawnMapRequestAt.HasValue AndAlso _firstSpawnMapRequestAt.Value - _farmStartedAt <= FreshFarmSampleMs,
                              3 * FreshFarmSampleMs, FreshFarmSampleMs)
         If Not _manualFarmStart AndAlso Not _spawnCandidate.HasValue AndAlso now - _farmStartedAt > startWindow Then _confirmSpawnManually = True
-        If (knownSpawn AndAlso Not _manualFarmStart AndAlso Distance(plan.Route.First(), position) > plan.SpawnRadius) OrElse
+        If (knownSpawn AndAlso Not _manualFarmStart AndAlso Not plan.AtSpawn(_farmOwner, sample.MapName, position)) OrElse
             (_confirmSpawnManually AndAlso Not _manualFarmStart AndAlso (Not knownSpawn OrElse _replayDeclinedSpawn)) Then
             _confirmSpawnManually = True
             _spawnCandidate = Nothing

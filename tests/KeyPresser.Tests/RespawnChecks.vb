@@ -4,9 +4,12 @@ Imports TantraBot
 Friend Module RespawnChecks
     Public Sub Run(check As Action(Of Boolean, String))
         CheckWalkingWaypoints(check)
+        FarmRouteStoreChecks.Run(check)
         JinaLandmarkChecks.Run(check)
         JinaRoadChecks.Run(check)
         MandaraRoadChecks.Run(check)
+        ShambalaPortalReaderChecks.Run(check)
+        ShambalaSteeringChecks.Run(check)
         JinaCameraChecks.Run(check)
         MapRequestFrameChecks.Run(check)
         ReturnInventoryChecks.Run(check)
@@ -273,11 +276,12 @@ Friend Module RespawnChecks
                 Dim trail = RespawnRouteRecordingChecks.FindTrail(nav)
                 Dim assign = GetType(MapNavigator).GetMethod("UseRecordedRoute", flags)
                 assign.Invoke(nav, Nothing)
-                check(System.Text.Json.JsonSerializer.Deserialize(Of RespawnPlan)(IO.File.ReadAllText(planFile)).Route.SequenceEqual(original),
+                Dim files As New FarmRouteStore(planFile)
+                check(files.Load().Route.SequenceEqual(original),
                       "The editor rejects a recording made on another map")
                 choice.SelectedItem = name
                 assign.Invoke(nav, Nothing)
-                Dim loaded = System.Text.Json.JsonSerializer.Deserialize(Of RespawnPlan)(IO.File.ReadAllText(planFile))
+                Dim loaded = files.Load()
                 check(loaded.Route.SequenceEqual(original) AndAlso loaded.ForMap(name).Route.SequenceEqual(route.Waypoints),
                       "Assigning a recording changes only its map's return route")
                 Dim radius = DirectCast(GetType(MapNavigator).GetField("_spawnRadius", flags).GetValue(nav), System.Windows.Forms.NumericUpDown)
@@ -294,13 +298,13 @@ Friend Module RespawnChecks
                 check(nav.SaveRecordedFarmRoute(name, newRoute), "A completed respawn recording can replace the learned map's path")
                 check(Not trail.Recording AndAlso trail.BreadcrumbCount = newRoute.Count AndAlso trail.LastBreadcrumb.GetValueOrDefault() = newRoute.Last(),
                       "Replacing the selected map's saved route also refreshes its preview")
-                loaded = System.Text.Json.JsonSerializer.Deserialize(Of RespawnPlan)(IO.File.ReadAllText(planFile))
+                loaded = files.Load()
                 check(loaded.Route.SequenceEqual(original) AndAlso loaded.ForMap(name).Route.SequenceEqual(newRoute) AndAlso
                       loaded.ForMap(name).SpawnRadius = 5 AndAlso loaded.ForMap(name).Landmark.Valid(),
-                      "Saving a new path retains the other map, landmark and learned map's radii in the legacy slot-six plan")
-                Dim saved = IO.File.ReadAllText(planFile)
+                      "Saving a new path retains the other map, landmark and learned map's radii after migration")
+                Dim saved = IO.File.ReadAllText(files.RoutePath(name))
                 check(Not nav.SaveRecordedFarmRoute("Unknown", newRoute) AndAlso
-                      Not nav.SaveRecordedFarmRoute(name, New List(Of Point) From {original(0)}) AndAlso IO.File.ReadAllText(planFile) = saved,
+                      Not nav.SaveRecordedFarmRoute(name, New List(Of Point) From {original(0)}) AndAlso IO.File.ReadAllText(files.RoutePath(name)) = saved,
                       "Unknown maps and incomplete paths cannot overwrite a working route")
             End Using
         Finally

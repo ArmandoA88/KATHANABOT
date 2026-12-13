@@ -16,9 +16,7 @@ Friend Module MandaraRoadChecks
 
     Friend Sub Run(check As Action(Of Boolean, String))
         Dim path As New ReturnMap With {.RoadOwner = Owner, .Route = RecordedRoute()}
-        check(FarmRoadSteering.ForRoute("xBLASTx", RespawnPlan.BuiltInMap, path) Is Nothing AndAlso
-              FarmRoadSteering.ForRoute(Owner, RespawnPlan.JinaMap, path) Is Nothing,
-              "The Mandara road is isolated to its saved character and map")
+        JinaRoadChecks.CheckRoadSharing(check, path, RespawnPlan.BuiltInMap, RespawnPlan.JinaMap, New Point(494, 190))
         Dim steering = FarmRoadSteering.ForRoute(Owner, RespawnPlan.BuiltInMap, path)
         check(steering IsNot Nothing, "The recorded Mandara road accepts the extra samples along the bend")
         If steering Is Nothing Then Return
@@ -87,15 +85,20 @@ Friend Module MandaraRoadChecks
         Dim loaded = System.Text.Json.JsonSerializer.Deserialize(Of RespawnPlan)(saved)
         check(saved.Contains("""JinaRoadOwner""") AndAlso loaded.ForMap(RespawnPlan.BuiltInMap).RoadOwner = Owner AndAlso
               loaded.ForMap(RespawnPlan.JinaMap).RoadOwner = "Other", "Mandara and legacy Jina settings keep separate owners")
-        For Each position In {path.Route.First(), New Point(494, 190), New Point(492, 187), New Point(494, 200)}
-            Dim state As New RespawnState
-            state.AwaitOrdinaryRespawn(Owner, 1000)
-            Dim first = state.Observe(plan, 1100, Owner, 90, False, position)
-            Dim repeated = state.Observe(plan, 1200, Owner, 90, False, position, capturedAt:=1100)
-            Dim second = state.Observe(plan, 1250, Owner, 90, False, position)
-            check(first = RespawnAction.None AndAlso repeated = RespawnAction.None AndAlso
-                  second = If(position.Y = 200, RespawnAction.WaitForSavedSpawn, RespawnAction.StartRoute),
-                  $"Mandara verifies two readings and restricts the alternate respawn area at {position}")
+        For Each marker In {Owner, FarmRoadSteering.SharedRoad}
+            plan.MandaraRoadOwner = marker
+            For Each character In {Owner, "xBLASTx"}
+                For Each position In {path.Route.First(), New Point(494, 190), New Point(492, 187), New Point(494, 200)}
+                    Dim state As New RespawnState
+                    state.AwaitOrdinaryRespawn(character, 1000)
+                    Dim first = state.Observe(plan, 1100, character, 90, False, position)
+                    Dim repeated = state.Observe(plan, 1200, character, 90, False, position, capturedAt:=1100)
+                    Dim second = state.Observe(plan, 1250, character, 90, False, position)
+                    check(first = RespawnAction.None AndAlso repeated = RespawnAction.None AndAlso
+                          second = If(position.Y = 200, RespawnAction.WaitForSavedSpawn, RespawnAction.StartRoute),
+                          $"Mandara ({marker}) verifies two readings and limits the alternate spawn for {character} at {position}")
+                Next
+            Next
         Next
         plan.MandaraRoadOwner = Nothing
         check(Not FarmRoadSteering.AtMandaraApproach(Owner, RespawnPlan.BuiltInMap, plan.ForMap(RespawnPlan.BuiltInMap), New Point(494, 190)),

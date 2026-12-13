@@ -14,6 +14,8 @@
     <EmbeddedResource Include="PartyDialogButtons.png" LogicalName="PartyDialogButtons.png" />
     <EmbeddedResource Include="DeathDialogSample.png" LogicalName="DeathDialogSample.png" />
     <EmbeddedResource Include="MapLandmarkSamples.png" LogicalName="MapLandmarkSamples.png" />
+    <EmbeddedResource Include="ShambalaPortal.png" LogicalName="ShambalaPortal.png" />
+    <EmbeddedResource Include="ShambalaMapSamples.png" LogicalName="ShambalaMapSamples.png" />
     <EmbeddedResource Include="JinaParkedLabelSamples.png" LogicalName="JinaParkedLabelSamples.png" />
     <EmbeddedResource Include="MapCompassSamples.png" LogicalName="MapCompassSamples.png" />
     <EmbeddedResource Include="MapReadoutSamples.png" LogicalName="MapReadoutSamples.png" />
