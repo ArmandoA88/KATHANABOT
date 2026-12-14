@@ -31,6 +31,7 @@
     <Compile Include="CharacterEntry.vb" />
     <Compile Include="CharacterSelectionReader.vb" />
     <Compile Include="MapNavigator.vb" />
+    <Compile Include="MapCoordinateTracking.vb" />
     <Compile Include="FarmRouteRecorder.vb" />
     <Compile Include="FarmBreadcrumbTrail.vb" />
     <Compile Include="RespawnReturn.vb" />
@@ -62,6 +63,7 @@
     <Compile Include="DisconnectRecovery.vb" />
     <Compile Include="FreezeMonitor.vb" />
     <Compile Include="FreezeRecovery.vb" />
+    <Compile Include="MissingGameRecovery.vb" />
     <Compile Include="DeathDialogReader.vb" />
     <Compile Include="LauncherLogin.vb" />
     <Compile Include="LauncherLoginControl.vb" />

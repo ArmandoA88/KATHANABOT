@@ -5,6 +5,7 @@ Imports System.Reflection
 Imports System.Threading
 Imports System.Windows.Forms
 Imports TantraBot
+Imports Signal = TantraBot.FreezeMonitor.ProbeResult
 
 Friend Module FreezeChecks
     Private Const FreezeMessage As Integer = &H800A
@@ -179,6 +180,70 @@ Friend Module FreezeChecks
         check(Not monitor.Observe(FreezeMonitor.ProbeResult.TimedOut, 400000), "A long break in sampling cannot prove a continuous hang")
     End Sub
 
+    Private Sub CheckWindowsHang(window As LauncherWindowNumbering.NumberedLauncher, check As Action(Of Boolean, String))
+        Dim monitor As New FreezeMonitor(window)
+        Dim responsiveHang = FreezeMonitor.Classify(True, 0, True)
+        Dim unreportedHang = FreezeMonitor.Classify(False, 0, True)
+        Dim both = FreezeMonitor.Classify(False, 1460, True)
+        Dim denied = FreezeMonitor.Classify(False, 5, True)
+        check(denied = Signal.Unknown AndAlso FreezeMonitor.Classify(False, 0, False) = Signal.Unknown AndAlso
+              FreezeMonitor.Classify(False, 1400, True) = Signal.Unknown,
+              "Access errors, invalid handles and failed sends without positive hang evidence are inconclusive")
+
+        Dim premature As Boolean
+        For elapsed = 0 To 60000 Step 2000
+            If monitor.Observe(If(elapsed Mod 4000 = 0, responsiveHang, unreportedHang), elapsed) Then premature = True
+        Next
+        check(Not premature AndAlso monitor.Observe(both, 62000) AndAlso monitor.Trigger = Signal.WindowsHung AndAlso
+              Not monitor.Observe(responsiveHang, 64000),
+              "A continuous Windows hang qualifies once after a minute even if WM_NULL succeeds or gives no status")
+        check(FreezeMonitor.Confirms(both, monitor.Trigger) AndAlso Not FreezeMonitor.Confirms(Signal.TimedOut, monitor.Trigger) AndAlso
+              Not FreezeMonitor.Confirms(responsiveHang, Signal.TimedOut) AndAlso Not FreezeMonitor.Confirms(denied, monitor.Trigger) AndAlso
+              Not FreezeMonitor.Confirms(both, Signal.Unknown),
+              "A different or unknown signal cannot authorize close or escalation")
+
+        monitor.Reset()
+        Dim mixed As Boolean
+        For elapsed = 0 To 96000 Step 2000
+            If monitor.Observe(If(elapsed < 48000, Signal.TimedOut, responsiveHang), elapsed) Then mixed = True
+        Next
+        check(Not mixed, "Windows hangs cannot borrow time from an earlier WM_NULL timeout streak")
+        For Each interruption In {Signal.Responsive, denied, Signal.TimedOut}
+            monitor.Reset()
+            For elapsed = 0 To 58000 Step 2000
+                monitor.Observe(unreportedHang, elapsed)
+            Next
+            monitor.Observe(interruption, 60000)
+            check(Not monitor.Observe(responsiveHang, 62000), interruption.ToString() & " breaks Windows hang continuity")
+        Next
+        monitor.Reset()
+        monitor.Observe(responsiveHang, 0)
+        check(Not monitor.Observe(responsiveHang, 62000), "A sampling gap cannot prove a continuous Windows hang")
+    End Sub
+
+    Private Sub CheckDisconnectExit(check As Action(Of Boolean, String))
+        Using target As New Fixture(), recovery As New DisconnectRecovery(target.Window)
+            Const members = BindingFlags.Instance Or BindingFlags.NonPublic
+            Dim monitor = DirectCast(GetType(DisconnectRecovery).GetField("_freeze", members).GetValue(recovery), FreezeMonitor)
+            For elapsed = 0 To 60000 Step 2000
+                monitor.Observe(Signal.WindowsHung, elapsed)
+            Next
+            GetType(DisconnectRecovery).GetField("_clickedAt", members).SetValue(recovery, Environment.TickCount64 - 31000L)
+            Dim file = target.Window.LaunchedPath
+            check(recovery.PollFreeze(file, CancellationToken.None) = DisconnectRecovery.FreezeState.Monitoring AndAlso
+                  Not monitor.Observe(Signal.WindowsHung, 62000),
+                  "A disconnect click starts a fresh interval for an exit hang")
+            recovery.BeginFrozenClose(file, CancellationToken.None, Signal.WindowsHung)
+            check(SpinWait.SpinUntil(Function() recovery.PollFreeze(file, CancellationToken.None) = DisconnectRecovery.FreezeState.Recovered, 4000) AndAlso
+                  Not target.Child.HasExited AndAlso Not recovery.ReadyToLaunch,
+                  "A living post-disconnect client is rechecked and a responsive exit is spared")
+            target.Child.CloseMainWindow()
+            check(target.Child.WaitForExit(5000) AndAlso recovery.ReadyToLaunch AndAlso
+                  recovery.PollFreeze(file, CancellationToken.None) = DisconnectRecovery.FreezeState.Monitoring AndAlso Not recovery.FreezePending,
+                  "An ordinary post-disconnect exit belongs to reconnect alone")
+        End Using
+    End Sub
+
     Private Sub CheckCloseGrace(check As Action(Of Boolean, String))
         Using target As New Fixture(ignoreClose:=True), monitor As New DisconnectRecovery(target.Window), cancel As New CancellationTokenSource()
             target.Freeze()
@@ -212,8 +277,9 @@ Friend Module FreezeChecks
             Thread.Sleep(3200)
             check(Not KeyPresserInput.IsValidTarget(target.Window.Handle, target.Child.Id) AndAlso Not target.Child.HasExited AndAlso
                   monitor.FreezePending AndAlso Not monitor.ReadyToLaunch, "A closing process keeps its slot after its HWND is destroyed")
-            check(target.Child.WaitForExit(4500) AndAlso target.Child.ExitCode = 0 AndAlso
-                  SpinWait.SpinUntil(Function() monitor.ReadyToLaunch, 4500),
+            check(target.Child.WaitForExit(8000) AndAlso target.Child.ExitCode = 0,
+                  "A slow normal exit completes without forced termination")
+            check(SpinWait.SpinUntil(Function() monitor.ReadyToLaunch, 4500),
                   "A normal close releases the slot after the original process finishes exiting")
         End Using
     End Sub
@@ -293,10 +359,11 @@ Friend Module FreezeChecks
     Friend Sub Run(check As Action(Of Boolean, String), includeRelaunch As Boolean)
         Using target As New Fixture(), other As New Fixture()
             CheckDuration(target.Window, check)
+            CheckWindowsHang(target.Window, check)
             check(FreezeMonitor.Probe(target.Window) = FreezeMonitor.ProbeResult.Responsive,
                   "A static game window with a responsive message loop is healthy")
             target.Freeze()
-            check(FreezeMonitor.Probe(target.Window) = FreezeMonitor.ProbeResult.TimedOut AndAlso
+            check(FreezeMonitor.Probe(target.Window).HasFlag(Signal.TimedOut) AndAlso
                   FreezeMonitor.Probe(other.Window) = FreezeMonitor.ProbeResult.Responsive,
                   "A stalled test window times out independently of the other instance")
             check(LauncherWindowNumbering.ResolveGameHandle(IntPtr.Zero, target.Window.Handle, target.Window.Pid) = target.Window.Handle AndAlso
@@ -309,6 +376,7 @@ Friend Module FreezeChecks
             check(SpinWait.SpinUntil(Function() FreezeMonitor.Probe(target.Window) = FreezeMonitor.ProbeResult.Responsive, 3000),
                   "The same HWND is responsive again after its message loop resumes")
         End Using
+        CheckDisconnectExit(check)
         CheckCloseGrace(check)
         If includeRelaunch Then CheckRelaunch(check)
     End Sub

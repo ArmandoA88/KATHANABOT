@@ -742,6 +742,7 @@ Partial Friend Module RespawnRouteRecordingChecks
             waitForSamples()
             CheckManualRecording(check, windows, nav, pages, idle)
             CheckManualWalking(check, windows, nav)
+            CheckMovingRouteMap(check, windows, nav)
             game.ToggleMapOnKey = True
             Dim beforeStop = game.MapKeyMessages.Count
             nav.RecordFarmFromHere()
@@ -756,6 +757,41 @@ Partial Friend Module RespawnRouteRecordingChecks
                   "Stop while recording hides the large map once even after the user leaves Farm route")
             game.Hud = Nothing
         End Using
+    End Sub
+
+    Private Sub CheckMovingRouteMap(check As Action(Of Boolean, String), windows As MapWindow(), nav As MapNavigator)
+        Dim game = windows(0), start = game.Position, origin = game.MapOrigin, keys = game.MapKeyMessages.Count
+        Dim trail = FindTrail(nav)
+        Dim readout = GetType(MapNavigator).GetField("_readoutArea", Members)
+        Try
+            game.SetPosition(New Point(102, 196))
+            game.MapOrigin = New Point(235, 290)
+            game.View = MapView.Expanded
+            nav.RecordFarmFromHere()
+            If Not PumpUntil(windows, Function() trail.BreadcrumbCount = 1 AndAlso trail.LastBreadcrumb.Equals(game.Position)) Then
+                check(False, "The moving-map recording starts with a verified landmark")
+                Return
+            End If
+            game.View = MapView.Compact
+            game.MapOrigin = New Point(848, 594)
+            Dim small = PumpUntil(windows, Function() trail.LastBreadcrumb.Equals(New Point(97, 196)))
+            game.MapOrigin = New Point(0, 594)
+            Dim moved = PumpUntil(windows, Function() New Rectangle(game.MapOrigin, MapNavigator.CompactMapSize).Equals(readout.GetValue(nav)))
+            Dim elapsed = Stopwatch.StartNew()
+            PumpUntil(windows, Function() elapsed.ElapsedMilliseconds > 1200)
+            check(small AndAlso moved AndAlso trail.BreadcrumbCount = 2 AndAlso game.View = MapView.Compact AndAlso
+                  game.MapKeyMessages.Count = keys, "Recording follows a compact map across the bottom edge without pressing M or adding false steps")
+            game.MapOrigin = New Point(0, 478)
+            game.SetPosition(New Point(94, 196))
+            game.View = MapView.Expanded
+            check(PumpUntil(windows, Function() trail.LastBreadcrumb.Equals(game.Position)) AndAlso trail.BreadcrumbCount = 3 AndAlso
+                  game.MapKeyMessages.Count = keys, "Switching back to a moved large map keeps the recording on the same route")
+        Finally
+            nav.CancelRespawnRecording()
+            game.MapOrigin = origin
+            game.SetPosition(start)
+            game.View = MapView.Hidden
+        End Try
     End Sub
 
     Private Sub CheckManualRecording(check As Action(Of Boolean, String), windows As MapWindow(), nav As MapNavigator,

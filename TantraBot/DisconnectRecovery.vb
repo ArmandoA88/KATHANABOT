@@ -16,6 +16,7 @@ Partial Friend NotInheritable Class DisconnectRecovery
     Private _previous As DialogReading
     Private _previousReadAt As Long
     Private _readForDeath As Boolean
+    Private _readForNotices As Boolean
     Private _readMayRespawn As Boolean
     Private ReadOnly _death As DeathEpisode
     Private _deathAbsentReads As Integer
@@ -34,6 +35,7 @@ Partial Friend NotInheritable Class DisconnectRecovery
         Disconnect
         PartyInvite
         Death
+        GameNotice
     End Enum
 
     Private Enum OcrPass
@@ -132,12 +134,19 @@ Partial Friend NotInheritable Class DisconnectRecovery
         Return True
     End Function
 
+    Friend Sub ResetNotices()
+        _readForNotices = False
+        If _previous?.Kind = DialogKind.GameNotice Then _previous = Nothing
+    End Sub
+
     Public Function Poll(reconnect As Boolean, acceptParty As Boolean, Optional autoRespawn As Boolean = False,
-                         Optional reportDeath As Action = Nothing, Optional reportDeathCleared As Action = Nothing) As DialogKind
+                         Optional reportDeath As Action = Nothing, Optional reportDeathCleared As Action = Nothing,
+                         Optional acceptNotices As Boolean = False) As DialogKind
         If Clicked OrElse FreezePending Then Return DialogKind.None
         Dim watchDeath = autoRespawn OrElse reportDeath IsNot Nothing OrElse reportDeathCleared IsNot Nothing
         If Not watchDeath Then ResetRespawn()
-        If Not (reconnect OrElse acceptParty OrElse watchDeath) Then
+        If Not acceptNotices Then ResetNotices()
+        If Not (reconnect OrElse acceptParty OrElse watchDeath OrElse acceptNotices) Then
             _previous = Nothing
             _readAt = -10000
             _lastExpiryButton = IntPtr.Zero
@@ -167,7 +176,8 @@ Partial Friend NotInheritable Class DisconnectRecovery
             Dim reading = If(_read.Status = TaskStatus.RanToCompletion AndAlso now - _readAt < 5000, _read.Result, Nothing)
             _read = Nothing
             If reading IsNot Nothing AndAlso reading.Size <> size Then reading = Nothing
-            If Not watchDeath OrElse Not _readForDeath OrElse reading Is Nothing OrElse reading.Kind = DialogKind.Death Then
+            If Not watchDeath OrElse Not _readForDeath OrElse reading Is Nothing OrElse
+                reading.Kind = DialogKind.Death OrElse reading.Kind = DialogKind.GameNotice Then
                 _deathAbsentReads = 0
             ElseIf _death.Confirmed Then
                 _deathAbsentReads += 1
@@ -178,6 +188,7 @@ Partial Friend NotInheritable Class DisconnectRecovery
                 End If
             End If
             If reading IsNot Nothing AndAlso ((reading.Kind = DialogKind.PartyInvite AndAlso Not acceptParty) OrElse
+                (reading.Kind = DialogKind.GameNotice AndAlso (Not acceptNotices OrElse Not _readForNotices)) OrElse
                 (reading.Kind = DialogKind.Disconnect AndAlso Not reconnect) OrElse reading.Kind = DialogKind.None OrElse
                 (reading.Kind = DialogKind.Death AndAlso (Not watchDeath OrElse Not _readForDeath OrElse
                     (_death.Confirmed AndAlso (Not autoRespawn OrElse _death.RespawnClicked))))) Then reading = Nothing
@@ -209,7 +220,8 @@ Partial Friend NotInheritable Class DisconnectRecovery
             _nextRead = now + 3000
             _readForDeath = watchDeath
             _readMayRespawn = autoRespawn
-            _read = Task.Run(Function() ReadDialog(size, reconnect OrElse acceptParty))
+            _readForNotices = acceptNotices
+            _read = Task.Run(Function() ReadDialog(size, reconnect OrElse acceptParty, acceptNotices))
         End If
         Return DialogKind.None
     End Function
@@ -278,25 +290,29 @@ Partial Friend NotInheritable Class DisconnectRecovery
         Return DialogKind.None
     End Function
 
-    Private Function ReadDialog(size As Size, readOtherDialogs As Boolean) As DialogReading
+    Private Function ReadDialog(size As Size, readOtherDialogs As Boolean, acceptNotices As Boolean) As DialogReading
         Dim width = Math.Min(size.Width, Math.Clamp(size.Width \ 2, 520, 800))
         Dim height = Math.Min(size.Height, Math.Clamp(size.Height \ 3, 200, 250))
         Dim area As New Rectangle((size.Width - width) \ 2, (size.Height - height) \ 2, width, height)
         If Not readOtherDialogs Then area = DeathDialogReader.CaptureArea(size)
-        Dim frame = _capture.ReadRegion(area)
+        ' GM notices can be dragged anywhere. Keep the other dialog readers
+        ' on their original centered region within the same capture.
+        Dim scanNotices = acceptNotices AndAlso size = MapNavigator.GameSize
+        Dim region = If(scanNotices, New Rectangle(Drawing.Point.Empty, size), area)
+        Dim frame = _capture.ReadRegion(region)
         ' The periodic scan may first drain frames older than the capture
         ' freshness limit. Give the game time to supply a current frame.
         For attempt = 1 To 5
             If frame.Pixels IsNot Nothing OrElse frame.ClientSize <> size OrElse frame.Status <> "Waiting for a readable game frame." Then Exit For
             Threading.Thread.Sleep(80)
-            frame = _capture.ReadRegion(area)
+            frame = _capture.ReadRegion(region)
         Next
         If frame.Pixels Is Nothing AndAlso frame.ClientSize = size AndAlso frame.Status = "Waiting for a readable game frame." Then
             ' A static dialog can stop producing frames. A new capture provides
             ' a current snapshot even while another application covers the game.
             Using snapshot As New BackgroundPixelCapture(_window.Handle, _window.Pid)
                 For attempt = 1 To 10
-                    frame = snapshot.ReadRegion(area)
+                    frame = snapshot.ReadRegion(region)
                     If frame.Pixels IsNot Nothing OrElse frame.ClientSize <> size OrElse frame.Status <> "Waiting for a readable game frame." Then Exit For
                     Threading.Thread.Sleep(80)
                 Next
@@ -305,7 +321,12 @@ Partial Friend NotInheritable Class DisconnectRecovery
         If frame.ClientSize <> size OrElse frame.Pixels Is Nothing Then Return Nothing
         Dim deathButton = DeathDialogReader.FindButton(frame)
         If deathButton.HasValue Then Return New DialogReading With {.Kind = DialogKind.Death, .Size = size, .Button = deathButton.Value}
+        If scanNotices Then
+            Dim notice = MapNavigator.FindGameNoticeButton(frame)
+            If notice.HasValue Then Return New DialogReading With {.Kind = DialogKind.GameNotice, .Size = size, .Button = notice.Value}
+        End If
         If Not readOtherDialogs Then Return New DialogReading With {.Size = size}
+        If scanNotices Then frame = MapNavigator.Crop(frame, area)
         If area <> _previousArea OrElse (_cachedDialog IsNot Nothing AndAlso _cachedDialog.Size <> size) OrElse
             _previousPixels Is Nothing OrElse Not frame.Pixels.SequenceEqual(_previousPixels) Then
             Dim words As New StringBuilder(8192)

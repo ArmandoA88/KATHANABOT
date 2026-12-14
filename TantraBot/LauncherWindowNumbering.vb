@@ -10,6 +10,9 @@ Public NotInheritable Class LauncherWindowNumbering
         Public FailedCount As Integer
         Public ReadOnly NewLaunchers As New List(Of NumberedLauncher)
         Public ReadOnly OpenWindows As New List(Of NumberedLauncher)
+        ' A verified window that did not accept its initial caption can be
+        ' checked for a freeze, but must not receive login or game input.
+        Public ReadOnly FreezeCandidates As New List(Of NumberedLauncher)
         Public ReadOnly LaunchStatus As New Dictionary(Of Long, String)
     End Class
 
@@ -34,7 +37,7 @@ Public NotInheritable Class LauncherWindowNumbering
     Private Const CharacterTitleSlotProperty As String = "NeoBot.CharacterTitle.Slot"
     Private ReadOnly _numbers As New Dictionary(Of (Pid As Integer, Started As Long), Long)
     Private ReadOnly _handles As New Dictionary(Of (Pid As Integer, Started As Long), IntPtr)
-    Private ReadOnly _reported As New HashSet(Of (Pid As Integer, Started As Long))
+    Private ReadOnly _reported As New Dictionary(Of (Pid As Integer, Started As Long), IntPtr)
     Private ReadOnly _starting As New HashSet(Of (Pid As Integer, Started As Long))
     Private ReadOnly _launchedPaths As New Dictionary(Of (Pid As Integer, Started As Long), String)
     Private ReadOnly _verifiedCopies As New Dictionary(Of (Pid As Integer, Started As Long), String)
@@ -74,12 +77,16 @@ Public NotInheritable Class LauncherWindowNumbering
                          Optional startInstance As Func(Of Long, Process) = Nothing,
                          Optional launcherPaths As IReadOnlyDictionary(Of Long, String) = Nothing,
                          Optional sourceExecutable As String = Nothing, Optional reservedSlots As Long() = Nothing,
-                         Optional characterNames As IReadOnlyDictionary(Of (Pid As Integer, Started As Long, Handle As IntPtr), String) = Nothing) As ScanResult
+                         Optional characterNames As IReadOnlyDictionary(Of (Pid As Integer, Started As Long, Handle As IntPtr), String) = Nothing,
+                         Optional automaticSlots As Long() = Nothing) As ScanResult
         Dim result As New ScanResult()
         Dim windows As New List(Of LauncherWindow)
         Dim live As New HashSet(Of (Pid As Integer, Started As Long))
         Dim paths As New HashSet(Of String)(_launchedPaths.Values, StringComparer.OrdinalIgnoreCase)
         Dim slotsByPath As New Dictionary(Of String, Long)(StringComparer.OrdinalIgnoreCase)
+        Dim automatic As New HashSet(Of Long)(If(automaticSlots, Array.Empty(Of Long)()))
+        Dim pending As New Dictionary(Of (Pid As Integer, Started As Long), String)
+        Dim deferredImages As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
         If launcherPaths IsNot Nothing Then
             For Each entry In launcherPaths
                 If String.IsNullOrWhiteSpace(entry.Value) Then Continue For
@@ -92,14 +99,20 @@ Public NotInheritable Class LauncherWindowNumbering
         For Each instance In Process.GetProcesses()
             Using instance
                 If cancellation.IsCancellationRequested Then Continue For
+                Dim candidateName As String = Nothing
                 Try
                     Dim actualName = instance.ProcessName
                     If Not imageNames.Contains(actualName) Then Continue For
+                    candidateName = actualName
                     Dim identity = (Pid:=instance.Id, Started:=instance.StartTime.ToUniversalTime().Ticks)
                     Dim verifiedPath As String = _launchedPaths.GetValueOrDefault(identity)
                     If verifiedPath Is Nothing AndAlso Not String.Equals(actualName, processName, StringComparison.OrdinalIgnoreCase) Then
                         Dim image = instance.MainModule?.FileName
-                        If Not paths.Contains(image) OrElse String.IsNullOrEmpty(sourceExecutable) Then Continue For
+                        If String.IsNullOrEmpty(image) OrElse (paths.Contains(image) AndAlso String.IsNullOrEmpty(sourceExecutable)) Then
+                            deferredImages.Add(actualName)
+                            Continue For
+                        End If
+                        If Not paths.Contains(image) Then Continue For
                         If Not String.Equals(_verifiedCopies.GetValueOrDefault(identity), sourceExecutable, StringComparison.OrdinalIgnoreCase) Then
                             Using original = IO.File.OpenRead(sourceExecutable), candidate = IO.File.OpenRead(image)
                                 If Not ProcessRenameService.SameImage(original, candidate) Then Continue For
@@ -112,6 +125,16 @@ Public NotInheritable Class LauncherWindowNumbering
                         verifiedPath = sourceExecutable
                     End If
                     live.Add(identity)
+                    If automatic.Count > 0 Then
+                        ' A process can still be opening its first window. Never infer
+                        ' a login slot just from a matching process name.
+                        If verifiedPath IsNot Nothing AndAlso slotsByPath.GetValueOrDefault(verifiedPath) > 0 Then
+                            deferredImages.Add(actualName)
+                        ElseIf Not _numbers.ContainsKey(identity) AndAlso
+                            (verifiedPath IsNot Nothing OrElse PossibleSource(instance, sourceExecutable)) Then
+                            pending(identity) = actualName
+                        End If
+                    End If
                     Dim hwnd = ResolveGameHandle(instance.MainWindowHandle, _handles.GetValueOrDefault(identity), instance.Id)
                     If hwnd = IntPtr.Zero Then Continue For
                     Dim title As New StringBuilder(256)
@@ -119,14 +142,10 @@ Public NotInheritable Class LauncherWindowNumbering
                     windows.Add(New LauncherWindow With {.Id = identity, .Handle = hwnd, .Title = title.ToString(),
                         .ProcessName = actualName, .VerifiedPath = verifiedPath,
                         .CharacterTitleSlot = GetWindowProperty(hwnd, CharacterTitleSlotProperty).ToInt64()})
-                Catch ex As InvalidOperationException
-                    ' The launcher exited during discovery.
-                Catch ex As ComponentModel.Win32Exception
-                    result.FailedCount += 1
-                Catch ex As NotSupportedException
-                    ' An inaccessible system process cannot be a game target.
-                Catch ex As Exception When TypeOf ex Is IO.IOException OrElse TypeOf ex Is UnauthorizedAccessException
-                    ' An unverified copy cannot be claimed as a game window.
+                Catch ex As Exception When TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ComponentModel.Win32Exception OrElse
+                    TypeOf ex Is NotSupportedException OrElse TypeOf ex Is IO.IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                    If TypeOf ex Is ComponentModel.Win32Exception Then result.FailedCount += 1
+                    If candidateName IsNot Nothing Then deferredImages.Add(candidateName)
                 End Try
             End Using
         Next
@@ -141,9 +160,9 @@ Public NotInheritable Class LauncherWindowNumbering
             _numbers.Remove(id)
             _handles.Remove(id)
             _launchedPaths.Remove(id)
+            _reported.Remove(id)
             result.WindowsChanged = True
         Next
-        _reported.RemoveWhere(Function(id) Not live.Contains(id))
         For Each id In _verifiedCopies.Keys.Where(Function(key) Not live.Contains(key)).ToArray()
             _verifiedCopies.Remove(id)
         Next
@@ -163,6 +182,11 @@ Public NotInheritable Class LauncherWindowNumbering
                 (assignNumbers OrElse window.Title = existing.ToString(CultureInfo.InvariantCulture)) Then
                 ClaimSlot(window, existing, used)
             End If
+        Next
+        ' Only identities still unclaimed after path, window-property and
+        ' numeric-title matching make their shared executable ambiguous.
+        For Each candidate In pending
+            If Not _numbers.ContainsKey(candidate.Key) Then deferredImages.Add(candidate.Value)
         Next
         Dim nextFree As Long = 1
         If reservedSlots IsNot Nothing Then used.UnionWith(reservedSlots)
@@ -200,22 +224,31 @@ Public NotInheritable Class LauncherWindowNumbering
             ElseIf window.CharacterTitleSlot = number AndAlso KeyPresserSettings.IsCharacterName(window.Title) Then
                 title = window.Title
             End If
+            Dim launcher As New NumberedLauncher With {
+                .Number = number, .Pid = window.Id.Pid, .Started = window.Id.Started, .Handle = window.Handle,
+                .ProcessName = window.ProcessName, .LaunchedPath = window.VerifiedPath}
             If manageTitle AndAlso Not String.Equals(window.Title, title, StringComparison.Ordinal) Then
                 Dim accepted As UIntPtr
                 ' WM_SETTEXT, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT. No activation.
                 If SendMessageTimeout(window.Handle, &HCUI, IntPtr.Zero, title, &H22UI, 150UI, accepted) = IntPtr.Zero OrElse accepted = UIntPtr.Zero Then
                     result.FailedCount += 1
-                    If previous <> window.Handle OrElse Not _reported.Contains(window.Id) Then Continue For
+                    ' A replacement HWND must pass its own first title check.
+                    If _reported.GetValueOrDefault(window.Id) <> window.Handle Then
+                        Dim verifiedSlot = window.VerifiedPath IsNot Nothing AndAlso slotsByPath.GetValueOrDefault(window.VerifiedPath) = number
+                        If (verifiedSlot OrElse _starting.Contains(window.Id) OrElse _launchedPaths.ContainsKey(window.Id)) AndAlso
+                            KeyPresserInput.IsValidTarget(window.Handle, window.Id.Pid) Then result.FreezeCandidates.Add(launcher)
+                        Continue For
+                    End If
                 Else
                     result.WindowsChanged = True
                 End If
             End If
-            Dim launcher As New NumberedLauncher With {
-                .Number = number, .Pid = window.Id.Pid, .Started = window.Id.Started, .Handle = window.Handle,
-                .ProcessName = window.ProcessName, .LaunchedPath = window.VerifiedPath}
             result.OpenWindows.Add(launcher)
             _starting.Remove(window.Id)
-            If manageTitle AndAlso _reported.Add(window.Id) Then result.NewLaunchers.Add(launcher)
+            If manageTitle Then
+                If Not _reported.ContainsKey(window.Id) Then result.NewLaunchers.Add(launcher)
+                _reported(window.Id) = window.Handle
+            End If
         Next
         If launchSlots IsNot Nothing AndAlso startInstance IsNot Nothing Then
             ' Reserve the selected number by process identity before scanning again.
@@ -223,7 +256,11 @@ Public NotInheritable Class LauncherWindowNumbering
             Dim occupied As New HashSet(Of Long)(_numbers.Values)
             For Each slot In launchSlots.Distinct()
                 If cancellation.IsCancellationRequested Then Exit For
-                If occupied.Contains(slot) Then
+                If automatic.Contains(slot) Then
+                    Dim path = launcherPaths?.GetValueOrDefault(slot)
+                    Dim imageName = If(String.IsNullOrWhiteSpace(path), processName, IO.Path.GetFileNameWithoutExtension(path))
+                    If occupied.Contains(slot) OrElse deferredImages.Contains(imageName) Then Continue For
+                ElseIf occupied.Contains(slot) Then
                     result.LaunchStatus(slot) = "Already open or starting"
                     Continue For
                 End If
@@ -235,7 +272,7 @@ Public NotInheritable Class LauncherWindowNumbering
                         If launcherPaths IsNot Nothing Then _launchedPaths.Add(id, launcherPaths(slot))
                         _starting.Add(id)
                         occupied.Add(slot)
-                        If cancellation.IsCancellationRequested Then _reported.Add(id)
+                        If cancellation.IsCancellationRequested Then _reported(id) = IntPtr.Zero
                     End Using
                     result.LaunchStatus(slot) = "Starting"
                 Catch ex As Exception When TypeOf ex Is IO.IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is ArgumentException
@@ -246,6 +283,16 @@ Public NotInheritable Class LauncherWindowNumbering
             Next
         End If
         Return result
+    End Function
+
+    Private Shared Function PossibleSource(instance As Process, source As String) As Boolean
+        If String.IsNullOrEmpty(source) Then Return True
+        Try
+            Dim path = instance.MainModule?.FileName
+            Return String.IsNullOrEmpty(path) OrElse String.Equals(path, source, StringComparison.OrdinalIgnoreCase)
+        Catch ex As Exception When TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ComponentModel.Win32Exception OrElse TypeOf ex Is NotSupportedException
+            Return True
+        End Try
     End Function
 
     Private Sub ClaimSlot(window As LauncherWindow, slot As Long, used As HashSet(Of Long))

@@ -511,7 +511,13 @@ Partial Friend NotInheritable Class MapNavigator
         Public ReadoutArea As Rectangle
         Public MapPanelVisible As Boolean
         Public CompactMapVisible As Boolean
+        Public CompactRouteConfirmed As Boolean
         Public MapLayoutAmbiguous As Boolean
+        Public ReadOnly Property RouteLayoutVerified As Boolean
+            Get
+                Return Not MapLayoutAmbiguous AndAlso (Not CompactMapVisible OrElse CompactRouteConfirmed)
+            End Get
+        End Property
         Public CanRequestMap As Boolean
         Public HudPanel As Rectangle
         Public InventoryInspected As Boolean
@@ -648,7 +654,7 @@ Partial Friend NotInheritable Class MapNavigator
         Return name
     End Function
 
-    Private Shared Function Crop(frame As GameTextReading, box As Rectangle) As GameTextReading
+    Friend Shared Function Crop(frame As GameTextReading, box As Rectangle) As GameTextReading
         If frame.CapturedArea = box Then Return frame
         Dim pixels(box.Width * box.Height - 1) As Integer
         Dim start = (box.Y - frame.CapturedArea.Y) * frame.CapturedArea.Width + box.X - frame.CapturedArea.X

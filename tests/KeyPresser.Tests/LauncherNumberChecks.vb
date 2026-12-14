@@ -206,6 +206,50 @@ Friend Module LauncherNumberChecks
         End Try
     End Sub
 
+    Private Sub CheckAutomaticLaunch(source As String, executable As String, children As List(Of Process),
+                                     check As Action(Of Boolean, String))
+        Dim child = StartProbe(executable, children, deferWindow:=True)
+        Dim name = Path.GetFileNameWithoutExtension(executable)
+        Dim calls As New List(Of Long)
+        Dim attempt As Func(Of Long, Process) = Function(slot)
+                                                    calls.Add(slot)
+                                                    Return Nothing
+                                                End Function
+        Dim paths As New Dictionary(Of Long, String) From {{7, executable}, {8, executable}, {9, executable & "-other.exe"}}
+        Dim sharedScan = New LauncherWindowNumbering().Scan(CancellationToken.None, name, assignNumbers:=False,
+            launchSlots:={7L, 8L, 9L}, automaticSlots:={7L, 9L}, startInstance:=attempt, launcherPaths:=paths, sourceExecutable:=executable)
+        check(calls.SequenceEqual({8L, 9L}) AndAlso Not sharedScan.LaunchStatus.ContainsKey(7),
+              "An unclaimed client delays automatic recovery on its shared path without blocking manual or unrelated launches")
+        calls.Clear()
+        paths.Remove(8)
+        Dim scanner As New LauncherWindowNumbering()
+        Dim waiting = scanner.Scan(CancellationToken.None, name & "-source", launchSlots:={7L}, automaticSlots:={7L},
+            startInstance:=attempt, launcherPaths:=paths, sourceExecutable:=source)
+        check(calls.Count = 0 AndAlso waiting.LaunchStatus.Count = 0 AndAlso waiting.OpenWindows.Count = 0,
+              "An external verified renamed process reserves its path before its first window appears")
+        child.StandardInput.WriteLine("open")
+        Dim ready = child.StandardOutput.ReadLineAsync()
+        If Not ready.Wait(5000) OrElse ready.Result <> "ready" Then Throw New TimeoutException("Recovery probe did not open.")
+        child.StandardInput.WriteLine("pause")
+        Dim blocked = child.StandardOutput.ReadLineAsync()
+        If Not blocked.Wait(5000) OrElse blocked.Result <> "blocked" Then Throw New TimeoutException("Recovery probe did not pause.")
+        Dim failed = scanner.Scan(CancellationToken.None, name & "-source", launchSlots:={7L}, automaticSlots:={7L},
+            startInstance:=attempt, launcherPaths:=paths, sourceExecutable:=source)
+        check(calls.Count = 0 AndAlso failed.LaunchStatus.Count = 0 AndAlso failed.OpenWindows.Count = 0 AndAlso
+              failed.NewLaunchers.Count = 0 AndAlso failed.FreezeCandidates.Count = 1 AndAlso
+              failed.FreezeCandidates(0).Number = 7 AndAlso failed.FreezeCandidates(0).Pid = child.Id,
+              "A verified first-caption timeout allows only freeze monitoring, never duplicate startup or login")
+        Dim untrusted = New LauncherWindowNumbering().Scan(CancellationToken.None, name)
+        check(untrusted.FreezeCandidates.Count = 0 AndAlso untrusted.OpenWindows.Count = 0,
+              "An arbitrary numbered client cannot become a freeze target on a failed first caption")
+        child.StandardInput.WriteLine("exit")
+        If Not child.WaitForExit(5000) Then Throw New TimeoutException("Recovery probe did not exit.")
+        Dim gone = scanner.Scan(CancellationToken.None, name & "-source", launchSlots:={7L}, automaticSlots:={7L},
+            startInstance:=attempt, launcherPaths:=paths, sourceExecutable:=source)
+        check(calls.SequenceEqual({7L}) AndAlso gone.LaunchStatus.ContainsKey(7),
+              "A confirmed exit releases the old process reservation for the next recovery check")
+    End Sub
+
     Public Sub Run(check As Action(Of Boolean, String))
         CheckLoginControls(check)
         CheckNativePasswordEntry(check)
@@ -215,6 +259,7 @@ Friend Module LauncherNumberChecks
         Dim children As New List(Of Process)
         Try
             CheckNamedLaunch(executable, check)
+            CheckAutomaticLaunch(host, executable, children, check)
             Dim scanner As New LauncherWindowNumbering()
             Dim first = StartProbe(executable, children)
             Dim second = StartProbe(executable, children)
@@ -320,6 +365,10 @@ Friend Module LauncherNumberChecks
             Dim duplicate = restarted.Scan(CancellationToken.None, name, launchSlots:={7L, 9L}, startInstance:=launch)
             check(batchChildren.Count = 2 AndAlso duplicate.LaunchStatus.Values.All(Function(s) s = "Already open or starting"),
                   "A repeated launch cannot duplicate a process still creating its window")
+            Dim automatic = restarted.Scan(CancellationToken.None, name, launchSlots:={7L, 9L, 2L},
+                                           automaticSlots:={7L, 9L, 2L}, startInstance:=launch)
+            check(batchChildren.Count = 2 AndAlso automatic.LaunchStatus.Count = 0,
+                  "Automatic recovery leaves live and starting accounts and their existing statuses alone")
             For Each child In batchChildren.AsEnumerable().Reverse()
                 child.StandardInput.WriteLine("open")
                 Dim ready = child.StandardOutput.ReadLineAsync()

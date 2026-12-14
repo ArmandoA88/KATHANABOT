@@ -77,6 +77,8 @@ Friend Module MapRequestFrameChecks
                       Not MapNavigator.ReadMapPosition(cached).HasValue, "A compact toolbar alone cannot supply a position for movement")
             Next
             CheckCompactBorder(check, samples, frame)
+            CheckMovedPanels(check, samples, frame)
+            CheckCoveredHeaders(check, samples, frame)
             Array.Clear(frame.Pixels)
             Dim fullBar As New Rectangle(0, 59, 204, 32), fullFoot As New Rectangle(0, 91, 90, 19)
             Stamp(frame, samples, fullBar, New Point(510, 0))
@@ -94,6 +96,77 @@ Friend Module MapRequestFrameChecks
                   MapNavigator.IdentifyMap(frame, expanded, New RespawnPlan()) = RespawnPlan.BuiltInMap,
                   "The expanded real map reads Mandara 99/178 with inventory overlapping its original landmark")
         End Using
+    End Sub
+
+    Private Sub CheckMovedPanels(check As Action(Of Boolean, String), samples As Bitmap, frame As GameTextReading)
+        Dim large As New Size(514, 520), small = MapNavigator.CompactMapSize
+        Dim plan As New RespawnPlan
+        Dim inspect = GetType(MapNavigator).GetMethod("InspectNavigationFrame", Reflection.BindingFlags.Static Or Reflection.BindingFlags.NonPublic)
+        Dim read As Func(Of Object) = Function() inspect.Invoke(Nothing, {frame, True, True, Rectangle.Empty, plan, 45, False})
+        Dim sample As Object = Nothing
+        Dim field As Func(Of String, Object) = Function(name) sample.GetType().GetField(name).GetValue(sample)
+        Dim draw As Action(Of Rectangle) =
+            Sub(box)
+                If box.Size = small Then
+                    Stamp(frame, samples, New Rectangle(0, 192, 176, 174), box.Location)
+                Else
+                    Stamp(frame, samples, New Rectangle(0, 59, 204, 32), box.Location)
+                    Stamp(frame, samples, New Rectangle(0, 91, 90, 19), box.Location + New Size(0, 501))
+                    Stamp(frame, samples, New Rectangle(0, 110, 128, 18), box.Location + New Size(179, 76))
+                End If
+            End Sub
+
+        ' Reuse the frame as the panel moves or changes size. The first two views share the
+        ' same lower-left footer pixels, as do the two views docked at the bottom left.
+        Dim visible, compact, ambiguous As Boolean
+        For Each panel As Rectangle In {
+            New Rectangle(New Point(510, 0), large), New Rectangle(New Point(510, 346), small),
+            New Rectangle(New Point(848, 594), small), New Rectangle(New Point(0, 594), small),
+            New Rectangle(New Point(0, 248), large), New Rectangle(New Point(510, 248), large),
+            New Rectangle(New Point(255, 124), large), New Rectangle(New Point(421, 297), small),
+            New Rectangle(Point.Empty, small), New Rectangle(Point.Empty, large), New Rectangle(New Point(848, 0), small)}
+            Array.Clear(frame.Pixels)
+            draw(panel)
+            Dim isSmall = panel.Size = small
+            Dim expectedArea = If(isSmall, panel, New Rectangle(panel.Location + New Size(0, MapNavigator.MapArea.Y), MapNavigator.MapArea.Size))
+            Dim expectedPosition = If(isSmall, New Point(332, 814), New Point(99, 178))
+            Dim area = MapNavigator.FindMapReadout(frame, visible, compact, ambiguous)
+            sample = read()
+            check(visible AndAlso Not ambiguous AndAlso compact = isSmall AndAlso area = expectedArea AndAlso
+                  panel.Equals(field("MapPanel")) AndAlso expectedPosition.Equals(field("DisplayPosition")) AndAlso
+                  (isSmall OrElse (CStr(field("MapName")) = RespawnPlan.BuiltInMap AndAlso expectedPosition.Equals(field("Position")))),
+                  $"Moving or resizing the map to {panel} reads the current {expectedPosition.X}/{expectedPosition.Y}")
+        Next
+
+        ' The compact map is still present at the top right when a second, expanded panel appears.
+        draw(New Rectangle(Point.Empty, large))
+        Dim conflict = MapNavigator.FindMapReadout(frame, visible, compact, ambiguous)
+        sample = read()
+        check(visible AndAlso ambiguous AndAlso conflict.IsEmpty AndAlso CBool(field("MapLayoutAmbiguous")) AndAlso
+              field("DisplayPosition") Is Nothing AndAlso field("Position") Is Nothing,
+              "Two independently readable map sizes withhold both displayed and walking coordinates")
+    End Sub
+
+    Private Sub CheckCoveredHeaders(check As Action(Of Boolean, String), samples As Bitmap, frame As GameTextReading)
+        Dim visible, compact, ambiguous As Boolean
+        Dim foot As New Point(438, 768)
+        For Each small In {True, False}
+            Array.Clear(frame.Pixels)
+            Dim box = If(small, MapNavigator.CompactMapSize, MapNavigator.MapArea.Size)
+            Dim area As New Rectangle(foot.X, foot.Y - box.Height, box.Width, box.Height)
+            Dim strip = If(small, New Rectangle(0, 175, 84, 17), New Rectangle(0, 91, 90, 19))
+            Stamp(frame, samples, strip, foot - New Size(0, strip.Height))
+            check(MapNavigator.FindMapReadout(frame, visible, compact, ambiguous) = area AndAlso
+                  visible AndAlso Not ambiguous AndAlso compact = small,
+                  $"The native {box.Width}-wide readout is found by its footer alone when the header is covered")
+            For y = 0 To 7
+                Dim ink = area.Top + If(small, 164, 276) + y
+                Array.Clear(frame.Pixels, ink * frame.ClientSize.Width + area.X + If(small, 12, 15), 6)
+            Next
+            check(MapNavigator.FindMapReadout(frame, visible, compact, ambiguous).IsEmpty AndAlso
+                  visible AndAlso Not ambiguous AndAlso compact = small,
+                  $"A missing leading digit cannot turn a {box.Width}-wide readout into a shorter coordinate")
+        Next
     End Sub
 
     Private Sub CheckCompactBorder(check As Action(Of Boolean, String), samples As Bitmap, frame As GameTextReading)

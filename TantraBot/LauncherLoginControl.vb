@@ -30,7 +30,9 @@ Public NotInheritable Class LauncherLoginControl
     Public Event SaveRequested As EventHandler
     Friend ReadOnly ReconnectBox As New CheckBox With {.Text = "Click Aceptar and reopen disconnected saved accounts", .AutoSize = True, .Checked = True}
     Friend ReadOnly FreezeBox As New CheckBox With {.Text = "Reopen saved games that stop responding for over 1 minute", .AutoSize = True, .Checked = True}
+    Friend ReadOnly MissingBox As New CheckBox With {.Text = "Every 5 minutes, reopen missing saved games from this session", .AutoSize = True, .Checked = True}
     Friend ReadOnly PartyInviteBox As New CheckBox With {.Text = "Accept party invitations in numbered games", .AutoSize = True, .Checked = True}
+    Friend ReadOnly GameNoticeBox As New CheckBox With {.Text = "Click Aceptar on GM notices in numbered games", .AutoSize = True, .Checked = True}
     Public Event LaunchRequested(slots As Long())
 
     Public Sub New()
@@ -59,7 +61,9 @@ Public NotInheritable Class LauncherLoginControl
         layout.Controls.Add(_showCredentials)
         layout.Controls.Add(ReconnectBox)
         layout.Controls.Add(FreezeBox)
+        layout.Controls.Add(MissingBox)
         layout.Controls.Add(PartyInviteBox)
+        layout.Controls.Add(GameNoticeBox)
         AddHandler _path.TextChanged, Sub() UpdateLaunchButtons()
         _table.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
         _table.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 33))
@@ -161,7 +165,9 @@ Public NotInheritable Class LauncherLoginControl
     Public Sub LoadAccounts(settings As KeyPresserSettings)
         ReconnectBox.Checked = settings.ReopenDisconnectedAccounts
         FreezeBox.Checked = settings.ReopenFrozenAccounts
+        MissingBox.Checked = settings.ReopenMissingAccounts
         PartyInviteBox.Checked = settings.AcceptPartyInvitations
+        GameNoticeBox.Checked = settings.DismissGameNotices
         _path.Text = settings.LoginLauncherPath
         If String.IsNullOrEmpty(_path.Text) Then
             Dim candidates As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)

@@ -24,13 +24,24 @@ Friend Module GMNoticeChecks
                     Next
                 Next
                 Dim panel = Detect(frame, origin)
+                check(Not MapNavigator.FindGameNoticeButton(frame).HasValue, "The panel alone cannot authorize a notice click")
+                Using button = GMNoticeButton.Create()
+                    For y = 0 To button.Height - 1
+                        For x = 0 To button.Width - 1
+                            frame.Pixels((origin.Y - area.Y + 430 + y) * area.Width + origin.X - area.X + 130 + x) = button.GetPixel(x, y).ToArgb()
+                        Next
+                    Next
+                End Using
+                check(MapNavigator.FindGameNoticeButton(frame).Equals(origin + New Size(162, 440)),
+                      "A native GM notice targets the center of its own Aceptar button")
                 check(panel = footprint AndAlso panel.Contains(origin + New Size(162, 440)) AndAlso
                       panel.Contains(origin + New Size(329, 465)) AndAlso Not panel.Contains(origin + New Size(330, 465)),
                       $"The complete native GM notice bounds at {origin.X}/{origin.Y} include Aceptar and the outer rails")
                 Dim first = (origin.Y - area.Y) * area.Width + origin.X - area.X
                 Dim letter = first + 37 * area.Width + 55, white = frame.Pixels(letter)
                 frame.Pixels(letter) = 0
-                check(Detect(frame, origin).IsEmpty, "A damaged GM title is insufficient to classify an ornate game panel")
+                check(Detect(frame, origin).IsEmpty AndAlso Not MapNavigator.FindGameNoticeButton(frame).HasValue,
+                      "A damaged GM title is insufficient to classify an ornate game panel")
                 frame.Pixels(letter) = white
                 For Each corner In {New Point(6, 7), New Point(328, 0), New Point(0, 465), New Point(321, 459)}
                     Dim i = first + corner.Y * area.Width + corner.X, saved = frame.Pixels(i)
@@ -47,4 +58,28 @@ Friend Module GMNoticeChecks
             Next
         End Using
     End Sub
+End Module
+
+Friend Module GMNoticeButton
+    Friend Function Create() As Bitmap
+        ' White pixels from the native 64 by 20 Aceptar button at 130/430.
+        Dim ink = {
+            "...#......................#...........",
+            "..#.#.....................#...........",
+            "..#.#....###...###..#.##..##..###..#.#",
+            "..#.#...#...#.#...#.##..#.#..#...#.##.",
+            ".#...#..#.....#####.#...#.#...####.#..",
+            ".#####..#.....#.....#...#.#..#...#.#..",
+            "#.....#.#...#.#...#.##..#.#..#..##.#..",
+            "#.....#..###...###..#.##..##..##.#.#..",
+            "....................#.................",
+            "....................#................."}
+        Dim button As New Bitmap(64, 20)
+        For y = 0 To ink.Length - 1
+            For x = 0 To ink(y).Length - 1
+                If ink(y)(x) = "#"c Then button.SetPixel(x + 12, y + 6, Color.White)
+            Next
+        Next
+        Return button
+    End Function
 End Module

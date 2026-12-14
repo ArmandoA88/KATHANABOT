@@ -197,6 +197,10 @@ Partial Friend NotInheritable Class MapNavigator
 
     Private Function HoldForGroundPanel(sample As NavigationReading, click As MapPoint, current As MapPoint, now As Long) As Boolean
         If Not PanelCoversGround(sample, click) Then Return False
+        If sample.CompactMapVisible Then
+            _lastRouteFix = Nothing
+            Return True
+        End If
         If WaitForGround(sample, current, click, now) IsNot Nothing Then
             _returnState.Notice = $"Clear the game panel covering the ground and keep {sample.Character} at {current.X} / {current.Y}."
             _notice.Text = _returnState.Notice
@@ -217,6 +221,7 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Function FindMapDock(sample As NavigationReading, click As MapPoint, hud As Rectangle) As Rectangle
+        If sample.CompactMapVisible Then Return Rectangle.Empty
         Dim size = sample.MapPanel.Size, client As New Rectangle(MapPoint.Empty, GameSize)
         Dim preferred As New MapPoint(If(click.X >= GameSize.Width \ 2, 0, GameSize.Width - size.Width), 0)
         Dim label = RouteLandmarkArea(sample.MapName, _returnPlan, New Rectangle(MapPoint.Empty, size))

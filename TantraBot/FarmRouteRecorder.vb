@@ -227,7 +227,8 @@ Partial Friend NotInheritable Class MapNavigator
         _startFarm.Enabled = Not _farmRecording OrElse (_farmDraft Is Nothing AndAlso _confirmSpawnManually)
         _cancelFarm.Enabled = _farmRecording
         _saveFarm.Enabled = CanFinishRespawnRoute
-        _toggleGameMap.Visible = _farmRecording AndAlso (Not MapPanelVisible OrElse _compactMapVisible)
+        _toggleGameMap.Visible = _farmRecording AndAlso (Not MapPanelVisible OrElse
+            (_compactMapVisible AndAlso Not If(_latestReading?.CompactRouteConfirmed, False)))
         _toggleGameMap.Enabled = _mapPressesWithoutChange >= 2
     End Sub
 
@@ -415,8 +416,8 @@ Partial Friend NotInheritable Class MapNavigator
         Dim fresh = sample.CapturedAt >= _farmStartedAt AndAlso sample.CapturedAt <= now AndAlso now - sample.CapturedAt <= FreshFarmSampleMs
         Dim owner = RecordingOwner(sample)
         If _farmOwner = "" AndAlso fresh AndAlso owner <> "" Then _farmOwner = owner
-        Dim readable = fresh AndAlso owner <> "" AndAlso owner = _farmOwner AndAlso Not sample.MapLayoutAmbiguous AndAlso
-            Not sample.CompactMapVisible AndAlso sample.MapPanelVisible AndAlso sample.Position.HasValue AndAlso sample.MapName <> ""
+        Dim readable = fresh AndAlso owner <> "" AndAlso owner = _farmOwner AndAlso sample.RouteLayoutVerified AndAlso
+            sample.MapPanelVisible AndAlso sample.Position.HasValue AndAlso sample.MapName <> ""
         If sample.CapturedAt > 0 AndAlso sample.CapturedAt <= _farmSampleAt Then Return
         If _farmDraft Is Nothing Then
             ObserveFarmSpawn(sample, now, readable)
@@ -491,11 +492,12 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         Dim layout = If(sample.CompactMapVisible, GameMapLayout.Compact,
                         If(sample.MapPanelVisible OrElse sample.DisplayPosition.HasValue, GameMapLayout.Expanded, GameMapLayout.Hidden))
-        If open AndAlso layout = GameMapLayout.Expanded AndAlso sample.MapName <> "" AndAlso sample.ReadoutArea.Size = MapArea.Size Then
+        If open AndAlso sample.MapName <> "" AndAlso (sample.CompactRouteConfirmed OrElse sample.ReadoutArea.Size = MapArea.Size) Then
             _lastRouteReadout = sample.ReadoutArea
         ElseIf layout = GameMapLayout.Hidden AndAlso Not _lastRouteReadout.IsEmpty Then
             ' A dialog over the last map evidence can look just like a closed map. Wait for it to clear.
-            Dim toolbar As New Rectangle(_lastRouteReadout.X, _lastRouteReadout.Y - MapArea.Y, 204, 41)
+            Dim compact = _lastRouteReadout.Size = CompactMapSize
+            Dim toolbar As New Rectangle(_lastRouteReadout.X, _lastRouteReadout.Y - If(compact, 0, MapArea.Y), If(compact, CompactMapSize.Width, 204), 41)
             Dim footer As New Rectangle(_lastRouteReadout.X, _lastRouteReadout.Bottom - 22, _lastRouteReadout.Width, 22)
             If sample.OtherPanelOpen OrElse {sample.Inventory}.Concat(sample.NoticePanels).Any(
                 Function(panel) panel.IntersectsWith(toolbar) OrElse panel.IntersectsWith(footer)) Then
@@ -516,7 +518,7 @@ Partial Friend NotInheritable Class MapNavigator
             _sentFromLayout = Nothing
             _mapPressesWithoutChange = 0
         End If
-        If layout = If(open, GameMapLayout.Expanded, GameMapLayout.Hidden) Then
+        If layout = If(open, GameMapLayout.Expanded, GameMapLayout.Hidden) OrElse (open AndAlso sample.CompactRouteConfirmed) Then
             ' A canceled transition can leave its original layout on screen. Give the client time
             ' to finish painting, then release the request so the next route gets a fresh attempt.
             If _sentFromLayout.HasValue Then

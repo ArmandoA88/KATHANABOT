@@ -32,7 +32,9 @@ Public Class KeyPresserSettings
     Public Property LoginLauncherPath As String = ""
     Public Property ReopenDisconnectedAccounts As Boolean = True
     Public Property ReopenFrozenAccounts As Boolean = True
+    Public Property ReopenMissingAccounts As Boolean = True
     Public Property AcceptPartyInvitations As Boolean = True
+    Public Property DismissGameNotices As Boolean = True
     Public Property AccentColorHex As String = UiTheme.DefaultAccentHex
     Public Property FloatingButtonVisible As Boolean = True
     Public Property FloatingButtonOffText As String = FloatingToggleForm.DefaultOffLabel

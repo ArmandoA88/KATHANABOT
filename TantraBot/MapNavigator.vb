@@ -113,7 +113,7 @@ Partial Friend NotInheritable Class MapNavigator
             EditPlan()
         End Sub
         layout.Controls.AddRange({_reading, coords, actions, _useKeys, New Label With {.AutoSize = True, .MaximumSize = New Size(690, 0), .Tag = "muted",
-            .Text = "NeoBot reads X/Y at 1024 × 768. After a death, the verified map selects the shared farm route. Ground clicks use the calibrated camera view."}, _notice})
+            .Text = "NeoBot tracks X/Y on either map size anywhere in the 1024 × 768 game window. The large map confirms which route to use."}, _notice})
         Controls.Add(layout)
         BuildReturnControls(layout)
         If _sharedRoutes IsNot Nothing Then AddHandler _sharedRoutes.Changed, AddressOf SharedRouteChanged
@@ -202,24 +202,43 @@ Partial Friend NotInheritable Class MapNavigator
         End Get
     End Property
 
+    Private Shared Function ValidMapFrame(frame As GameTextReading) As Boolean
+        If frame Is Nothing OrElse frame.Pixels Is Nothing OrElse frame.ClientSize <> GameSize Then Return False
+        Dim area = frame.CapturedArea
+        Return area.Width > 0 AndAlso area.Width <= GameSize.Width AndAlso area.Height > 0 AndAlso area.Height <= GameSize.Height AndAlso
+            frame.Pixels.Length >= area.Width * area.Height
+    End Function
+
     Friend Shared Function Coordinates(frame As GameTextReading) As MapPoint?
-        If frame Is Nothing OrElse frame.Pixels Is Nothing OrElse frame.ClientSize <> GameSize OrElse frame.CapturedArea.Size <> MapArea.Size Then Return Nothing
+        If Not ValidMapFrame(frame) OrElse frame.CapturedArea.Size <> MapArea.Size Then Return Nothing
         Dim pixels = frame.Pixels, w = MapArea.Width
         ' Artwork in the Tomb of Avatara label and the coordinate frame identify Mandara.
         If (pixels(36) And &HFFFFFF) <> &HD8CDAB OrElse (pixels(2 * w + 42) And &HFFFFFF) <> &HE6E6D8 OrElse
-            (pixels(6 * w + 112) And &HFFFFFF) <> &HD8DBC8 OrElse (pixels(287 * w) And &HFFFFFF) <> &H8D7E64 OrElse
-            (pixels(289 * w) And &HFFFFFF) <> &H564D46 Then Return Nothing
+            (pixels(6 * w + 112) And &HFFFFFF) <> &HD8DBC8 Then Return Nothing
+        If Not ExpandedFooter(pixels, 289 * w) AndAlso
+            ((pixels(287 * w) And &HFFFFFF) <> &H8D7E64 OrElse (pixels(289 * w) And &HFFFFFF) <> &H564D46) Then Return Nothing
         Return ReadMapPosition(frame)
     End Function
 
     Friend Shared Function ReadMapPosition(frame As GameTextReading) As MapPoint?
-        If frame Is Nothing OrElse frame.Pixels Is Nothing OrElse frame.ClientSize <> GameSize Then Return Nothing
-        Dim compact = frame.CapturedArea.Size = CompactMapSize
-        If Not compact AndAlso frame.CapturedArea.Size <> MapArea.Size Then Return Nothing
+        If Not ValidMapFrame(frame) Then Return Nothing
+        Return PositionInReadout(frame, frame.CapturedArea)
+    End Function
+
+    ' Decode directly in the source frame. Candidate checks need only the ink
+    ' and footer rows, even when the expanded panel covers most of the client.
+    Private Shared Function PositionInReadout(frame As GameTextReading, box As Rectangle) As MapPoint?
+        Dim compact = box.Size = CompactMapSize
+        If Not compact AndAlso box.Size <> MapArea.Size Then Return Nothing
+        If Not frame.CapturedArea.Contains(box) Then Return Nothing
         Dim w = frame.CapturedArea.Width
+        Dim start = (box.Y - frame.CapturedArea.Y) * w + box.X - frame.CapturedArea.X
+        Dim centered = compact OrElse ExpandedFooter(frame.Pixels, start + (box.Height - 1) * w)
         Const format = "^([0-9]{1,4})/([0-9]{1,4})$"
-        Dim m = If(compact, Match.Empty, Regex.Match(CharacterNameReader.ReadHudText(frame.Pixels, w, 273 * w + 10, 80), format))
-        If Not m.Success Then m = Regex.Match(ReadCoordinateDigits(frame, If(compact, 164, 276), compact), format)
+        Dim m = Regex.Match(ReadCoordinateDigits(frame, start + If(compact, 164, 276) * w, compact, centered), format)
+        If Not m.Success AndAlso Not centered Then
+            m = Regex.Match(CharacterNameReader.ReadHudText(frame.Pixels, w, start + 273 * w + 10, 80), format)
+        End If
         If Not m.Success Then Return Nothing
         Return New MapPoint(Integer.Parse(m.Groups(1).Value), Integer.Parse(m.Groups(2).Value))
     End Function
@@ -238,16 +257,16 @@ Partial Friend NotInheritable Class MapNavigator
         Return Enumerable.Range(0, encoded.Length \ 4).Select(Function(i) Convert.ToInt32(encoded.Substring(i * 4, 4), 16) >> 3).ToArray()
     End Function
 
-    Private Shared Function ReadCoordinateDigits(frame As GameTextReading, top As Integer, compact As Boolean) As String
+    Private Shared Function ReadCoordinateDigits(frame As GameTextReading, start As Integer, compact As Boolean, centered As Boolean) As String
         ' Use only the eight rows of the native digit ink. The adjacent rows can contain inventory text.
         Dim cols(67) As Integer
         For x = 0 To cols.Length - 1
             For y = 0 To 7
-                Dim index = (top + y) * frame.CapturedArea.Width + x + 6
+                Dim index = start + y * frame.CapturedArea.Width + x + 6
                 If (frame.Pixels(index) And &HFFFFFF) = &HFFFFFF Then cols(x) = cols(x) Or (1 << y)
             Next
         Next
-        Dim word As New System.Text.StringBuilder(), column = 0
+        Dim word As New System.Text.StringBuilder(), column = 0, first = -1, separator = -1
         While column < cols.Length
             If cols(column) = 0 Then
                 column += 1
@@ -273,59 +292,99 @@ Partial Friend NotInheritable Class MapNavigator
                 advance = glyph.Length + 1
             Next
             If advance = 0 Then Return ""
+            If first < 0 Then first = column
+            If centered Then
+                ' Each native digit occupies six pixels, including the narrow 1.
+                ' A three-pixel gap precedes the slash.
+                Dim expected = first + word.Length * 6 + If(found = "/"c OrElse separator >= 0, 3, 0)
+                If column <> expected Then Return ""
+                If found = "/"c Then separator = column
+            End If
             word.Append(found)
             column += advance
         End While
+        ' An occluded leading or trailing digit must not turn 335/818 into 35/818.
+        If centered AndAlso first + 6 <> 30 - 3 * (word.Length - 1) Then Return ""
         Return word.ToString()
     End Function
 
-    ' The map's lower-left metal border stays in a fixed position relative to its coordinates.
+    ' The same metal artwork is stretched differently in the two layouts.
+    ' The transition at 26/27 or 9/10 fixes the origin even with the left
+    ' edge covered. A compact strip must extend outside the digit box.
+    Private Shared Function ExpandedFooter(pixels As Integer(), last As Integer) As Boolean
+        Return NearMapColor(pixels(last + 27), &H9B8254) AndAlso NearMapColor(pixels(last + 26), &H836E47) AndAlso
+            NearMapColor(pixels(last + 33), &HA48B58) AndAlso NearMapColor(pixels(last + 42), &H977E52) AndAlso
+            NearMapColor(pixels(last + 65), &H998153) AndAlso NearMapColor(pixels(last + 75), &H968053)
+    End Function
+
+    Private Shared Function CompactFooter(pixels As Integer(), last As Integer) As Boolean
+        Return NearMapColor(pixels(last + 10), &H9B8254) AndAlso NearMapColor(pixels(last + 9), &H836E47) AndAlso
+            NearMapColor(pixels(last + 11), &HA48B58) AndAlso NearMapColor(pixels(last + 24), &HA08757) AndAlso
+            NearMapColor(pixels(last + 42), &HA08756) AndAlso NearMapColor(pixels(last + 66), &H74613E) AndAlso
+            ((NearMapColor(pixels(last + 2), &H635841) AndAlso NearMapColor(pixels(last + 4), &H6C5D40)) OrElse
+             (NearMapColor(pixels(last + 74), &H6A5639) AndAlso NearMapColor(pixels(last + 76), &H6A573A)))
+    End Function
+
     Friend Shared Function FindMapReadout(frame As GameTextReading, Optional ByRef panelVisible As Boolean = False,
                                          Optional ByRef compactVisible As Boolean = False, Optional ByRef ambiguousLayout As Boolean = False) As Rectangle
         panelVisible = False
         compactVisible = False
         ambiguousLayout = False
-        If frame Is Nothing OrElse frame.Pixels Is Nothing OrElse frame.ClientSize <> GameSize Then Return Rectangle.Empty
-        Dim area = frame.CapturedArea
-        Dim found = Rectangle.Empty
-        For y = 0 To area.Height - MapArea.Height
-            Dim edge = (y + 287) * area.Width
-            For x = 0 To area.Width - MapArea.Width
-                If (frame.Pixels(edge + x) And &HFFFFFF) <> &H8D7E64 OrElse
-                    (frame.Pixels(edge + 2 * area.Width + x) And &HFFFFFF) <> &H564D46 Then Continue For
-                If x > 0 AndAlso (frame.Pixels(edge + x - 1) And &HFFFFFF) = &H8D7E64 AndAlso
-                    (frame.Pixels(edge + 2 * area.Width + x - 1) And &HFFFFFF) = &H564D46 Then Continue For
-                Dim candidate As New Rectangle(area.X + x, area.Y + y, MapArea.Width, MapArea.Height)
-                If Not ReadMapPosition(Crop(frame, candidate)).HasValue Then Continue For
-                panelVisible = True
-                If Not found.IsEmpty Then
-                    ambiguousLayout = True
-                    Return Rectangle.Empty
-                End If
-                found = candidate
-            Next
-        Next
-        ' The toolbar supplies an independent origin when the inventory hides a readout edge.
+        If Not ValidMapFrame(frame) Then Return Rectangle.Empty
+        Dim area = frame.CapturedArea, pixels = frame.Pixels, w = area.Width
         Dim toolbar As Rectangle = Rectangle.Empty
         If Not FindMapToolbar(frame, toolbar) Then
             panelVisible = True
             ambiguousLayout = True
             Return Rectangle.Empty
         End If
-        If Not toolbar.IsEmpty Then
-            panelVisible = True
-            If Not found.IsEmpty AndAlso found <> toolbar Then
-                ' The two sizes share a footer and an overlay can cover its first pixels.
-                ' Recheck that same strip at the toolbar's origin; independent strips remain ambiguous.
-                If found.Bottom <> toolbar.Bottom OrElse Not found.IntersectsWith(toolbar) Then
+        Dim found = Rectangle.Empty
+        panelVisible = Not toolbar.IsEmpty
+        If panelVisible Then
+            compactVisible = toolbar.Size = CompactMapSize
+            If PositionInReadout(frame, toolbar).HasValue Then found = toolbar
+        End If
+        ' Scan every possible bottom edge, including a panel flush with the
+        ' client or captured crop. Confirm a footer with native X/Y ink.
+        For bottom As Integer = CompactMapSize.Height To area.Height
+            Dim lastRow = (bottom - 1) * w
+            Dim nativeX = -6
+            For x = 0 To w - MapArea.Width
+                Dim last = lastRow + x
+                Dim candidate As Rectangle
+                If x + CompactMapSize.Width <= w AndAlso CompactFooter(pixels, last) Then
+                    nativeX = x
+                    candidate = New Rectangle(area.X + x, area.Y + bottom - CompactMapSize.Height, CompactMapSize.Width, CompactMapSize.Height)
+                ElseIf bottom >= MapArea.Height AndAlso ExpandedFooter(pixels, last) Then
+                    nativeX = x
+                    candidate = New Rectangle(area.X + x, area.Y + bottom - MapArea.Height, MapArea.Width, MapArea.Height)
+                Else
+                    ' Older captures can retain only the first two metal
+                    ' pixels. The first six columns share this same pair.
+                    If bottom < MapArea.Height OrElse (pixels(last) And &HFFFFFF) <> &H564D46 OrElse
+                        (pixels(last - 2 * w) And &HFFFFFF) <> &H8D7E64 Then Continue For
+                    If x > 0 AndAlso (pixels(last - 1) And &HFFFFFF) = &H564D46 AndAlso
+                        (pixels(last - 2 * w - 1) And &HFFFFFF) = &H8D7E64 Then Continue For
+                    If Not toolbar.IsEmpty AndAlso toolbar.Bottom = area.Y + bottom AndAlso
+                        Math.Abs(toolbar.X - area.X - x) < 6 Then Continue For
+                    If x - nativeX < 6 Then Continue For
+                    candidate = New Rectangle(area.X + x, area.Y + bottom - MapArea.Height, MapArea.Width, MapArea.Height)
+                End If
+                If candidate = toolbar Then Continue For
+                Dim readable = PositionInReadout(frame, candidate).HasValue
+                ' The native metal band proves the panel is open even if a
+                ' digit is covered. Never toggle it closed or walk on partial X/Y.
+                If Not readable AndAlso nativeX <> x Then Continue For
+                If panelVisible Then
+                    compactVisible = False
                     ambiguousLayout = True
                     Return Rectangle.Empty
                 End If
-                found = Rectangle.Empty
-            End If
-            compactVisible = toolbar.Size = CompactMapSize
-            If found.IsEmpty AndAlso area.Contains(toolbar) AndAlso ReadMapPosition(Crop(frame, toolbar)).HasValue Then found = toolbar
-        End If
+                panelVisible = True
+                compactVisible = candidate.Size = CompactMapSize
+                If readable Then found = candidate
+            Next
+        Next
         If Not panelVisible Then
             panelVisible = HasMapCompass(frame)
             ambiguousLayout = panelVisible
@@ -334,6 +393,7 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Shared Function FindMapToolbar(frame As GameTextReading, ByRef readout As Rectangle) As Boolean
+        If Not ValidMapFrame(frame) Then Return False
         Dim w = frame.CapturedArea.Width, h = frame.CapturedArea.Height, pixels = frame.Pixels
         For y = 0 To frame.CapturedArea.Height - 18
             Dim row = y * w
@@ -343,12 +403,27 @@ Partial Friend NotInheritable Class MapNavigator
                 If x + CompactMapSize.Width <= w AndAlso y + CompactMapSize.Height <= h AndAlso
                     HasCompactMapBorder(pixels, i, w) Then
                     candidate = New Rectangle(frame.CapturedArea.X + x, frame.CapturedArea.Y + y, CompactMapSize.Width, CompactMapSize.Height)
+                ElseIf x + 145 < w AndAlso NearMapColor(pixels(i), &HFCF4E4) AndAlso HasMapDropdown(pixels, i, w) Then
+                    ' With the top ornament covered, use the native Buscar NPC
+                    ' letters and the arrow's distance from the dropdown corner.
+                    If x + 183 < w AndAlso NearMapColor(pixels(i + 5 * w + 183), &HF6DDAE) AndAlso
+                        NearMapColor(pixels(i + 6 * w + 178), &H563F22) Then
+                        candidate = New Rectangle(frame.CapturedArea.X + x - 18, frame.CapturedArea.Y + y - 14 + MapArea.Y,
+                                                  MapArea.Width, MapArea.Height)
+                    ElseIf NearMapColor(pixels(i + 145), &HC19967) AndAlso NearMapColor(pixels(i + 5 * w + 129), &HFCE5B6) AndAlso
+                        NearMapColor(pixels(i + 6 * w + 131), &H957247) Then
+                        candidate = New Rectangle(frame.CapturedArea.X + x - 14, frame.CapturedArea.Y + y - 27,
+                                                  CompactMapSize.Width, CompactMapSize.Height)
+                    Else
+                        Continue For
+                    End If
                 ElseIf NearMapColor(pixels(i), &HC08B59) AndAlso NearMapColor(pixels(i + w + 2), &H855320) Then
                     ' Both sizes share a toolbar ornament. Buscar NPC sits in different positions.
                     Dim origin As New MapPoint(frame.CapturedArea.X + x - 6, frame.CapturedArea.Y + y - 7)
-                    If x + 190 < w AndAlso (pixels(i + 15 * w + 49) And &HFFFFFF) = &HE5DBBA AndAlso
+                    If x + 61 < w AndAlso (pixels(i + 15 * w + 49) And &HFFFFFF) = &HE5DBBA AndAlso
                         (pixels(i + 17 * w + 25) And &HFFFFFF) = &HE5DBBA AndAlso
-                        (pixels(i + 13 * w + 190) And &HFFFFFF) = &H563F22 Then
+                        ((x + 190 < w AndAlso (pixels(i + 13 * w + 190) And &HFFFFFF) = &H563F22) OrElse
+                         (y + 19 < h AndAlso HasMapDropdown(pixels, i + 7 * w + 12, w))) Then
                         candidate = New Rectangle(origin.X, origin.Y + MapArea.Y, MapArea.Width, MapArea.Height)
                     ElseIf IsCompactMapToolbar(frame, x, y) Then
                         candidate = New Rectangle(origin, CompactMapSize)
@@ -363,6 +438,12 @@ Partial Friend NotInheritable Class MapNavigator
             Next
         Next
         Return True
+    End Function
+
+    Private Shared Function HasMapDropdown(pixels As Integer(), i As Integer, w As Integer) As Boolean
+        Return NearMapColor(pixels(i + 2), &HFCE8AB) AndAlso NearMapColor(pixels(i + w + 1), &HEFE1CD) AndAlso
+            NearMapColor(pixels(i + 5 * w + 8), &HE5DBBA) AndAlso NearMapColor(pixels(i + 6 * w + 13), &HE5DBBA) AndAlso
+            NearMapColor(pixels(i + 8 * w + 37), &HE5DBBA) AndAlso NearMapColor(pixels(i + 12 * w + 12), &HE5DBBA)
     End Function
 
     Private Shared Function NearMapColor(pixel As Integer, expected As Integer) As Boolean
@@ -497,6 +578,7 @@ Partial Friend NotInheritable Class MapNavigator
             Halt("")
             _manualMap = _currentMap
             _manualRecordingOwner = RecordingOwner(_latestReading)
+            _lastRouteFix = _latestReading
             _manualRecordedAt = _latestReading.CapturedAt
             _manualRecordedPoint = _position.Value
             _draft = New List(Of MapPoint) From {_manualRecordedPoint}
@@ -520,7 +602,7 @@ Partial Friend NotInheritable Class MapNavigator
     Private Sub ObserveManualRecording(sample As NavigationReading, now As Long)
         Dim fresh = sample.CapturedAt > 0 AndAlso sample.CapturedAt <= now AndAlso now - sample.CapturedAt <= FreshFarmSampleMs
         If sample.CapturedAt > 0 AndAlso sample.CapturedAt <= _manualRecordedAt Then Return
-        Dim readable = fresh AndAlso Not sample.MapLayoutAmbiguous AndAlso Not sample.CompactMapVisible AndAlso sample.MapPanelVisible AndAlso
+        Dim readable = fresh AndAlso sample.RouteLayoutVerified AndAlso sample.MapPanelVisible AndAlso
             sample.Position.HasValue AndAlso sample.MapName = _manualMap AndAlso RecordingOwner(sample) = _manualRecordingOwner AndAlso
             (_interrupted Is Nothing OrElse Not _interrupted())
         If Not readable Then
@@ -586,6 +668,7 @@ Partial Friend NotInheritable Class MapNavigator
             _targets = route
             _manualMap = _currentMap
             _manualWalkOwner = RecordingOwner(_latestReading)
+            _lastRouteFix = _latestReading
             If Not SetRouteSteering(_manualWalkOwner, _manualMap, farmRoute, useKeyboard) Then Return
             If _roadSteering IsNot Nothing Then _recordedLegOrigin = _targets.Dequeue()
             _lastManualWalkPoint = _position
@@ -609,6 +692,7 @@ Partial Friend NotInheritable Class MapNavigator
         _manualRecordedAt = 0
         _record.Enabled = _setup.Enabled
         _manualWalkOwner = ""
+        _lastRouteFix = Nothing
         _lastManualWalkPoint = Nothing
         _waitingForWalkReading = False
         _walkCandidate = Nothing
@@ -670,6 +754,7 @@ Partial Friend NotInheritable Class MapNavigator
                 sample = New NavigationReading()
             End Try
             If Not ShouldPoll() OrElse generation <> _generation Then Return
+            TrackRoutePosition(sample, Environment.TickCount64)
             _latestReading = sample
             If Not sample.HudPanel.IsEmpty Then _lastMapHud = sample.HudPanel
             _readoutArea = sample.ReadoutArea
@@ -729,6 +814,7 @@ Partial Friend NotInheritable Class MapNavigator
                 _compactMapVisible = False
                 _currentMap = ""
                 _latestReading = Nothing
+                _lastRouteFix = Nothing
                 If _farmRecording OrElse _draft IsNot Nothing OrElse _pendingPathRecording Then
                     ReleaseCapture()
                     If _farmRecording Then
@@ -776,7 +862,7 @@ Partial Friend NotInheritable Class MapNavigator
         Dim target = _targets.Peek()
         If _interrupted IsNot Nothing AndAlso _interrupted() OrElse RecordingOwner(sample) <> _manualWalkOwner OrElse
             _manualWalkOwner = "" OrElse sample.MapName <> _manualMap OrElse Not sample.Position.HasValue OrElse
-            sample.MapLayoutAmbiguous OrElse sample.CompactMapVisible OrElse sample.CapturedAt <= 0 OrElse
+            Not sample.RouteLayoutVerified OrElse sample.CapturedAt <= 0 OrElse
             sample.CapturedAt > now OrElse now - sample.CapturedAt > FreshFarmSampleMs Then
             _waitingForWalkReading = True
             _walkCandidate = Nothing
@@ -1023,7 +1109,7 @@ Partial Friend NotInheritable Class MapNavigator
         Dim age = Environment.TickCount64 - sample.CapturedAt
         Return age >= 0 AndAlso age <= FreshFarmSampleMs AndAlso sample.InventoryInspected AndAlso
             sample.MapName = _roadSteering.MapName AndAlso sample.MapName = GroundRouteMap() AndAlso sample.Position.Equals(current) AndAlso
-            Not sample.MapLayoutAmbiguous AndAlso Not sample.CompactMapVisible AndAlso sample.MapPanel.Size = New Size(514, 520) AndAlso
+            sample.RouteLayoutVerified AndAlso sample.MapPanel.Size = If(sample.CompactMapVisible, CompactMapSize, New Size(514, 520)) AndAlso
             RecordingOwner(sample) = _roadSteering.Owner AndAlso sample.Hp.GetValueOrDefault() > 0 AndAlso
             If(_returnState.Phase = RespawnPhase.Walking, ReturnPolling(), _canWalk()) AndAlso CanDragMap()
     End Function
@@ -1044,8 +1130,13 @@ Partial Friend NotInheritable Class MapNavigator
                 $" on {sample.MapName} from {current.X} / {current.Y}."
         End If
         _groundAfterDrag = Nothing
-        Dim canExpose = _capture IsNot Nothing AndAlso Not _adaptiveDrags.Contains(current)
+        Dim canExpose = Not sample.CompactMapVisible AndAlso _capture IsNot Nothing AndAlso Not _adaptiveDrags.Contains(current)
         Dim click = _roadSteering.Choose(current, sample.MapPanel, sample.HudPanel, sample.NoticePanels, canExpose)
+        If sample.CompactMapVisible AndAlso (Not click.HasValue OrElse sample.MapPanel.Contains(click.Value)) Then
+            ' A compact map cannot be dragged using the expanded header.
+            _lastRouteFix = Nothing
+            Return
+        End If
         If Not click.HasValue OrElse HoldForInventory(sample, now, click) Then Return
         If sample.MapPanel.Contains(click.Value) Then
             If continuing OrElse now - _stillSince < 230 Then Return
@@ -1150,7 +1241,7 @@ Partial Friend NotInheritable Class MapNavigator
                     If(returning, _returnState.Phase = RespawnPhase.Walking AndAlso ReturnPolling(), _canWalk()) AndAlso
                     sample IsNot Nothing AndAlso ReferenceEquals(sample, _latestReading) AndAlso sample.CapturedAt > 0 AndAlso
                     age >= 0 AndAlso age <= FreshFarmSampleMs AndAlso sample.Position.HasValue AndAlso sample.Position.Value = current AndAlso
-                    Not sample.MapLayoutAmbiguous AndAlso Not sample.CompactMapVisible AndAlso sample.MapName = mapName AndAlso
+                    sample.RouteLayoutVerified AndAlso sample.MapName = mapName AndAlso
                     Not String.IsNullOrEmpty(owner) AndAlso RecordingOwner(sample) = owner
             End Function
         Using pulse As New Threading.CancellationTokenSource()

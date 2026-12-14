@@ -18,6 +18,7 @@ Partial Friend NotInheritable Class DisconnectRecovery
     Private _freezeCancel As CancellationTokenSource
     Private _freezeTask As Task(Of FreezeState)
     Private _freezePath As String
+    Private _watchingExit As Boolean
     Private _retryLaunchAfter As Long
     Private Const MaximumDelayMs As Integer = 8000
 
@@ -34,6 +35,7 @@ Partial Friend NotInheritable Class DisconnectRecovery
 
     Friend Sub ResetFreeze()
         _freeze.Reset()
+        _watchingExit = False
         Dim source = _freezeCancel, work = _freezeTask
         If source Is Nothing Then Return
         ' A cancellation returning to the UI guarantees no later close/kill can be committed.
@@ -50,14 +52,24 @@ Partial Friend NotInheritable Class DisconnectRecovery
         End If
     End Sub
 
+    Private Function DisconnectProcessGone() As Boolean
+        Return Clicked AndAlso (_exitHandle.IsInvalid OrElse WaitForSingleObject(_exitHandle, 0) <> 258UI)
+    End Function
+
     Friend Function PollFreeze(verifiedExecutable As String, token As CancellationToken) As FreezeState
-        If Clicked OrElse token.IsCancellationRequested OrElse (_freezeCancel IsNot Nothing AndAlso _freezeCancel.IsCancellationRequested) OrElse
+        If DisconnectProcessGone() OrElse token.IsCancellationRequested OrElse (_freezeCancel IsNot Nothing AndAlso _freezeCancel.IsCancellationRequested) OrElse
             String.IsNullOrWhiteSpace(verifiedExecutable) OrElse
             (_freezeTask IsNot Nothing AndAlso Not String.Equals(verifiedExecutable, _freezePath, StringComparison.OrdinalIgnoreCase)) Then
             ResetFreeze()
             Return FreezeState.Monitoring
         End If
-        If _freezeTask Is Nothing AndAlso _freeze.Poll() Then BeginFrozenClose(verifiedExecutable, token)
+        If Clicked AndAlso Not _watchingExit Then
+            ' Aceptar may start a normal shutdown. Only fresh evidence gathered
+            ' while the same client is still alive can establish an exit hang.
+            _freeze.Reset()
+            _watchingExit = True
+        End If
+        If _freezeTask Is Nothing AndAlso _freeze.Poll() Then BeginFrozenClose(verifiedExecutable, token, _freeze.Trigger)
         If _freezeTask Is Nothing Then Return FreezeState.Monitoring
         If Not _freezeTask.IsCompleted Then Return FreezeState.Closing
         Dim outcome = If(_freezeTask.IsCompletedSuccessfully, _freezeTask.Result, FreezeState.Failed)
@@ -65,21 +77,23 @@ Partial Friend NotInheritable Class DisconnectRecovery
         Return outcome
     End Function
 
-    Friend Sub BeginFrozenClose(verifiedExecutable As String, token As CancellationToken)
-        If _freezeTask IsNot Nothing OrElse Clicked OrElse token.IsCancellationRequested OrElse String.IsNullOrWhiteSpace(verifiedExecutable) OrElse
+    Friend Sub BeginFrozenClose(verifiedExecutable As String, token As CancellationToken,
+                                Optional trigger As FreezeMonitor.ProbeResult = FreezeMonitor.ProbeResult.TimedOut)
+        If _freezeTask IsNot Nothing OrElse DisconnectProcessGone() OrElse token.IsCancellationRequested OrElse String.IsNullOrWhiteSpace(verifiedExecutable) OrElse
             (_window.LaunchedPath IsNot Nothing AndAlso Not String.Equals(verifiedExecutable, _window.LaunchedPath, StringComparison.OrdinalIgnoreCase)) Then Return
         _freezeCancel = CancellationTokenSource.CreateLinkedTokenSource(token)
         _freezePath = verifiedExecutable
         Dim cancel = _freezeCancel.Token
         Dim confirmedAt = Environment.TickCount64
-        _freezeTask = Task.Run(Function() CloseFrozenAsync(verifiedExecutable, confirmedAt, cancel))
+        _freezeTask = Task.Run(Function() CloseFrozenAsync(verifiedExecutable, trigger, confirmedAt, cancel))
     End Sub
 
-    Private Async Function CloseFrozenAsync(executable As String, confirmedAt As Long, cancel As CancellationToken) As Task(Of FreezeState)
+    Private Async Function CloseFrozenAsync(executable As String, trigger As FreezeMonitor.ProbeResult, confirmedAt As Long,
+                                            cancel As CancellationToken) As Task(Of FreezeState)
         Const queryAndWait As UInteger = &H1000UI Or &H100000UI ' QUERY_LIMITED_INFORMATION | SYNCHRONIZE
         Using handle = OpenProcess(queryAndWait, False, _window.Pid)
             If Not IsFreezeTarget(handle, executable) Then Return FreezeState.Failed
-            If FreezeMonitor.Probe(_window) <> FreezeMonitor.ProbeResult.TimedOut Then Return FreezeState.Recovered
+            If Not FreezeMonitor.Confirms(FreezeMonitor.Probe(_window), trigger) Then Return FreezeState.Recovered
             SyncLock _freezeAction
                 cancel.ThrowIfCancellationRequested()
                 If Environment.TickCount64 - confirmedAt > MaximumDelayMs OrElse Not IsFreezeTarget(handle, executable) Then Return FreezeState.Recovered
@@ -95,7 +109,7 @@ Partial Friend NotInheritable Class DisconnectRecovery
             If Not KeyPresserInput.IsValidTarget(_window.Handle, _window.Pid) Then Return Await WaitForCloseAsync(handle, cancel).ConfigureAwait(False)
             ' A long scheduling/sleep gap invalidates the earlier evidence.
             If Environment.TickCount64 - requestedAt > MaximumDelayMs Then Return FreezeState.Recovered
-            If Not IsFreezeTarget(handle, executable) OrElse FreezeMonitor.Probe(_window) <> FreezeMonitor.ProbeResult.TimedOut Then
+            If Not IsFreezeTarget(handle, executable) OrElse Not FreezeMonitor.Confirms(FreezeMonitor.Probe(_window), trigger) Then
                 Return Await WaitForCloseAsync(handle, cancel).ConfigureAwait(False)
             End If
             ' Acquire only the additional right now required. The original handle stays
@@ -128,7 +142,8 @@ Partial Friend NotInheritable Class DisconnectRecovery
                     If LauncherWindowNumbering.ResolveGameHandle(current.MainWindowHandle, _window.Handle, _window.Pid) <> IntPtr.Zero Then Return FreezeState.Recovered
                 End Using
             Catch ex As Exception When TypeOf ex Is ArgumentException OrElse TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ComponentModel.Win32Exception
-                Return If(WaitForSingleObject(handle, 0) = 0, FreezeState.Closed, FreezeState.Failed)
+                ' During shutdown the PID can stop resolving before our process
+                ' handle signals. Keep waiting on the original handle in that gap.
             End Try
             Await Task.Delay(250, cancel).ConfigureAwait(False)
         End While

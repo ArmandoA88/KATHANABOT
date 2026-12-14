@@ -26,6 +26,7 @@ Friend Module WaypointRecoveryChecks
         Friend MapKeys As Integer
         Friend MapReleases As Integer
         Friend PollMap As Boolean
+        Friend TrackCoordinates As Boolean
         Friend ManualContinuity As Boolean?
         Friend IgnoreMapDrag As Boolean
         Private _dragging As Boolean
@@ -106,6 +107,16 @@ Friend Module WaypointRecoveryChecks
                 _reading.GetField("CompactMapVisible").SetValue(sample, MapPanel.Size = MapNavigator.CompactMapSize)
                 _reading.GetField("CanRequestMap").SetValue(sample, True)
                 _reading.GetField("InventoryInspected").SetValue(sample, True)
+                If TrackCoordinates Then
+                    If MapPanel.Size = MapNavigator.CompactMapSize Then
+                        ' The small panel supplies only raw X/Y. Only the tracker can bind them to the road.
+                        _reading.GetField("MapName").SetValue(sample, "")
+                        _reading.GetField("Position").SetValue(sample, Nothing)
+                        _reading.GetField("ReadoutArea").SetValue(sample, MapPanel)
+                        _reading.GetField("CoordinateStrip").SetValue(sample, New Rectangle(MapPanel.X + 6, MapPanel.Y + 164, 68, 8))
+                    End If
+                    GetType(MapNavigator).GetMethod("TrackRoutePosition", Members).Invoke(Nav, {sample, Clock})
+                End If
                 GetType(MapNavigator).GetField("_latestReading", Members).SetValue(Nav, sample)
                 GetType(MapNavigator).GetField("_stepAt", Members).SetValue(Nav, Clock - 2100)
                 If PollMap Then GetType(MapNavigator).GetMethod("RequestMapIfNeeded", Members).Invoke(Nav, {sample, Clock})
@@ -578,6 +589,7 @@ Friend Module WaypointRecoveryChecks
     End Sub
 
     Friend Sub CheckJinaRoad(check As Action(Of Boolean, String))
+        CheckCompactJinaRoad(check)
         CheckSharedSpawn(check, ShambalaCharacter, ShambalaSlot, RespawnPlan.JinaMap, New Point(335, 819), New Point(193, 819), 55)
         Using game As New Game()
             Const jina As String = RespawnPlan.JinaMap
@@ -654,6 +666,40 @@ Friend Module WaypointRecoveryChecks
             check(game.State.Phase = RespawnPhase.Paused AndAlso game.Clicks = count AndAlso game.Nav.BlocksCombat,
                   "A character change cancels Jina retries even if the previous name reappears")
         End Using
+    End Sub
+
+    Private Sub CheckCompactJinaRoad(check As Action(Of Boolean, String))
+        Const jina As String = RespawnPlan.JinaMap
+        Dim start As New Point(335, 819), nearby As New Point(332, 819)
+        For Each changeOwner In {False, True}
+            Using game As New Game With {.PollMap = True, .TrackCoordinates = True}
+                game.Plan.OtherMaps(jina) = JinaRoute.Create()
+                game.State.AwaitOrdinaryRespawn(CharacterName, game.Clock)
+                game.Observe(start, map:=jina)
+                game.Observe(start, map:=jina)
+                game.MapPanel = Rectangle.Empty
+                game.Observe(Nothing, map:=jina)
+                ' Cover the usual first two town clicks while keeping the road near the last full-map fix.
+                game.MapPanel = New Rectangle(New Point(356, 382), MapNavigator.CompactMapSize)
+                game.Observe(nearby, map:=jina)
+                Dim held = game.Clicks = 0 AndAlso game.Nav.BlocksCombat
+                game.Observe(nearby, map:=jina)
+                check(held AndAlso game.State.Phase = RespawnPhase.Walking AndAlso game.Clicks = 1 AndAlso
+                      Not game.MapPanel.Contains(game.GroundClicks.Single()) AndAlso game.MapKeys = 0 AndAlso game.MapDrags = 0,
+                      "Two nearby compact readings continue confirmed Jina travel on exposed ground without expanding or dragging")
+                If changeOwner Then
+                    game.Observe(nearby, character:="AnotherPlayer", map:=jina)
+                    check(game.Clicks = 1 AndAlso game.Nav.BlocksCombat AndAlso game.State.Phase = RespawnPhase.Paused,
+                          "A different character cannot inherit compact Jina coordinates")
+                Else
+                    Dim pending = game.Remaining
+                    game.Observe(New Point(245, 818), map:=jina)
+                    check(game.Clicks = 1 AndAlso game.Nav.BlocksCombat AndAlso game.Remaining.SequenceEqual(pending) AndAlso
+                          game.MapKeys = 1 AndAlso game.MapReleases = 1,
+                          "A compact jump along the same road holds the waypoint and requests a fresh landmark")
+                End If
+            End Using
+        Next
     End Sub
 
     Private Sub CheckSharedSpawn(check As Action(Of Boolean, String), character As String, slotNumber As Integer,

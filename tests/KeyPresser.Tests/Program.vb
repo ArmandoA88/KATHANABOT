@@ -50,6 +50,12 @@ Friend Module Program
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
+        If args.Contains("--missing-games") Then
+            If args.Contains("--launcher-windows") Then LauncherNumberChecks.Run(AddressOf Check)
+            MissingGameChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--freeze-monitor") Then
             FreezeChecks.Run(AddressOf Check, args.Contains("--freeze-relaunch"))
             Environment.ExitCode = If(_failures = 0, 0, 1)
@@ -64,6 +70,13 @@ Friend Module Program
         End If
         If args.Contains("--respawn-monitor") Then
             RespawnMonitorChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--map-readouts") Then
+            MapRequestFrameChecks.Run(AddressOf Check)
+            JinaLandmarkChecks.Run(AddressOf Check)
+            ShambalaPortalReaderChecks.Run(AddressOf Check)
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
@@ -112,6 +125,12 @@ Friend Module Program
         End If
         If Environment.ProcessPath IsNot Nothing AndAlso Path.GetFileName(Environment.ProcessPath).StartsWith("NeoDisconnectTest-", StringComparison.Ordinal) Then
             DisconnectChecks.RunProbe(args.Contains("--original"))
+            Return
+        End If
+        If args.Contains("--gm-notices") Then
+            GMNoticeChecks.Run(AddressOf Check)
+            GMNoticeDismissChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
         If args.Contains("--reconnect") Then

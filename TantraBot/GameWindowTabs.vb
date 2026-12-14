@@ -91,7 +91,7 @@ Partial Public Class SimpleKeyPresserForm
                 If Not game._running Then skipped.Add(game.AccountLabel())
             Else
                 game._entryWaitingForCharacter = False
-                If game._running OrElse game.LoginPending Then game.StopPressing("Stopped from General.")
+                If game._running OrElse game.LoginPending Then game.StopFromControls("Stopped from General.")
             End If
         Next
         _status.Text = If(startAccounts, _accountRunScope.Text & ".", "Stopped all numbered accounts.")
