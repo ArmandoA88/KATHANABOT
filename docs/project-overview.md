@@ -1,4 +1,4 @@
-# KATHANABOT — Project Overview and Vision
+# MANCO-BOT — Project Overview and Vision
 
 ## What I am trying to build
 
@@ -14,7 +14,7 @@ This document consolidates the existing project's purpose and documented capabil
 
 Playing a character involves many recurring checks: health and mana, available skills, valid targets, missing buffs, nearby loot, party members, position, and game messages. Handling those checks separately becomes cumbersome, especially when several features must share the same keyboard and game window.
 
-KATHANABOT brings these tasks into a single control panel. The user chooses the game window, defines the actions appropriate for the character, and enables the features they want. A shared view of the game helps coordinate priorities so that an attack, recovery action, support sequence, or chat workflow can take its turn.
+MANCO-BOT brings these tasks into a single control panel. The user chooses the game window, defines the actions appropriate for the character, and enables the features they want. A shared view of the game helps coordinate priorities so that an attack, recovery action, support sequence, or chat workflow can take its turn.
 
 The intended users are players who want a configurable assistant for their own character setup and a clear way to monitor what it is doing. The project also includes diagnostic tools for understanding input behavior and improving reliability.
 

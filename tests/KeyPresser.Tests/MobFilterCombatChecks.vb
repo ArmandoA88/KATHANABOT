@@ -58,6 +58,14 @@ Friend Module MobFilterCombatChecks
             Dim clock = DirectCast(Field("_clock"), Stopwatch)
             SetField("_schedule", New KeyPressSchedule(Rules.EffectiveRepeatRules(), clock.ElapsedMilliseconds - 1000000))
         End Sub
+        Friend Sub SkillsDue()
+            Rules.Rules.Single(Function(rule) rule.Key = "E").IntervalSeconds = 3.9D
+            Due()
+            Dim clock = DirectCast(Field("_clock"), Stopwatch)
+            Dim schedule = DirectCast(Field("_schedule"), KeyPressSchedule)
+            schedule.RecordPress("E", clock.ElapsedMilliseconds - 1900)
+            schedule.RecordPress("F", clock.ElapsedMilliseconds)
+        End Sub
         Friend Function GeneralProtectsWindow(hwnd As IntPtr) As Boolean
             Dim choice = Activator.CreateInstance(_type.GetNestedType("WindowChoice", BindingFlags.NonPublic), True)
             choice.GetType().GetProperty("Handle").SetValue(choice, hwnd)
@@ -89,6 +97,7 @@ Friend Module MobFilterCombatChecks
 
     Friend Sub Run(check As Action(Of Boolean, String))
         CheckRetargetLock(check)
+        CheckBlockedSkills(check)
         Using s As New Session()
             DirectCast(s.Field("_lockRetarget"), CheckBox).Checked = False
             Dim received = s.Game.Received
@@ -166,6 +175,85 @@ Friend Module MobFilterCombatChecks
             s.Feed("Aran", 80)
             s.Feed("Aran", 5)
             check(received.Count = 0, "An existing return hold continues to suppress both attacks and acquisition")
+        End Using
+    End Sub
+
+    Private Sub CheckBlockedSkills(check As Action(Of Boolean, String))
+        Using s As New Session()
+            Dim received = s.Game.Received
+            For Each locked In {True, False}
+                DirectCast(s.Field("_lockRetarget"), CheckBox).Checked = locked
+                s.SkillsDue()
+                s.SetField("_nextMobAcquire", Long.MaxValue)
+                Dim oldSelection = CLng(s.Field("_mobGeneration"))
+                s.Feed(If(locked, "Avara Kara", "AvaraKara"), 140)
+                s.Feed("Avara Kara", 5)
+                Dim schedule = DirectCast(s.Field("_schedule"), KeyPressSchedule)
+                Dim clock = DirectCast(s.Field("_clock"), Stopwatch)
+                Dim exceptE = KeyPresserSettings.SupportedKeys.Where(Function(k) k <> "E").ToArray()
+                check(received.SequenceEqual({Keys.E}) AndAlso schedule.NextDueKey(clock.ElapsedMilliseconds + 3000, exceptE) Is Nothing,
+                      $"Due skills substitute one early E and restart its 3.9 second timer even during backoff (lock={locked})")
+                received.Clear()
+                s.Feed("Aran", 70, generation:=oldSelection)
+                s.Feed("Aran", 40)
+                s.Feed(Nothing, 20)
+                s.Feed("Avarakara", 80)
+                s.Feed("Avarakara", 5)
+                s.Tick()
+                check(received.Count = 0 AndAlso CLng(s.Field("_blockedRetryAt")) <= Environment.TickCount64 + 500,
+                      $"No queued attacks or duplicate E while the target settles, with a short retry limit (lock={locked})")
+                For attempt = 1 To 4
+                    If attempt = 1 Then
+                        Threading.Thread.Sleep(475)
+                    Else
+                        s.SetField("_blockedRetryAt", Environment.TickCount64 - 1L)
+                    End If
+                    s.Feed("Avarakara", 110)
+                    s.Feed("Avarakara", 4)
+                Next
+                check(received.SequenceEqual(Enumerable.Repeat(Keys.E, 4)),
+                      $"Repeated Avarakara selections keep getting E without a long backoff or any attack (lock={locked})")
+                received.Clear()
+                If locked Then s.Due()
+                s.Feed("Aran", 90)
+                s.Feed("Aran", 3)
+                check(received.Contains(Keys.R) AndAlso received.Contains(Keys.D1) AndAlso received.Contains(Keys.F3) AndAlso Not received.Contains(Keys.E),
+                      $"Pending skills get the confirmed safe target before another due E (lock={locked})")
+                received.Clear()
+            Next
+
+            s.CallMethod("ResetMobEvidence")
+            s.SkillsDue()
+            s.Feed("Aran", 410)
+            s.Feed("Aran", 300)
+            check(received.Count = 0, "An older allowed reading cannot authorize skills while waiting for the current selection")
+            s.Feed("Aran", 2)
+            received.Clear()
+            s.SkillsDue()
+            s.Tick()
+            check(received.Count = 0 AndAlso CLng(s.Field("_nextMobRead")) = 0,
+                  "A newly due skill requests a new frame instead of using even a recent approval from a previous tick")
+            s.Rules.ManaPixel.Bar = New BarCalibration With {.OffensiveKeys = {"E"}, .ReserveBelow = 30}
+            s.Feed("Avara Kara", 140)
+            s.Feed("Avara Kara", 5)
+            check(received.Count = 0, "Unlocked E respects the mana reserve while attacks stay blocked")
+            s.Rules.ManaPixel.Bar.ReserveBelow = 0
+            s.SetField("_pauseRepeats", True)
+            s.Tick()
+            check(received.Count = 0, "The block-list shortcut respects a repeat pause")
+            s.SetField("_pauseRepeats", False)
+            DirectCast(s.Field("_schedule"), KeyPressSchedule).Reset(DirectCast(s.Field("_clock"), Stopwatch).ElapsedMilliseconds)
+            s.CallMethod("SendMobTextKey", "F3")
+            s.CallMethod("SendMobTextKey", "R")
+            s.Tick()
+            check(received.SequenceEqual({Keys.E}), "Text-triggered attacks against a blocked mob substitute one E without waiting for repeats")
+            received.Clear()
+            s.Rules.Rules.Single(Function(r) r.Key = "E").Enabled = False
+            s.CallMethod("ResetMobEvidence")
+            s.Due()
+            s.Feed("Avara Kara", 130)
+            s.Feed("Avara Kara", 10)
+            check(received.SequenceEqual({Keys.F}), "Disabling E with attacks due permits only loot on a blocked mob")
         End Using
     End Sub
 

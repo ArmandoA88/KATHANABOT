@@ -34,7 +34,7 @@ Partial Public Class SimpleKeyPresserForm
         modes.Controls.Add(_lockRetarget)
         layout.Controls.Add(modes, 0, 0)
         layout.SetColumnSpan(modes, 2)
-        Dim help As New Label With {.AutoSize = True, .Text = "Lock E uses its Repeat keys interval. Enter one mob name per line. The enabled block list takes priority.", .Tag = "muted"}
+        Dim help As New Label With {.AutoSize = True, .Text = "Enable E under Repeat keys to skip blocked mobs before attacking. Enter one mob name per line.", .Tag = "muted"}
         layout.Controls.Add(help, 0, 1)
         layout.SetColumnSpan(help, 2)
         layout.Controls.Add(_useBlockList, 0, 2)

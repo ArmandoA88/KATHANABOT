@@ -9,6 +9,28 @@ Imports TantraBot
 Friend Module Program
     Private _failures As Integer
 
+    ' Keep one WinForms message loop alive across consecutive scanner awaits.
+    ' Standalone DoEvents calls can uninstall the UI synchronization context.
+    Private Sub RunWithMessageLoop(run As Action)
+        Using context As New ApplicationContext()
+            Dim failure As Exception = Nothing
+            Dim start As EventHandler = Nothing
+            start = Sub()
+                        RemoveHandler Application.Idle, start
+                        Try
+                            run()
+                        Catch ex As Exception
+                            failure = ex
+                        Finally
+                            context.ExitThread()
+                        End Try
+                    End Sub
+            AddHandler Application.Idle, start
+            Application.Run(context)
+            If failure IsNot Nothing Then System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw()
+        End Using
+    End Sub
+
     <STAThread>
     Public Sub Main(args As String())
         If args.Contains("--process-name-probe") Then
@@ -20,6 +42,37 @@ Friend Module Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware)
         Application.EnableVisualStyles()
         Application.SetCompatibleTextRenderingDefault(False)
+        If args.Contains("--game-tabs-only") Then
+            GameTabChecks.Run(AddressOf Check, args.Contains("--layout"))
+            If args.Contains("--layout") Then ModernUiChecks.Render(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--preview-receiver") Then
+            PreviewProcessChecks.RunReceiver()
+            Return
+        End If
+        If args.Contains("--preview-input") Then
+            RunWithMessageLoop(Sub()
+                                   PreviewInputChecks.Run(AddressOf Check)
+                                   PreviewProcessChecks.Run(AddressOf Check)
+                                   PreviewLayoutChecks.Run(AddressOf Check)
+                                   LivePreviewChecks.Run(AddressOf Check)
+                                   If args.Contains("--capture") Then LivePreviewChecks.CheckCapture(AddressOf Check)
+                               End Sub)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--multi-character") Then
+            LivePreviewChecks.Run(AddressOf Check)
+            If args.Contains("--capture") Then LivePreviewChecks.CheckCapture(AddressOf Check)
+            SessionStatisticsChecks.Run(AddressOf Check)
+            MiniPanelChecks.Run(AddressOf Check)
+            GameTabChecks.CheckOverview(AddressOf Check)
+            If args.Contains("--layout") Then ModernUiChecks.Render(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--background-movement") OrElse args.Contains("--foreground-movement") Then
             BackgroundMovementChecks.Run(AddressOf Check)
             Environment.ExitCode = If(_failures = 0, 0, 1)
@@ -50,14 +103,20 @@ Friend Module Program
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
+        If args.Contains("--reopen") Then
+            LauncherRefreshChecks.Run(AddressOf Check)
+            RunWithMessageLoop(Sub() ReopenChecks.Run(AddressOf Check))
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--missing-games") Then
             If args.Contains("--launcher-windows") Then LauncherNumberChecks.Run(AddressOf Check)
-            MissingGameChecks.Run(AddressOf Check)
+            RunWithMessageLoop(Sub() MissingGameChecks.Run(AddressOf Check))
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
         If args.Contains("--freeze-monitor") Then
-            FreezeChecks.Run(AddressOf Check, args.Contains("--freeze-relaunch"))
+            RunWithMessageLoop(Sub() FreezeChecks.Run(AddressOf Check, args.Contains("--freeze-relaunch")))
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
@@ -134,7 +193,7 @@ Friend Module Program
             Return
         End If
         If args.Contains("--reconnect") Then
-            DisconnectChecks.Run(AddressOf Check)
+            RunWithMessageLoop(Sub() DisconnectChecks.Run(AddressOf Check))
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If

@@ -7,6 +7,9 @@ Partial Friend NotInheritable Class MapNavigator
     Friend Event RespawnRequested()
     Friend Event LivingRespawnConfirmed(character As String)
     Friend Event FarmingAreaReached()
+    Friend Event ReturnStarted(mapName As String)
+    Friend Event ReturnSucceeded(mapName As String)
+    Friend Event ReturnFailed(reason As String)
 
     Private _returnPlan As New RespawnPlan
     Private ReadOnly _routeFiles As FarmRouteStore
@@ -680,6 +683,9 @@ Partial Friend NotInheritable Class MapNavigator
         If WaitingForWaypoint AndAlso AwaitingShambalaLanding() AndAlso sample.MapName = ShambalaRoute.MapName AndAlso
             Not ClearShambalaLanding(sample) Then position = Nothing
         Dim action = _returnState.Observe(_returnPlan, now, sample.Character, sample.Hp, prompt, position, sample.MapName, sample.CapturedAt)
+        If previousPhase <> RespawnPhase.Paused AndAlso _returnState.Phase = RespawnPhase.Paused Then
+            RaiseEvent ReturnFailed(_returnState.Notice)
+        End If
         Select Case action
             Case RespawnAction.ClickRespawn
                 RaiseEvent CharacterDeathConfirmed()
@@ -699,6 +705,7 @@ Partial Friend NotInheritable Class MapNavigator
                     RaiseEvent RespawnRequested()
                 End If
             Case RespawnAction.StartRoute
+                RaiseEvent ReturnStarted(_returnState.ActiveMap)
                 If Not SetRouteSteering(sample.Character, _returnState.ActiveMap, _returnState.ActiveRoute, UsesKeys(_returnState.ActiveMap)) Then Return
                 _stepFrom = Nothing
                 Dim leg = _returnState.ActiveRoute.WalkingWaypoints()
@@ -732,6 +739,7 @@ Partial Friend NotInheritable Class MapNavigator
         If BlocksCombat Then _notice.Text = RecoveryNotice
         If previousPhase = RespawnPhase.AwaitArrival AndAlso _returnState.Phase = RespawnPhase.Monitoring Then
             _notice.Text = "Farming area and HP confirmed. Combat resumed."
+            RaiseEvent ReturnSucceeded(_returnState.ActiveMap)
             RaiseEvent FarmingAreaReached()
         End If
     End Function
@@ -796,8 +804,14 @@ Partial Friend NotInheritable Class MapNavigator
         Return True
     End Function
 
-    Private Sub HaltReturn(reason As String)
+    Private Sub PauseReturn(reason As String)
+        Dim failed = ReturnRecoveryActive AndAlso reason <> "Navigation stopped."
         _returnState.Pause(reason)
+        If failed Then RaiseEvent ReturnFailed(reason)
+    End Sub
+
+    Private Sub HaltReturn(reason As String)
+        PauseReturn(reason)
         Halt(reason)
     End Sub
 End Class

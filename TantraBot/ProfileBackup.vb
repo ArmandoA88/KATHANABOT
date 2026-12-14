@@ -4,7 +4,9 @@ Imports System.Text.Json.Serialization
 
 ' The expected character belongs to its launcher slot and stays there when a profile is copied.
 Public NotInheritable Class ProfileBackup
-    <JsonRequired> Public Property Format As String = "NeoBot.Profile.1"
+    ' Keep the file identifier stable so earlier versions can exchange profiles.
+    Private Const ProfileFormat As String = "NeoBot.Profile.1"
+    <JsonRequired> Public Property Format As String = ProfileFormat
     Public Property Nickname As String
     Public Property AutoRespawn As Boolean?
     <JsonRequired> Public Property Rules As List(Of KeyPresserRule)
@@ -36,9 +38,9 @@ Public NotInheritable Class ProfileBackup
 
     Public Shared Sub Restore(path As String, settings As KeyPresserSettings)
         Dim backup = JsonSerializer.Deserialize(Of ProfileBackup)(File.ReadAllText(path))
-        If backup Is Nothing OrElse backup.Format <> "NeoBot.Profile.1" OrElse backup.Rules Is Nothing OrElse
+        If backup Is Nothing OrElse backup.Format <> ProfileFormat OrElse backup.Rules Is Nothing OrElse
             {backup.Health, backup.Critical, backup.Mana, backup.Disconnect}.Any(Function(rule) rule Is Nothing) Then
-            Throw New InvalidDataException("Choose a NeoBot profile backup.")
+            Throw New InvalidDataException($"Choose a {BotName} profile backup.")
         End If
         Dim profile As New KeyPresserSettings With {
             .Nickname = backup.Nickname, .Rules = backup.Rules, .HealthPixel = backup.Health, .BuffPixel = backup.Buff, .NoProgressMinutes = backup.NoProgressMinutes, .TextWatch = backup.TextWatch,

@@ -20,15 +20,51 @@ Friend Module CharacterEntry
         Public Name As String
     End Structure
 
+    Friend Enum ServerAction
+        Wait
+        SelectRow
+        Enter
+        Confirm
+    End Enum
+
+    ' Called only for two matching reads of the single online server. A posted
+    ' click can be missed while several clients are loading at the same time.
+    Friend Class ServerEntry
+        Private _nextSelect, _nextEnter As Long
+        Private _selects, _enters As Integer
+        Private _confirmPending As Boolean
+
+        Friend Function NextAction(selected As Boolean, hasAccept As Boolean, now As Long) As ServerAction
+            If Not selected Then
+                If now < _nextSelect OrElse _selects >= 3 Then Return ServerAction.Wait
+                _selects += 1
+                _nextSelect = now + 3500
+                _confirmPending = False
+                Return ServerAction.SelectRow
+            End If
+            If now < _nextEnter Then Return ServerAction.Wait
+            If _confirmPending AndAlso hasAccept Then
+                _confirmPending = False
+                _nextEnter = now + 7000
+                Return ServerAction.Confirm
+            End If
+            If _enters >= 3 Then Return ServerAction.Wait
+            _enters += 1
+            _confirmPending = True
+            _nextEnter = now + 3500
+            _nextSelect = _nextEnter
+            Return ServerAction.Enter
+        End Function
+    End Class
+
     ' Empty means two reads of the expected native in-world nameplate.
     Friend Async Function RunAsync(window As LauncherWindowNumbering.NumberedLauncher, expectedName As String,
                                    token As CancellationToken) As Task(Of String)
         If String.IsNullOrWhiteSpace(expectedName) Then Return "Set the usual character in Profile"
         Using instance = Process.GetProcessById(window.Pid)
             Dim last As New Observation
-            Dim pickedServer, enteredServer, choseCharacter, returnedToPicker, accepted As Boolean
-            Dim serverEnterAt As Long
-            Dim confirmedServer As Boolean
+            Dim server As New ServerEntry()
+            Dim choseCharacter, returnedToPicker, accepted As Boolean
             Dim deadline = Environment.TickCount64 + 90000
             Dim status = "Waiting for server or character selection"
             While Environment.TickCount64 < deadline
@@ -37,7 +73,7 @@ Friend Module CharacterEntry
                 Dim size = ClientSize(window.Handle)
                 Dim seen As New Observation
                 If Not size.IsEmpty Then
-                    seen = Await Task.Run(Function() Observe(window, size, expectedName, pickedServer, token), token).ConfigureAwait(False)
+                    seen = Await Task.Run(Function() Observe(window, size, expectedName, token), token).ConfigureAwait(False)
                 End If
                 token.ThrowIfCancellationRequested()
                 Dim stable = seen.Kind <> StepKind.Wait AndAlso seen.Kind = last.Kind AndAlso
@@ -49,23 +85,19 @@ Friend Module CharacterEntry
                             Return ""
                         Case StepKind.OtherCharacter
                             Return "Different character in game: " & seen.Name
-                        Case StepKind.SelectServer
-                            If Not pickedServer Then
-                                If Not KeyPresserInput.TryClickBackground(window.Handle, window.Pid, seen.Target) Then Return "Could not select server"
-                                pickedServer = True
-                                status = "Waiting for selected server"
-                            End If
-                        Case StepKind.EnterServer
-                            If Not enteredServer Then
-                                Dim reason As String = Nothing
-                                If Not KeyPresserInput.TryPressBackgroundKey(window.Handle, window.Pid, CUInt(Keys.Enter), reason) Then Return "Could not enter server"
-                                enteredServer = True
-                                serverEnterAt = Environment.TickCount64
-                                status = "Waiting for character picker"
-                            ElseIf Not confirmedServer AndAlso Not seen.Target.IsEmpty AndAlso Environment.TickCount64 - serverEnterAt >= 3500 Then
-                                ' Some clients leave the selected server on screen after Enter.
-                                If Not KeyPresserInput.TryClickBackground(window.Handle, window.Pid, seen.Target) Then Return "Could not confirm selected server"
-                                confirmedServer = True
+                        Case StepKind.SelectServer, StepKind.EnterServer
+                            If Not choseCharacter AndAlso Not accepted Then
+                                Select Case server.NextAction(seen.Kind = StepKind.EnterServer, Not seen.Target.IsEmpty, Environment.TickCount64)
+                                    Case ServerAction.SelectRow
+                                        If Not KeyPresserInput.TryClickBackground(window.Handle, window.Pid, seen.Target) Then Return "Could not select server"
+                                        status = "Waiting for selected server"
+                                    Case ServerAction.Enter
+                                        Dim reason As String = Nothing
+                                        If Not KeyPresserInput.TryPressBackgroundKey(window.Handle, window.Pid, CUInt(Keys.Enter), reason) Then Return "Could not enter server"
+                                        status = "Waiting for character picker"
+                                    Case ServerAction.Confirm
+                                        If Not KeyPresserInput.TryClickBackground(window.Handle, window.Pid, seen.Target) Then Return "Could not confirm selected server"
+                                End Select
                             End If
                         Case StepKind.ChooseCharacter
                             If Not choseCharacter AndAlso Not accepted Then
@@ -95,7 +127,7 @@ Friend Module CharacterEntry
     End Function
 
     Private Function Observe(window As LauncherWindowNumbering.NumberedLauncher, size As Size, expected As String,
-                             pickedServer As Boolean, token As CancellationToken) As Observation
+                             token As CancellationToken) As Observation
         Using capture As New BackgroundPixelCapture(window.Handle, window.Pid)
             Dim frame = CaptureFrame(capture, size, token)
             If frame Is Nothing Then Return Nothing
@@ -117,7 +149,7 @@ Friend Module CharacterEntry
             ElseIf selection.CharacterButton.HasValue Then
                 seen.Kind = StepKind.ChooseCharacter
                 seen.Target = selection.CharacterButton.Value
-            ElseIf selection.ServerRow.HasValue AndAlso Not pickedServer Then
+            ElseIf selection.ServerRow.HasValue AndAlso Not selection.ServerSelected Then
                 seen.Kind = StepKind.SelectServer
                 seen.Target = selection.ServerRow.Value
             ElseIf selection.ServerSelected Then

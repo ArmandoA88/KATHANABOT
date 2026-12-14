@@ -27,6 +27,10 @@ Public Class KeyPresserSettings
     Public Property NumberLauncherWindows As Boolean = True
     Public Property DashboardColumnOrder As String() = Array.Empty(Of String)()
     Public Property DashboardColumnWidths As New Dictionary(Of String, Integer)
+    Public Property PreviewGrid As Integer = 4
+    Public Property PreviewRefreshMs As Integer = 1000
+    Public Property ShowMiniPanel As Boolean
+    Public Property MiniPanelBounds As Rectangle
     Public Property LauncherAccounts As New Dictionary(Of Long, String)
     Public Property LauncherProcessNames As New Dictionary(Of Long, String)
     Public Property LoginLauncherPath As String = ""

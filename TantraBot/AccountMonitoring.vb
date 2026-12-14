@@ -118,6 +118,11 @@ Public Class ExperienceProgress
     Private _peak As Integer
     Private _elapsed As Long
     Private _gained As Long
+    Friend ReadOnly Property Gained As Long
+        Get
+            Return _gained
+        End Get
+    End Property
     Private _idle As Long
     Private _stallAcknowledged As Boolean
     Public Property Stalled As Boolean

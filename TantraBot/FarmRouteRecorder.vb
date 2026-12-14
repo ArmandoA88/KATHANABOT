@@ -141,7 +141,7 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private ReadOnly _recordOnRespawn As New CheckBox With {.Text = "Record my walk after each respawn", .AutoSize = True}
-    Private ReadOnly _farmNotice As New Label With {.Text = "Choose Record from here at spawn. NeoBot reads X/Y and drops breadcrumbs as you walk.",
+    Private ReadOnly _farmNotice As New Label With {.Text = $"Choose Record from here at spawn. {BotName} reads X/Y and drops breadcrumbs as you walk.",
         .AutoSize = True, .MaximumSize = New Size(670, 0), .Tag = "accent"}
     Private _startFarm As ModernButton
     Private _saveFarm As ModernButton
@@ -359,7 +359,7 @@ Partial Friend NotInheritable Class MapNavigator
         _replayDeclinedSpawn = confirmStart
         _confirmSpawnManually = confirmStart
         _farmNotice.Text = If(confirmStart, "Return could not verify this spawn. Stand at the respawn point and choose Record from here.",
-                              "Stand still at spawn. NeoBot is looking for the map coordinates.")
+                              $"Stand still at spawn. {BotName} is looking for the map coordinates.")
         UpdateFarmTrail()
         SyncFarmRecorder()
         _timer.Start()
@@ -560,7 +560,7 @@ Partial Friend NotInheritable Class MapNavigator
             ElseIf _sentFromLayout.HasValue Then
                 _farmNotice.Text = "Map requested. Stand still and keep the map coordinates visible."
             Else
-                _farmNotice.Text = "Looking for map coordinates. NeoBot opens the map with M when it sees the character."
+                _farmNotice.Text = $"Looking for map coordinates. {BotName} opens the map with M when it sees the character."
             End If
             SyncFarmRecorder()
             Return

@@ -42,10 +42,21 @@ Public NotInheritable Class MobTargetFilter
             Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
     End Function
 
+    ' The HUD reader can lose the narrow gap between these two words.
+    Friend Shared Function IsAvaraKara(name As String) As Boolean
+        Return String.Equals(name, "Avara Kara", StringComparison.OrdinalIgnoreCase) OrElse
+            String.Equals(name, "AvaraKara", StringComparison.OrdinalIgnoreCase)
+    End Function
+
+    Friend Function IsBlockedName(name As String) As Boolean
+        Return UseBlockList AndAlso (_blocked.Contains(name, StringComparer.OrdinalIgnoreCase) OrElse
+            (IsAvaraKara(name) AndAlso _blocked.Any(AddressOf IsAvaraKara)))
+    End Function
+
     Public Function AllowsName(value As String) As Boolean
         If Not IsActive Then Return True
         Dim name = NormalizeName(value)
-        If name.Length = 0 OrElse (UseBlockList AndAlso _blocked.Contains(name, StringComparer.OrdinalIgnoreCase)) Then Return False
+        If name.Length = 0 OrElse IsBlockedName(name) Then Return False
         Return Not WhitelistOnly OrElse _allowed.Contains(name, StringComparer.OrdinalIgnoreCase)
     End Function
 End Class

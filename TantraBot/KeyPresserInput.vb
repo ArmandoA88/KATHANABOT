@@ -48,23 +48,29 @@ Public NotInheritable Class KeyPresserInput
     End Function
 
     <DllImport("user32.dll")>
-    Private Shared Function MapWindowPoints(source As IntPtr, destination As IntPtr, ByRef point As NativeMethods.POINT, count As UInteger) As Integer
+    Friend Shared Function MapWindowPoints(source As IntPtr, destination As IntPtr, ByRef point As NativeMethods.POINT, count As UInteger) As Integer
+    End Function
+
+    Friend Shared Function MouseReceiver(hwnd As IntPtr, pid As Integer, ByRef p As NativeMethods.POINT) As IntPtr
+        Dim receiver = hwnd
+        Do
+            Dim child = ChildWindowFromPointEx(receiver, p, 7UI)
+            If child = receiver OrElse child = IntPtr.Zero Then Exit Do
+            If Not IsValidTarget(child, pid) Then Return IntPtr.Zero
+            MapWindowPoints(receiver, child, p, 1UI)
+            receiver = child
+        Loop
+        If Not IsValidTarget(receiver, pid) OrElse (receiver <> hwnd AndAlso Not NativeMethods.IsChild(hwnd, receiver)) Then Return IntPtr.Zero
+        Return receiver
     End Function
 
     Friend Shared Function TryClickBackground(hwnd As IntPtr, pid As Integer, button As Drawing.Point) As Boolean
         Dim client As NativeMethods.RECT
         If Not IsValidTarget(hwnd, pid) OrElse NativeMethods.IsIconic(hwnd) OrElse Not NativeMethods.GetClientRect(hwnd, client) OrElse
             button.X < 0 OrElse button.X >= client.Right OrElse button.Y < 0 OrElse button.Y >= client.Bottom Then Return False
-        Dim receiver = hwnd
         Dim p As New NativeMethods.POINT With {.X = button.X, .Y = button.Y}
-        Do
-            Dim child = ChildWindowFromPointEx(receiver, p, 7UI)
-            If child = receiver OrElse child = IntPtr.Zero Then Exit Do
-            If Not IsValidTarget(child, pid) Then Return False
-            MapWindowPoints(receiver, child, p, 1UI)
-            receiver = child
-        Loop
-        If Not IsValidTarget(receiver, pid) OrElse (receiver <> hwnd AndAlso Not NativeMethods.IsChild(hwnd, receiver)) Then Return False
+        Dim receiver = MouseReceiver(hwnd, pid, p)
+        If receiver = IntPtr.Zero Then Return False
         Dim location As New IntPtr((p.Y << 16) Or (p.X And &HFFFF))
         Return NativeMethods.PostMessage(receiver, &H201, New IntPtr(1), location) AndAlso NativeMethods.PostMessage(receiver, &H202, IntPtr.Zero, location)
     End Function
@@ -156,7 +162,7 @@ Public NotInheritable Class KeyPresserInput
 
     Private Shared Function BackgroundFailure(phase As String, nativeError As Integer) As String
         Dim detail As String = If(nativeError = 0, "Windows blocked the message.", New Win32Exception(nativeError).Message)
-        Return $"Background {phase} failed. {detail} If the target runs as administrator, run Key Presser at the same permission level."
+        Return $"Background {phase} failed. {detail} If the target runs as administrator, run {BotName} at the same permission level."
     End Function
 
     Public Shared Function IsTargetForeground(hwnd As IntPtr, processId As Integer) As Boolean
@@ -201,7 +207,7 @@ Public NotInheritable Class KeyPresserInput
             errorMessage = $"Waiting for key {keyName} to be released."
             Return False
         End If
-        ' These two physical keys are global NeoBot shortcuts. A skill press goes directly
+        ' These two physical keys are global bot shortcuts. A skill press goes directly
         ' to the game so Windows leaves the physical toggle and emergency stop available.
         If virtualKey = CUInt(Keys.F8) OrElse virtualKey = CUInt(Keys.F10) Then
             Return TryPressBackgroundKey(hwnd, processId, virtualKey, errorMessage, foregroundOnly:=True)
@@ -251,7 +257,7 @@ Public NotInheritable Class KeyPresserInput
             NativeMethods.SendInput(1UI, release, Marshal.SizeOf(Of NativeMethods.INPUT)())
         End If
         Dim detail As String = If(nativeError = 0, "Windows blocked the input.", New Win32Exception(nativeError).Message)
-        errorMessage = $"SendInput failed ({sent}/2 events). {detail} If the target runs as administrator, run Key Presser at the same permission level."
+        errorMessage = $"SendInput failed ({sent}/2 events). {detail} If the target runs as administrator, run {BotName} at the same permission level."
         Return False
     End Function
 

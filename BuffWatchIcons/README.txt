@@ -1,4 +1,4 @@
-KATHANABOT BUFF WATCH ICON LIBRARY
+MANCO-BOT BUFF WATCH ICON LIBRARY
 
 Drop PNG, BMP, JPG, or JPEG buff-icon images directly into this folder.
 
@@ -13,5 +13,5 @@ creates it beside the EXE and extracts all missing starter icons automatically o
   Yaksa/Gandharva, and Deva/Garuda.
 - IMPORTANT: If a skill is missing from your race folder, check Library. Library is the
   complete master collection and also holds shared, alternate-name, and unclassified icons.
-- Keep this folder beside the standalone KathanaBotControlPanel EXE when moving it.
+- Keep this folder beside the standalone MANCO-BOT.exe when moving it.
 - The existing Capture from Game and Import from File options remain available.

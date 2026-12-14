@@ -49,6 +49,24 @@ Partial Friend NotInheritable Class MapNavigator
         End Get
     End Property
     Private _currentMap As String = ""
+    ' Display only. Navigation still requires a fresh full-map reading.
+    Private _seenMap As String = ""
+    Private _seenMapOwner As String = ""
+
+    Friend Function LastSeenMap(character As String) As String
+        Return If(character <> "" AndAlso character = _seenMapOwner, _seenMap, "")
+    End Function
+
+    Friend Function DisplayPlan() As RespawnPlan
+        Return _returnPlan.Copy()
+    End Function
+
+    Friend Sub RememberMap(character As String, name As String)
+        If character = "" Then Return
+        If _seenMapOwner <> character Then _seenMap = ""
+        _seenMapOwner = character
+        If name <> "" Then _seenMap = name
+    End Sub
     Private _manualMap As String = ""
     Private _manualWalkOwner As String = ""
     Private _lastManualWalkPoint As MapPoint?
@@ -113,7 +131,7 @@ Partial Friend NotInheritable Class MapNavigator
             EditPlan()
         End Sub
         layout.Controls.AddRange({_reading, coords, actions, _useKeys, New Label With {.AutoSize = True, .MaximumSize = New Size(690, 0), .Tag = "muted",
-            .Text = "NeoBot tracks X/Y on either map size anywhere in the 1024 × 768 game window. The large map confirms which route to use."}, _notice})
+            .Text = $"{BotName} tracks X/Y on either map size anywhere in the 1024 × 768 game window. The large map confirms which route to use."}, _notice})
         Controls.Add(layout)
         BuildReturnControls(layout)
         If _sharedRoutes IsNot Nothing Then AddHandler _sharedRoutes.Changed, AddressOf SharedRouteChanged
@@ -682,7 +700,7 @@ Partial Friend NotInheritable Class MapNavigator
         _confirmedDuringSpawnCheck = False
         _replayDeclinedSpawn = False
         If RecordingRespawnRoute Then EndFarmRecording(If(reason = "", "Recording stopped.", reason))
-        If _returnState.Phase = RespawnPhase.Walking OrElse WaitingForWaypoint Then _returnState.Pause(reason)
+        If _returnState.Phase = RespawnPhase.Walking OrElse WaitingForWaypoint Then PauseReturn(reason)
         _generation += 1
         _pendingMapAction = Nothing
         _pendingPathRecording = False
@@ -763,6 +781,7 @@ Partial Friend NotInheritable Class MapNavigator
             _displayPosition = sample.DisplayPosition
             _position = sample.Position
             _currentMap = sample.MapName
+            If Not sample.MapLayoutAmbiguous Then RememberMap(sample.Character, sample.MapName)
             Dim now = Environment.TickCount64
             ObservePlaybackTrail(sample, now)
             If Not returning AndAlso _transit IsNot Nothing AndAlso Await DockShambalaMap(sample, now) Then Return
@@ -825,7 +844,7 @@ Partial Friend NotInheritable Class MapNavigator
                         _notice.Text = "Waiting for the first reliable map coordinates. Recording is still armed."
                     End If
                 Else
-                    If ReturnPolling() Then _returnState.Pause("Recovery capture failed: " & ex.Message)
+                    If ReturnPolling() Then PauseReturn("Recovery capture failed: " & ex.Message)
                     Halt("Map unavailable: " & ex.Message)
                 End If
                 UpdateReading()

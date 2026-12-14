@@ -13,6 +13,7 @@ Public NotInheritable Class LauncherWindowNumbering
         ' A verified window that did not accept its initial caption can be
         ' checked for a freeze, but must not receive login or game input.
         Public ReadOnly FreezeCandidates As New List(Of NumberedLauncher)
+        Public ReadOnly PreviousVersionSlots As New Dictionary(Of Long, Long)
         Public ReadOnly LaunchStatus As New Dictionary(Of Long, String)
     End Class
 
@@ -85,6 +86,7 @@ Public NotInheritable Class LauncherWindowNumbering
         Dim paths As New HashSet(Of String)(_launchedPaths.Values, StringComparer.OrdinalIgnoreCase)
         Dim slotsByPath As New Dictionary(Of String, Long)(StringComparer.OrdinalIgnoreCase)
         Dim automatic As New HashSet(Of Long)(If(automaticSlots, Array.Empty(Of Long)()))
+        Dim reserved As New HashSet(Of Long)(If(reservedSlots, Array.Empty(Of Long)()))
         Dim pending As New Dictionary(Of (Pid As Integer, Started As Long), String)
         Dim deferredImages As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
         If launcherPaths IsNot Nothing Then
@@ -115,7 +117,16 @@ Public NotInheritable Class LauncherWindowNumbering
                         If Not paths.Contains(image) Then Continue For
                         If Not String.Equals(_verifiedCopies.GetValueOrDefault(identity), sourceExecutable, StringComparison.OrdinalIgnoreCase) Then
                             Using original = IO.File.OpenRead(sourceExecutable), candidate = IO.File.OpenRead(image)
-                                If Not ProcessRenameService.SameImage(original, candidate) Then Continue For
+                                If Not ProcessRenameService.SameImage(original, candidate) Then
+                                    ' A launcher patch may leave the previous build running. Reserve it,
+                                    ' but do not give an unmatched executable login or game input.
+                                    deferredImages.Add(actualName)
+                                    Dim priorSlot = slotsByPath.GetValueOrDefault(image)
+                                    If ProcessRenameService.IsOlderNumberedCopy(sourceExecutable, image, priorSlot) Then
+                                        result.PreviousVersionSlots(priorSlot) = identity.Started
+                                    End If
+                                    Continue For
+                                End If
                             End Using
                             _verifiedCopies(identity) = sourceExecutable
                         End If
@@ -125,7 +136,7 @@ Public NotInheritable Class LauncherWindowNumbering
                         verifiedPath = sourceExecutable
                     End If
                     live.Add(identity)
-                    If automatic.Count > 0 Then
+                    If automatic.Count > 0 OrElse reserved.Count > 0 Then
                         ' A process can still be opening its first window. Never infer
                         ' a login slot just from a matching process name.
                         If verifiedPath IsNot Nothing AndAlso slotsByPath.GetValueOrDefault(verifiedPath) > 0 Then
@@ -168,6 +179,7 @@ Public NotInheritable Class LauncherWindowNumbering
         Next
         Dim ordered = windows.OrderBy(Function(window) window.Id.Started).ThenBy(Function(window) window.Id.Pid).ToList()
         Dim used As New HashSet(Of Long)(_numbers.Values)
+        used.UnionWith(result.PreviousVersionSlots.Keys)
         ' Reserve known account slots before interpreting old numeric captions or assigning new slots.
         For Each group In ordered.Where(Function(window) window.VerifiedPath IsNot Nothing).
             GroupBy(Function(window) window.VerifiedPath, StringComparer.OrdinalIgnoreCase)
@@ -189,12 +201,22 @@ Public NotInheritable Class LauncherWindowNumbering
             If Not _numbers.ContainsKey(candidate.Key) Then deferredImages.Add(candidate.Value)
         Next
         Dim nextFree As Long = 1
-        If reservedSlots IsNot Nothing Then used.UnionWith(reservedSlots)
+        Dim unclaimedImages As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+        If launcherPaths IsNot Nothing Then
+            For Each slot In reserved.Union(automatic).Except(used)
+                Dim path = launcherPaths.GetValueOrDefault(slot)
+                If Not String.IsNullOrEmpty(path) Then unclaimedImages.Add(IO.Path.GetFileNameWithoutExtension(path))
+            Next
+        End If
+        used.UnionWith(reserved)
         For Each window In ordered
             If cancellation.IsCancellationRequested Then Exit For
             Dim number As Long
             If Not _numbers.TryGetValue(window.Id, number) Then
                 If Not assignNumbers Then Continue For
+                ' A shared launcher with no slot identity may already be the missing game.
+                ' A guessed number would incorrectly release the reservation next scan.
+                If pending.ContainsKey(window.Id) AndAlso unclaimedImages.Contains(window.ProcessName) Then Continue For
                 While used.Contains(nextFree)
                     nextFree += 1
                 End While
@@ -215,7 +237,7 @@ Public NotInheritable Class LauncherWindowNumbering
                 characterNames.TryGetValue((window.Id.Pid, window.Id.Started, window.Handle), character) AndAlso
                 KeyPresserSettings.IsCharacterName(character) Then
                 ' Persist the slot on this HWND before replacing its numeric title. The property
-                ' survives a NeoBot restart and Windows drops it when this game window closes.
+                ' survives a bot restart and Windows drops it when this game window closes.
                 If window.CharacterTitleSlot = number OrElse SetWindowProperty(window.Handle, CharacterTitleSlotProperty, New IntPtr(number)) Then
                     title = character
                 Else
@@ -254,6 +276,7 @@ Public NotInheritable Class LauncherWindowNumbering
             ' Reserve the selected number by process identity before scanning again.
             ' Windows can finish opening the games in any order.
             Dim occupied As New HashSet(Of Long)(_numbers.Values)
+            occupied.UnionWith(result.PreviousVersionSlots.Keys)
             For Each slot In launchSlots.Distinct()
                 If cancellation.IsCancellationRequested Then Exit For
                 If automatic.Contains(slot) Then
@@ -275,6 +298,9 @@ Public NotInheritable Class LauncherWindowNumbering
                         If cancellation.IsCancellationRequested Then _reported(id) = IntPtr.Zero
                     End Using
                     result.LaunchStatus(slot) = "Starting"
+                Catch ex As OperationCanceledException
+                    If cancellation.IsCancellationRequested Then Exit For
+                    result.LaunchStatus(slot) = "Recovery canceled"
                 Catch ex As Exception When TypeOf ex Is IO.IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is ArgumentException
                     result.LaunchStatus(slot) = "Launch failed: " & ex.Message
                 Catch ex As Exception When TypeOf ex Is ComponentModel.Win32Exception OrElse TypeOf ex Is InvalidOperationException

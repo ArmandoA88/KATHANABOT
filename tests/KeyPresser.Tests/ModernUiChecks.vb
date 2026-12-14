@@ -76,6 +76,8 @@ Friend Module ModernUiChecks
                 widget.RestoreOverlaySize(dimensions)
                 widget.SetGameBounds(New Rectangle(0, 0, 1024, 768), Point.Empty)
                 widget.UpdateState(True, True)
+                check(widget.AccessibleName.StartsWith("MANCO-BOT", StringComparison.Ordinal),
+                      $"The {dimensions.Width}-pixel game overlay uses the MANCO-BOT name")
                 widget.SetInfo(New WidgetInfo With {
                     .TargetName = "Imperio Online · 18452", .Activity = "RUNNING", .DeliveryMode = "BACKGROUND",
                     .SentCount = 128, .ActiveKeyCount = 5, .Elapsed = TimeSpan.FromSeconds(223), .Health = "9 · MATCH", .Mana = "0 · LOW"
@@ -89,6 +91,9 @@ Friend Module ModernUiChecks
             End Using
         Next
         Using form As New SimpleKeyPresserForm
+            check(form.Text.StartsWith("MANCO-BOT ", StringComparison.Ordinal) AndAlso
+                  Descendants(form).OfType(Of Label)().Any(Function(label) label.Text = "MANCO-BOT"),
+                  "The main window and dashboard header display MANCO-BOT")
             Dim layout = form.Controls(0)
             form.Controls.Remove(layout)
             For Each watch In Descendants(layout).OfType(Of PixelWatchControl)()
@@ -178,7 +183,7 @@ Friend Module ModernUiChecks
                 End Using
             End Using
         End Using
-        check(Not activated AndAlso Not RendererTookFocus(foreground), "Rendering all NeoBot views never activates the test application")
+        check(Not activated AndAlso Not RendererTookFocus(foreground), "Rendering all MANCO-BOT views never activates the test application")
     End Sub
 
     Private Function RendererTookFocus(initial As IntPtr) As Boolean

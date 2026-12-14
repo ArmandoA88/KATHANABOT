@@ -16,6 +16,130 @@ Friend Module GameTabChecks
         End Sub
     End Class
 
+    Public Sub CheckOverview(check As Action(Of Boolean, String))
+        Dim directory = IO.Directory.CreateTempSubdirectory("NeoOverview-")
+        Try
+            Using one As New Receiver, two As New Receiver, root As New SimpleKeyPresserForm
+                Dim t = root.GetType(), pathName = Path.Combine(directory.FullName, "settings.json")
+                t.GetField("_settingsPath", Members).SetValue(root, pathName)
+                t.GetMethod("InitializeGameTabs", Members).Invoke(root, Nothing)
+                t.GetField("_loadingUi", Members).SetValue(root, False)
+                Dim tabs = DirectCast(t.GetField("_gameTabs", Members).GetValue(root), TabControl)
+                Dim live = DirectCast(t.GetField("_livePage", Members).GetValue(root), LivePreviewPage)
+                Dim session = DirectCast(t.GetField("_sessionPage", Members).GetValue(root), SessionPage)
+                Dim tracker = DirectCast(t.GetField("_statistics", Members).GetValue(root), SessionStatistics)
+                Dim features = DirectCast(live.Parent, TabControl)
+                Dim featureHandle = features.Handle
+                check(features Is session.Parent AndAlso features.TabPages(0).Text = "Dashboard",
+                      "The General tab keeps Dashboard first and exposes live preview and session pages")
+                live.LoadPreferences(9, 2000)
+                Dim settings = DirectCast(t.GetField("_settings", Members).GetValue(root), KeyPresserSettings)
+                settings.MiniPanelBounds = New Drawing.Rectangle(-5000, 8000, 410, 420)
+                t.GetMethod("SaveSettings", Members).Invoke(root, Nothing)
+                Dim saved = KeyPresserSettings.Load(pathName)
+                Dim area As New Drawing.Rectangle(-1920, 0, 1920, 1080)
+                check(saved.PreviewGrid = 9 AndAlso saved.PreviewRefreshMs = 2000 AndAlso Not saved.ShowMiniPanel AndAlso
+                      saved.MiniPanelBounds = settings.MiniPanelBounds AndAlso
+                      area.Contains(SimpleKeyPresserForm.FitPanel(saved.MiniPanelBounds, New Drawing.Size(340, 198), area)),
+                      "Grid and refresh preferences persist and an off-screen mini panel returns to the available monitor")
+                Sync(root, Launcher(1, one.Handle), Launcher(2, two.Handle))
+                Dim first = DirectCast(tabs.TabPages(1).Tag, SimpleKeyPresserForm)
+                Dim second = DirectCast(tabs.TabPages(2).Tag, SimpleKeyPresserForm)
+                Configure(first, "1")
+                Configure(second, "2")
+                Dim confirm = t.GetMethod("ConfirmWindowName", Members)
+                confirm.Invoke(first, {"Alpha"})
+                confirm.Invoke(second, {"Beta"})
+                Dim refresh As Action = Sub() t.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
+                Dim pause As Action = Sub() t.GetMethod("ToggleGroupPause", Members).Invoke(root, Nothing)
+                Dim start As Action = Sub() t.GetMethod("StartOpenGames", Members).Invoke(root, Nothing)
+                Dim running = t.GetField("_running", Members)
+                start()
+                check(WaitFor(Function() one.Received.Contains(49) AndAlso two.Received.Contains(50)),
+                      "Mini panel Start all reaches both isolated receivers with their own keys")
+                pause()
+                Application.DoEvents()
+                one.Received.Clear()
+                two.Received.Clear()
+                Dim until = Environment.TickCount64 + 320
+                WaitFor(Function() Environment.TickCount64 >= until)
+                check(one.Received.Count = 0 AndAlso two.Received.Count = 0 AndAlso CBool(running.GetValue(first)) AndAlso
+                      CBool(running.GetValue(second)) AndAlso tracker.Characters.All(Function(row) Not row.Farming),
+                      "Pause all suspends both schedules without stopping either game or crediting farming time")
+                Dim profile = DirectCast(t.GetField("_settings", Members).GetValue(first), KeyPresserSettings)
+                Dim send = t.GetMethod("SendRecovery", Members)
+                send.Invoke(first, New Object() {profile.HealthPixel, True})
+                send.Invoke(first, New Object() {profile.CriticalPixel, True})
+                Dim alpha = tracker.Characters.Single(Function(row) row.Name = "Alpha")
+                check(WaitFor(Function() one.Received.Count >= 2) AndAlso alpha.Potions = 1,
+                      "Healing remains available while paused and only successful critical key sends count as potions")
+                t.GetMethod("StopPressing", Members).Invoke(second, {"Stopped independently."})
+                one.Received.Clear()
+                pause()
+                check(WaitFor(Function() one.Received.Contains(49)) AndAlso two.Received.Count = 0 AndAlso Not CBool(running.GetValue(second)),
+                      "Resume all leaves a game stopped during pause alone")
+                Dim nav = DirectCast(t.GetField("_map", Members).GetValue(first), MapNavigator)
+                nav.RememberMap("Alpha", "Jina")
+                nav.RememberMap("Alpha", "")
+                check(nav.LastSeenMap("Alpha") = "Jina" AndAlso nav.LastSeenMap("Beta") = "",
+                      "A hidden map keeps the last map for its owner only")
+                first.ReportCharacterDeath()
+                first.ReportReturnCompleted()
+                check(alpha.Deaths = 1 AndAlso alpha.ReturnsCompleted = 0,
+                      "Clearing a death alert is separate from actually reaching the farm")
+                CheckReturnCounters(nav, alpha, check)
+                Dim disconnect = t.GetMethod("RecordDisconnect", Members)
+                disconnect.Invoke(first, Nothing)
+                disconnect.Invoke(first, Nothing)
+                refresh()
+                check(alpha.Disconnects = 1, "Matching disconnect indicators count one incident")
+                pause()
+                t.GetMethod("StopAllGames", Members).Invoke(root, {"Stopped from panel."})
+                check(Not CBool(running.GetValue(first)) AndAlso Not CBool(t.GetField("_groupPaused", Members).GetValue(root)) AndAlso
+                      CBool(t.GetField("_reconnectPaused", Members).GetValue(root)), "Stop all clears pause and engages the F10 recovery hold")
+                Sync(root)
+                refresh()
+                check(tracker.Characters.Contains(alpha) AndAlso Not alpha.Farming AndAlso Not alpha.Recovering,
+                      "The hidden dashboard retains session totals and stops timers after clients close")
+            End Using
+        Finally
+            directory.Delete(True)
+        End Try
+    End Sub
+
+    Private Sub CheckReturnCounters(nav As MapNavigator, totals As SessionStatistics.Totals, check As Action(Of Boolean, String))
+        Dim t = nav.GetType()
+        Dim plan = DirectCast(t.GetField("_returnPlan", Members).GetValue(nav), RespawnPlan)
+        Dim spawn As New Drawing.Point(100, 200), farm As New Drawing.Point(112, 206)
+        plan.Route = New List(Of Drawing.Point) From {spawn, New Drawing.Point(106, 202), farm}
+        Dim state = New RespawnState()
+        t.GetField("_returnState", Members).SetValue(nav, state)
+        Dim frame = t.GetNestedType("NavigationReading", BindingFlags.NonPublic)
+        Dim observe As Action(Of Long, Drawing.Point, String) = Sub(stamp, position, character)
+            Dim sample = Activator.CreateInstance(frame, True)
+            frame.GetField("Character").SetValue(sample, character)
+            frame.GetField("MapName").SetValue(sample, RespawnPlan.BuiltInMap)
+            frame.GetField("Position").SetValue(sample, position)
+            frame.GetField("Hp").SetValue(sample, 95)
+            frame.GetField("Prompt").SetValue(sample, False)
+            frame.GetField("CapturedAt").SetValue(sample, stamp)
+            DirectCast(t.GetMethod("HandleReturn", Members).Invoke(nav, New Object() {sample, stamp}), Task).GetAwaiter().GetResult()
+        End Sub
+        state.AwaitOrdinaryRespawn("Alpha", 1000)
+        observe(1400, spawn, "Alpha")
+        observe(1800, spawn, "Alpha")
+        state.Arrived(2200)
+        observe(2600, farm, "Alpha")
+        observe(3000, farm, "Alpha")
+        check(totals.ReturnsStarted = 1 AndAlso totals.ReturnsCompleted = 1 AndAlso totals.ReturnsFailed = 0,
+              "Session counts an automatic walk and its two confirmed arrival readings once")
+        state.AwaitOrdinaryRespawn("Alpha", 3400)
+        observe(3800, spawn, "Beta")
+        observe(4200, spawn, "Beta")
+        check(totals.ReturnsFailed = 1 AndAlso totals.ReturnsCompleted = 1,
+              "A return interrupted at spawn counts as one failure even if the hold persists")
+    End Sub
+
     Public Sub CheckCharacterStart(check As Action(Of Boolean, String))
         Dim directory = IO.Directory.CreateTempSubdirectory("NeoBotEntry-")
         Try

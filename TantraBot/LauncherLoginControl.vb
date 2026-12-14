@@ -30,7 +30,7 @@ Public NotInheritable Class LauncherLoginControl
     Public Event SaveRequested As EventHandler
     Friend ReadOnly ReconnectBox As New CheckBox With {.Text = "Click Aceptar and reopen disconnected saved accounts", .AutoSize = True, .Checked = True}
     Friend ReadOnly FreezeBox As New CheckBox With {.Text = "Reopen saved games that stop responding for over 1 minute", .AutoSize = True, .Checked = True}
-    Friend ReadOnly MissingBox As New CheckBox With {.Text = "Every 5 minutes, reopen missing saved games from this session", .AutoSize = True, .Checked = True}
+    Friend ReadOnly MissingBox As New CheckBox With {.Text = "Reopen closed or crashed games from this session and recheck every 5 minutes", .AutoSize = True, .Checked = True}
     Friend ReadOnly PartyInviteBox As New CheckBox With {.Text = "Accept party invitations in numbered games", .AutoSize = True, .Checked = True}
     Friend ReadOnly GameNoticeBox As New CheckBox With {.Text = "Click Aceptar on GM notices in numbered games", .AutoSize = True, .Checked = True}
     Public Event LaunchRequested(slots As Long())

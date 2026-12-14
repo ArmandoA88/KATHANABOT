@@ -235,7 +235,7 @@ Public Class FloatingToggleForm
             If _onLabel = DefaultOnLabel Then label = state & " · Stop"
         End If
         Dim displayText = label & If(_canToggle, String.Empty, " (busy)")
-        Dim accessibleText = $"NeoBot: {state} - {displayText}"
+        Dim accessibleText = $"{BotName}: {state} - {displayText}"
         If Text = displayText AndAlso AccessibleName = accessibleText Then Return
         Text = displayText
         AccessibleName = accessibleText
@@ -360,11 +360,16 @@ Public Class FloatingToggleForm
             e.Graphics.FillPath(fill, path)
         End Using
         DrawFittedText(e.Graphics, stateText, _headerFont, badge, stateColor, True)
-        Using dot As New SolidBrush(UiTheme.Accent)
-            e.Graphics.FillEllipse(dot, ScalePixels(10), Math.Max(6, HeaderHeight() \ 2 - ScalePixels(3)), ScalePixels(6), ScalePixels(6))
-        End Using
-        DrawFittedText(e.Graphics, "NEOBOT", _headerFont,
-                       New Rectangle(ScalePixels(23), 0, Math.Max(1, badge.Left - ScalePixels(28)), HeaderHeight()), UiTheme.Text, False)
+        Dim nameLeft = ScalePixels(23)
+        If badge.Left - nameLeft - ScalePixels(5) >= TextRenderer.MeasureText(e.Graphics, BotName, _headerFont).Width Then
+            Using dot As New SolidBrush(UiTheme.Accent)
+                e.Graphics.FillEllipse(dot, ScalePixels(10), Math.Max(6, HeaderHeight() \ 2 - ScalePixels(3)), ScalePixels(6), ScalePixels(6))
+            End Using
+        Else
+            nameLeft = ScalePixels(5)
+        End If
+        DrawFittedText(e.Graphics, BotName, _headerFont,
+                       New Rectangle(nameLeft, 0, Math.Max(1, badge.Left - nameLeft - ScalePixels(3)), HeaderHeight()), UiTheme.Text, False)
         If HasTargetLine() Then
             DrawFittedText(e.Graphics, _info.TargetName & "  /  " & _info.DeliveryMode, _headerFont,
                            New Rectangle(ScalePixels(10), HeaderHeight() + ScalePixels(1), ClientSize.Width - ScalePixels(20), ScalePixels(19)), UiTheme.Muted, False)

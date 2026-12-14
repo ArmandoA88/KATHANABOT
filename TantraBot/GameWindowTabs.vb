@@ -27,6 +27,13 @@ Partial Public Class SimpleKeyPresserForm
                 current.Started = bound.Started AndAlso current.Handle = bound.Handle Then Continue For
             Dim monitor = _recoveries.GetValueOrDefault(slot)
             Dim unexpectedExit = monitor IsNot Nothing AndAlso monitor.Matches(bound) AndAlso monitor.ExitedUnexpectedly()
+            Dim frozenExit = monitor IsNot Nothing AndAlso monitor.Matches(bound) AndAlso monitor.FreezePending
+            If unexpectedExit OrElse frozenExit Then
+                game.RecordSessionEvent(SessionEvent.Crashed, If(frozenExit, "Frozen game closed", "Unexpected process exit"))
+            ElseIf Not game._disconnectCounted Then
+                game.RecordSessionEvent(SessionEvent.Note, "Game window closed")
+            End If
+            If game._map.ReturnRecoveryActive Then game.RecordSessionEvent(SessionEvent.ReturnFailed, "Game closed during return")
             Dim label = If(game._confirmedWindowName.Length > 0, game._confirmedWindowName, game.DashboardAccountLabel())
             RemoveGameTab(slot)
             If unexpectedExit AndAlso Visible Then
@@ -74,6 +81,7 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Private Sub RunFromGeneral(startAccounts As Boolean)
+        SetGroupPause(False)
         If _sessions.Count = 0 Then
             If startAccounts Then
                 StartPressing()
@@ -117,6 +125,10 @@ Partial Public Class SimpleKeyPresserForm
             Dim launcher = game._boundLauncher
             If KeyPresserInput.IsTargetForeground(launcher.Handle, launcher.Pid) Then Return game
         Next
+        If _livePage IsNot Nothing AndAlso _livePage.ContainsFocus Then
+            Dim controlled = _sessions.GetValueOrDefault(_livePage.ControlledSlot)
+            If controlled IsNot Nothing Then Return controlled
+        End If
         Dim manual = TryCast(_targets.SelectedItem, WindowChoice)
         If manual IsNot Nothing AndAlso KeyPresserInput.IsTargetForeground(manual.Handle, manual.ProcessId) Then Return Me
         Return If(TryCast(_gameTabs?.SelectedTab?.Tag, SimpleKeyPresserForm), Me)

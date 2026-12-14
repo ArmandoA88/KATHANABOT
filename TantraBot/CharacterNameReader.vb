@@ -28,6 +28,7 @@ Friend Module CharacterNameReader
     Friend Class HudReading
         Public ObservedAt As Long
         Public CharacterName As String = ""
+        Public MapName As String = ""
         Public Panel As HudBarProposal
         Public Oro As Long?
     End Class
@@ -43,7 +44,7 @@ Friend Module CharacterNameReader
         Return Nothing
     End Function
 
-    Friend Function Read(window As LauncherWindowNumbering.NumberedLauncher) As HudReading
+    Friend Function Read(window As LauncherWindowNumbering.NumberedLauncher, Optional mapPlan As RespawnPlan = Nothing) As HudReading
         Dim rect As NativeMethods.RECT
         If Not KeyPresserInput.IsValidTarget(window.Handle, window.Pid) OrElse NativeMethods.IsIconic(window.Handle) OrElse
             Not NativeMethods.GetClientRect(window.Handle, rect) OrElse rect.Right < FrameWidth OrElse rect.Bottom < FrameHeight Then Return Nothing
@@ -59,6 +60,13 @@ Friend Module CharacterNameReader
                 If frame Is Nothing Then Return If(y = 0, Nothing, result)
                 result.ObservedAt = Environment.TickCount64
                 InspectStrip(result, frame)
+                If mapPlan IsNot Nothing AndAlso result.CharacterName <> "" AndAlso size = MapNavigator.GameSize Then
+                    Dim ambiguous As Boolean
+                    Dim readout = MapNavigator.FindMapReadout(frame, ambiguousLayout:=ambiguous)
+                    If Not ambiguous AndAlso readout.Size = MapNavigator.MapArea.Size Then
+                        result.MapName = MapNavigator.IdentifyMap(frame, MapNavigator.Crop(frame, readout), mapPlan)
+                    End If
+                End If
                 If (result.Oro.HasValue AndAlso result.Panel IsNot Nothing) OrElse area.Bottom = size.Height Then Exit For
             Next
         End Using

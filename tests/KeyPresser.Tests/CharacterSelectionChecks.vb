@@ -53,6 +53,20 @@ Friend Module CharacterSelectionChecks
             Dim selected = CharacterSelectionReader.Inspect(server, "xBLASTx")
             check(selected.ServerSelected AndAlso selected.ServerAccept.Equals(New Point(451, 553)),
                   "A highlighted server row and a separate Aceptar label confirm entry")
+            Dim progress As New CharacterEntry.ServerEntry()
+            check(progress.NextAction(False, False, 0) = CharacterEntry.ServerAction.SelectRow AndAlso
+                  progress.NextAction(False, False, 3400) = CharacterEntry.ServerAction.Wait AndAlso
+                  progress.NextAction(False, False, 3500) = CharacterEntry.ServerAction.SelectRow,
+                  "A missed server click retries only after the row remains unselected")
+            check(progress.NextAction(True, True, 3900) = CharacterEntry.ServerAction.Enter AndAlso
+                  progress.NextAction(True, True, 4100) = CharacterEntry.ServerAction.Wait AndAlso
+                  progress.NextAction(True, True, 7400) = CharacterEntry.ServerAction.Confirm AndAlso
+                  progress.NextAction(True, True, 14399) = CharacterEntry.ServerAction.Wait AndAlso
+                  progress.NextAction(True, True, 14400) = CharacterEntry.ServerAction.Enter,
+                  "A selected server gets bounded attempts with time for the character picker to open")
+            check(progress.NextAction(True, False, 17900) = CharacterEntry.ServerAction.Enter AndAlso
+                  progress.NextAction(True, False, 22000) = CharacterEntry.ServerAction.Wait,
+                  "An unrecognized confirmation button is never clicked and repeated Enter attempts stop")
             Place(server, atlas, 124, 232, 24, 395, 302)
             check(Not CharacterSelectionReader.Inspect(server, "xBLASTx").ServerRow.HasValue,
                   "Multiple online server options cannot be selected by position")

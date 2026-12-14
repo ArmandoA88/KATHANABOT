@@ -230,6 +230,14 @@ Friend Module LauncherNumberChecks
         child.StandardInput.WriteLine("open")
         Dim ready = child.StandardOutput.ReadLineAsync()
         If Not ready.Wait(5000) OrElse ready.Result <> "ready" Then Throw New TimeoutException("Recovery probe did not open.")
+        Dim sharedPaths As New Dictionary(Of Long, String) From {{7, executable}, {8, executable}}
+        Dim uncertain As New LauncherWindowNumbering()
+        For pass = 1 To 2
+            Dim seen = uncertain.Scan(CancellationToken.None, name, reservedSlots:={7L}, launchSlots:={7L}, automaticSlots:={7L},
+                startInstance:=attempt, launcherPaths:=sharedPaths, sourceExecutable:=executable)
+            check(calls.Count = 0 AndAlso seen.OpenWindows.Count = 0 AndAlso seen.NewLaunchers.Count = 0,
+                  $"Shared client without a slot prevents duplicate startup and guessed login on scan {pass}")
+        Next
         child.StandardInput.WriteLine("pause")
         Dim blocked = child.StandardOutput.ReadLineAsync()
         If Not blocked.Wait(5000) OrElse blocked.Result <> "blocked" Then Throw New TimeoutException("Recovery probe did not pause.")

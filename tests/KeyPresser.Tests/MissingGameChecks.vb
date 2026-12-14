@@ -77,7 +77,7 @@ Friend Module MissingGameChecks
                 If Not original.WaitForExit(5000) Then Throw New TimeoutException("Original probe did not exit.")
                 Scan(root)
                 check(ProcessRenameService.FindRunningProcessIds(image).Count = 0,
-                      "An ordinary scan after an abrupt exit waits for the next five-minute check")
+                      "The first exit scan retires the old tab before checking for a replacement")
                 t.GetField("_reconnectPaused", Members).SetValue(root, True)
                 Scan(root, due:=True)
                 check(ProcessRenameService.FindRunningProcessIds(image).Count = 0,
@@ -93,9 +93,24 @@ Friend Module MissingGameChecks
                     starting.StandardInput.WriteLine()
                     If Not starting.WaitForExit(5000) Then Throw New TimeoutException("Starting probe did not exit.")
                 End Using
+                ' Block startup for one scan and then release the image. An ordinary
+                ' retry must launch without forcing the five-minute deadline.
+                Using held = File.Open(image, FileMode.Open, FileAccess.Read, FileShare.None)
+                    Scan(root)
+                    Dim status = CStr(t.GetMethod("MissingStatus", Members).Invoke(root, {Slot, Environment.TickCount64}))
+                    check(status.Contains("Launch failed") AndAlso status.Contains("Retry in"),
+                          "A failed launch reports the reason and retry countdown on the missing slot")
+                End Using
                 Scan(root, due:=True)
+                check(ProcessRenameService.FindRunningProcessIds(image).Count = 0,
+                      "Even a due sweep respects the short retry delay after a failed launch")
+                Dim wait = Stopwatch.StartNew()
+                Do
+                    Thread.Sleep(250)
+                    Scan(root)
+                Loop While ProcessRenameService.FindRunningProcessIds(image).Count = 0 AndAlso wait.ElapsedMilliseconds < 11000
                 Dim replacements = ProcessRenameService.FindRunningProcessIds(image)
-                check(replacements.Count = 1, "The due check starts one replacement from the saved executable")
+                check(replacements.Count = 1, "An ordinary scan retries the saved executable after the failure clears")
                 If replacements.Count <> 1 Then Return
                 Using replacement = Process.GetProcessById(replacements.Single())
                     Scan(root, due:=True)
@@ -106,7 +121,9 @@ Friend Module MissingGameChecks
                     check(Not File.Exists(unseen), "A saved account never seen open is left closed")
                     Dim sessions = DirectCast(t.GetField("_sessions", Members).GetValue(root), SortedDictionary(Of Long, SimpleKeyPresserForm))
                     Dim expected = DirectCast(t.GetField("_expectedGames", Members).GetValue(root), HashSet(Of Long))
+                    Dim pending = DirectCast(t.GetField("_missingCancel", Members).GetValue(root), CancellationTokenSource).Token
                     t.GetMethod("StopFromControls", Members).Invoke(sessions(Slot), {"Stopped."})
+                    check(pending.IsCancellationRequested, "A manual stop cancels any in-flight launch request")
                     Scan(root)
                     check(Not expected.Contains(Slot), "A manual stop stays opted out while the game is still visible")
                     replacement.Kill()

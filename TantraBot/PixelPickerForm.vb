@@ -63,7 +63,7 @@ Public Class PixelPickerForm
                         "Click the pixel to watch in the game preview. Esc cancels.")
         layout.Controls.Add(_hint, 0, 0)
         If icon Then _hint.Text = "Drag around the artwork inside the active buff icon. Leave out its timer and border."
-        If textArea Then _hint.Text = "Drag around the message line or chat area you want NeoBot to read."
+        If textArea Then _hint.Text = $"Drag around the message line or chat area you want {BotName} to read."
         If rowCount > 0 Then _hint.Text = $"Drag across all {rowCount} active icons, from the first left edge to the last right edge. Select the artwork above the timer numbers."
         _preview.Image = _source
         _preview.AccessibleName = _hint.Text

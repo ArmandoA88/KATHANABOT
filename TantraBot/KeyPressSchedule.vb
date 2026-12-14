@@ -59,6 +59,10 @@ Public Class KeyPressSchedule
         Next
     End Sub
 
+    Friend Function IsScheduled(key As String) As Boolean
+        Return _keys.Any(Function(entry) entry.Key = key)
+    End Function
+
     Public Function NextDueKey(nowMilliseconds As Long, Optional paused As String() = Nothing) As String
         Dim item = _keys.Where(Function(key) key.NextDue <= nowMilliseconds AndAlso (paused Is Nothing OrElse Not paused.Contains(key.Key))).
             OrderBy(Function(key) key.NextDue).FirstOrDefault()

@@ -16,6 +16,11 @@ Friend Module MobFilterSettingsChecks
             check(filter.LockRetarget AndAlso filter.UseBlockList AndAlso filter.IsActive AndAlso Not filter.WhitelistOnly AndAlso Not filter.AllowsName(" AVARA" & vbTab & "Kara ") AndAlso
                   filter.AllowsName("Avara Karana") AndAlso filter.AllowsName("Avara-Kara") AndAlso Not filter.AllowsName(""),
                   "An older profile blocks Avara Kara by exact case-independent name and preserves punctuation and longer names")
+            check(Not filter.AllowsName("Avarakara") AndAlso filter.AllowsName("Avarakarana"),
+                  "A missing word gap still blocks Avara Kara without matching longer names")
+            filter.BlockedNames = {"AVARAKARA", "Jungle Tiger"}
+            check(Not filter.AllowsName("Avara Kara") AndAlso filter.AllowsName("JungleTiger"),
+                  "A one-word Avarakara entry covers the spaced HUD name and keeps other names exact")
             filter.BlockedNames = {"  Avara   Kara  ", "AVARA KARA", " "}
             filter.AllowedNames = {"Avara Kara", " Jungle  Tiger ", "jungle tiger"}
             filter.WhitelistOnly = True

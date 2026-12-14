@@ -6,11 +6,14 @@ Partial Public Class SimpleKeyPresserForm
         Unavailable
         Wait
         Acquire
+        Blocked
         Attack
     End Enum
 
     Private Const MobReadIntervalMs As Long = 220
     Private Const MobReadingLifetimeMs As Long = 650
+    Private Const MobConfirmIntervalMs As Long = 90
+    Private Const BlockedRetryMs As Long = 450
     Private _mobWindow As LauncherWindowNumbering.NumberedLauncher
     Private _mobTask As Task(Of MobTargetReading)
     Private _mobCapture As BackgroundPixelCapture
@@ -18,6 +21,7 @@ Partial Public Class SimpleKeyPresserForm
     Private _mobTaskGeneration As Long
     Private _nextMobRead As Long
     Private _nextMobAcquire As Long
+    Private _blockedRetryAt As Long
     Private _mobRetries As Integer
     Private _mobReading As MobTargetReading
     Private _mobStable As Boolean
@@ -51,6 +55,7 @@ Partial Public Class SimpleKeyPresserForm
         _mobStable = False
         _mobRetries = 0
         _nextMobAcquire = 0
+        _blockedRetryAt = 0
         _nextMobRead = 0
         UpdateMobTargetReading("", "")
     End Sub
@@ -72,18 +77,19 @@ Partial Public Class SimpleKeyPresserForm
         End Get
     End Property
 
-    Private Sub PollMobTarget()
-        If _mobWindow Is Nothing Then Return
+    Private Function PollMobTarget() As Boolean
+        If _mobWindow Is Nothing Then Return False
+        Dim updated = False
         Dim now = Environment.TickCount64
         If _mobTask IsNot Nothing AndAlso _mobTask.IsCompleted Then
             Dim task = _mobTask
             _mobTask = Nothing
             If _mobGeneration = _mobTaskGeneration Then
                 ObserveMobTarget(If(task.IsCompletedSuccessfully, task.Result, Nothing), now)
+                updated = True
             End If
             If task.IsFaulted Then Diagnostics.Debug.WriteLine(task.Exception.GetBaseException().Message)
-        End If
-        If _mobTask Is Nothing AndAlso now >= _nextMobRead Then
+        ElseIf _mobTask Is Nothing AndAlso now >= _nextMobRead Then
             Dim window = _mobWindow
             If _mobCapture Is Nothing Then _mobCapture = New BackgroundPixelCapture(window.Handle, window.Pid)
             Dim capture = _mobCapture
@@ -96,8 +102,12 @@ Partial Public Class SimpleKeyPresserForm
         Dim decision = CurrentMobDecision(now, status)
         Dim name = If(_mobReading IsNot Nothing AndAlso now - _mobReading.CapturedAt <= MobReadingLifetimeMs, _mobReading.Name, "")
         UpdateMobTargetReading(name, If(MobFilterActive, status, "Target filter off"))
-        If decision = MobDecision.Attack Then _mobRetries = 0
-    End Sub
+        If decision = MobDecision.Attack Then
+            _mobRetries = 0
+            _nextMobAcquire = 0
+        End If
+        Return updated
+    End Function
 
     Private Sub ObserveMobTarget(reading As MobTargetReading, now As Long)
         Dim previous = _mobReading
@@ -109,8 +119,15 @@ Partial Public Class SimpleKeyPresserForm
         _mobReading = reading
         _mobStable = previous IsNot Nothing AndAlso previous.CapturedAt < reading.CapturedAt AndAlso
             reading.CapturedAt - previous.CapturedAt <= MobReadingLifetimeMs AndAlso previous.State = reading.State AndAlso
-            previous.Character = reading.Character AndAlso previous.Name = reading.Name AndAlso previous.HasHealthBar = reading.HasHealthBar
-        If _mobStable Then _mobSessionCharacter = reading.Character
+            previous.Character = reading.Character AndAlso previous.HasHealthBar = reading.HasHealthBar AndAlso
+            (previous.Name = reading.Name OrElse (MobTargetFilter.IsAvaraKara(previous.Name) AndAlso MobTargetFilter.IsAvaraKara(reading.Name) AndAlso
+                _settings.MobFilter.IsBlockedName(reading.Name)))
+        If _mobStable Then
+            _mobSessionCharacter = reading.Character
+        ElseIf _blockedRetryAt > now OrElse _settings.MobFilter.IsBlockedName(reading.Name) Then
+            ' Confirm a suspected block or a new selection sooner than the normal idle poll.
+            _nextMobRead = Math.Min(_nextMobRead, now + MobConfirmIntervalMs)
+        End If
     End Sub
 
     Private Function MobCharacterMatches(name As String) As Boolean
@@ -144,11 +161,17 @@ Partial Public Class SimpleKeyPresserForm
         End If
         If reading.State = MobTargetState.Blank Then
             status = "No target selected"
+        ElseIf _settings.MobFilter.IsBlockedName(reading.Name) Then
+            status = If(CanUseAcquisitionKey(), "Blocked target · retargeting with E", "Blocked target · enable E under Repeat keys")
+            Return MobDecision.Blocked
         ElseIf Not reading.IsCombatTarget OrElse If(_workspace, Me)._sessions.Values.Any(
                 Function(game) String.Equals(game._confirmedWindowName, reading.Name, StringComparison.OrdinalIgnoreCase)) Then
             status = "Skipping a friendly or noncombat target"
         ElseIf Not _settings.MobFilter.AllowsName(reading.Name) Then
             status = "Skipping target under this character's rules"
+        ElseIf now - reading.CapturedAt > MobReadIntervalMs OrElse _mobTask IsNot Nothing Then
+            status = "Refreshing target before attacking"
+            Return MobDecision.Wait
         Else
             status = "Attack skills allowed"
             Return MobDecision.Attack
@@ -157,7 +180,7 @@ Partial Public Class SimpleKeyPresserForm
     End Function
 
     Private Function CanUseAcquisitionKey() As Boolean
-        Return _settings.EffectiveRepeatRules().Any(Function(rule) rule.Key = "E" AndAlso rule.Enabled)
+        Return _schedule IsNot Nothing AndAlso _schedule.IsScheduled("E")
     End Function
 
     Private Sub MobSelectionChanged(now As Long)
@@ -177,26 +200,48 @@ Partial Public Class SimpleKeyPresserForm
         Return True
     End Function
 
-    Private Function PrepareMobRepeats(now As Long, ByRef paused As String()) As Boolean
+    ' A blocked attack stays due. Charge only E, so its normal timer cannot immediately
+    ' change the target again and the skill can fire after two new, allowed readings.
+    Private Function SkipBlockedMob(wall As Long, paused As String()) As Boolean
+        If wall < _blockedRetryAt OrElse _pauseRepeats OrElse (paused IsNot Nothing AndAlso paused.Contains("E")) OrElse
+            Not CanUseAcquisitionKey() Then Return True
+        If Not SendConfiguredKey("E") Then Return False
+        _schedule.RecordPress("E", _clock.ElapsedMilliseconds)
+        _sentRepeat = True
+        _blockedRetryAt = Environment.TickCount64 + BlockedRetryMs
+        Return True
+    End Function
+
+    Private Function PrepareMobRepeats(now As Long, ByRef paused As String(), updated As Boolean) As Boolean
         If Not MobFilterActive Then Return True
         Dim status As String = Nothing, wall = Environment.TickCount64
         Dim action = CurrentMobDecision(wall, status)
-        If _settings.MobFilter.LockRetarget Then
-            ' The ordinary repeat schedule owns E, including its deadline. Target OCR gates attacks only.
-            If action <> MobDecision.Attack Then
-                Dim allowE = action <> MobDecision.Unavailable
-                Dim blockedAttacks = KeyPresserSettings.SupportedKeys.Where(Function(key) key <> "F" AndAlso (key <> "E" OrElse Not allowE))
-                paused = If(paused, Array.Empty(Of String)()).Concat(blockedAttacks).ToArray()
+        Dim locked = _settings.MobFilter.LockRetarget
+        Dim reserved = If(paused, Array.Empty(Of String)())
+        If action = MobDecision.Attack Then
+            ' A new skill must not reuse an earlier tick's approval if the target just changed.
+            If Not updated AndAlso _schedule.NextDueKey(now, reserved.Append("E").Append("F").ToArray()) IsNot Nothing Then
+                _nextMobRead = 0
+                action = MobDecision.Wait
+            Else
+                ' Waiting skills get the first safe selection before another due E.
+                If Not locked OrElse _blockedRetryAt <> 0 Then paused = reserved.Append("E").ToArray()
+                _blockedRetryAt = 0
+                Return True
             End If
-            Return True
         End If
-        If action = MobDecision.Acquire AndAlso wall >= _nextMobAcquire AndAlso (paused Is Nothing OrElse Not paused.Contains("E")) AndAlso CanUseAcquisitionKey() AndAlso
-            _schedule.NextDueKey(now, If(paused, Array.Empty(Of String)()).Append("F").ToArray()) IsNot Nothing Then
+
+        If action = MobDecision.Blocked Then
+            If (_blockedRetryAt <> 0 OrElse _schedule.NextDueKey(now, reserved.Append("F").ToArray()) IsNot Nothing) AndAlso
+                Not SkipBlockedMob(wall, reserved) Then Return False
+        ElseIf Not locked AndAlso action = MobDecision.Acquire AndAlso wall >= _blockedRetryAt AndAlso wall >= _nextMobAcquire AndAlso
+            Not reserved.Contains("E") AndAlso CanUseAcquisitionKey() AndAlso _schedule.NextDueKey(now, reserved.Append("F").ToArray()) IsNot Nothing Then
             If Not TryAcquireMob(wall) Then Return False
         End If
-        ' E changes selection. It must never precede attacks using evidence for the old target.
-        Dim blocked = If(action = MobDecision.Attack, {"E"}, KeyPresserSettings.SupportedKeys.Where(Function(key) key <> "F").ToArray())
-        paused = If(paused, Array.Empty(Of String)()).Concat(blocked).ToArray()
+
+        ' Keep loot available. A blocked skip owns E until the new selection has time to settle.
+        Dim allowE = locked AndAlso action <> MobDecision.Unavailable AndAlso action <> MobDecision.Blocked AndAlso wall >= _blockedRetryAt
+        paused = reserved.Concat(KeyPresserSettings.SupportedKeys.Where(Function(key) key <> "F" AndAlso (key <> "E" OrElse Not allowE))).ToArray()
         Return True
     End Function
 
@@ -207,10 +252,13 @@ Partial Public Class SimpleKeyPresserForm
         Dim status As String = Nothing, now = Environment.TickCount64
         Dim action = CurrentMobDecision(now, status)
         If key = "E" Then
+            If now < _blockedRetryAt Then Return True
             If _settings.MobFilter.LockRetarget Then Return action = MobDecision.Unavailable OrElse SendConfiguredKey("E")
+            If action = MobDecision.Blocked Then Return SendConfiguredKey("E")
             If action = MobDecision.Acquire AndAlso now >= _nextMobAcquire Then Return TryAcquireMob(now)
             Return True
         End If
+        If action = MobDecision.Blocked Then Return SkipBlockedMob(now, ReservedKeys(_clock.ElapsedMilliseconds))
         Return action <> MobDecision.Attack OrElse SendConfiguredKey(key)
     End Function
 End Class
