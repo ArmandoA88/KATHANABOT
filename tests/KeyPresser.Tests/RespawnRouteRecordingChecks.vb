@@ -38,6 +38,8 @@ Partial Friend Module RespawnRouteRecordingChecks
         Public WalkKeyMessages As New List(Of Integer)
         Public ForegroundWalkDowns As Integer
         Public GroundClickCount As Integer
+        Public CameraReleases As Integer
+        Public ZoomNotches As Integer
 
         Public Sub New(initial As Point, mapOrigin As Point)
             Me.MapOrigin = mapOrigin
@@ -120,6 +122,11 @@ Partial Friend Module RespawnRouteRecordingChecks
         End Sub
 
         Protected Overrides Sub WndProc(ByRef m As Message)
+            If m.Msg = &H205 Then CameraReleases += 1
+            If m.Msg = PreviewInput.Wheel Then
+                ZoomNotches += 1
+                Return
+            End If
             If m.Msg = &H201 Then
                 If DeathDialog IsNot Nothing Then
                     Dim coords = m.LParam.ToInt32()
@@ -322,10 +329,49 @@ Partial Friend Module RespawnRouteRecordingChecks
         End Try
     End Sub
 
+    Friend Sub CheckManualResize(check As Action(Of Boolean, String))
+        Dim directory = IO.Directory.CreateTempSubdirectory("MANCO-resize-")
+        Try
+            Using stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("CharacterHud.png"),
+                  healthy As New Bitmap(stream), game As New MapWindow(New Point(97, 196), New Point(212, 230)),
+                  instance = Process.GetCurrentProcess()
+                ' Keep a corner on the desktop so Windows supplies background captures.
+                Dim screenArea = Screen.PrimaryScreen.WorkingArea
+                game.Location = New Point(screenArea.Right - 24, screenArea.Bottom - 24)
+                game.Hud = healthy
+                game.ToggleMapOnKey = True
+                game.Show()
+                Dim target As New LauncherWindowNumbering.NumberedLauncher With {
+                    .Number = 3, .Pid = instance.Id, .Started = instance.StartTime.ToUniversalTime().Ticks, .Handle = game.Handle}
+                Using nav As New MapNavigator(target, Path.Combine(directory.FullName, "map-3.json"), Function() True, Function() False)
+                    nav.BindReturn(Function() False, Function() Rectangle.Empty, Function() 0, Function() False, Function() False, Function() "seiya")
+                    Dim kind = GetType(MapNavigator), targets = kind.GetField("_targets", Members)
+                    Dim destination As New Point(105, 196)
+                    kind.GetMethod("StartWalk", Members).Invoke(nav, New Object() {New Point() {destination}})
+                    Dim started = PumpUntil({game}, Function() targets.GetValue(nav) IsNot Nothing)
+                    game.CoverCoordinates = True
+                    Dim moved = started AndAlso PumpUntil({game}, Function() game.GroundClickCount > 0 OrElse game.WalkKeyMessages.Count > 0)
+                    Dim pending = TryCast(targets.GetValue(nav), Queue(Of Point))
+                    Dim status = DirectCast(kind.GetField("_notice", Members).GetValue(nav), Label).Text
+                    Dim reading = DirectCast(kind.GetField("_reading", Members).GetValue(nav), Label).Text
+                    check(moved AndAlso game.View = MapView.Compact AndAlso game.CameraReleases = 1 AndAlso
+                          game.MapKeyMessages.SequenceEqual({&H100, &H101, &H100, &H101}) AndAlso
+                          pending IsNot Nothing AndAlso pending.Peek() = destination,
+                          $"Manual walking recovers covered X/Y with two M presses and one camera drag before moving ({game.View}, {game.MapKeyMessages.Count} M events, {status}, {reading})")
+                    nav.Halt("Navigation stopped.")
+                    PumpUntil({game}, Function() Not CBool(kind.GetField("_busy", Members).GetValue(nav)))
+                End Using
+            End Using
+        Finally
+            directory.Delete(recursive:=True)
+        End Try
+    End Sub
+
     Private Sub CheckMapLifecycle(check As Action(Of Boolean, String), folder As String, windows As MapWindow(),
                                   target As LauncherWindowNumbering.NumberedLauncher)
         CheckMapRequest(check, folder, windows, target)
         CheckVisibleMapRequest(check, folder, windows, target)
+        CheckManualResize(check)
         CheckCompactMapRequest(check, folder, windows, target)
         CheckReplayMapRequest(check, folder, windows, target)
     End Sub
@@ -479,7 +525,7 @@ Partial Friend Module RespawnRouteRecordingChecks
     Private Sub CheckBreadcrumbGaps(check As Action(Of Boolean, String), folder As String)
         Dim file = Path.Combine(folder, "return-4.json")
         Dim spawn As New Point(125, 175), previousFarm As New Point(125, 195), walked As New Point(135, 175)
-        Dim original = JsonSerializer.Serialize(New RespawnPlan With {.Route = New List(Of Point) From {spawn, previousFarm}})
+        Dim original = JsonSerializer.Serialize(New RespawnPlan With {.FarmRadius = 2, .Route = New List(Of Point) From {spawn, previousFarm}})
         IO.File.WriteAllText(file, original)
         Dim window As New LauncherWindowNumbering.NumberedLauncher With {.Number = 4}
         Using nav As New MapNavigator(window, Path.Combine(folder, "map-4.json"), Function() True)
@@ -647,7 +693,8 @@ Partial Friend Module RespawnRouteRecordingChecks
                 game.Hud = Nothing
                 Return
             End If
-            Dim walked As New Point(game.Position.X + 10, game.Position.Y)
+            ' Leave a clear gap between the four-unit spawn and seven-unit farm.
+            Dim walked As New Point(game.Position.X + 12, game.Position.Y)
             game.SetPosition(walked)
             Dim atFarm = PumpUntil(windows, Function() nav.CanFinishRespawnRoute AndAlso trail.LastBreadcrumb.GetValueOrDefault() = walked)
             check(atFarm AndAlso trail.BreadcrumbCount = 2 AndAlso received(3) AndAlso game.View = MapView.Expanded,
@@ -851,11 +898,13 @@ Partial Friend Module RespawnRouteRecordingChecks
         controls.OfType(Of CheckBox)().Single(Function(box) box.Text.StartsWith("Use WASD")).Checked = False
         controls.OfType(Of NumericUpDown)().Single(Function(field) field.AccessibleName = "Destination X").Value = spawn.X + 8
         controls.OfType(Of NumericUpDown)().Single(Function(field) field.AccessibleName = "Destination Y").Value = spawn.Y
-        Dim startClicks = game.GroundClickCount, startKeys = game.MapKeyMessages.Count
+        Dim startClicks = game.GroundClickCount, startKeys = game.MapKeyMessages.Count, startDrags = game.CameraReleases
         controls.OfType(Of Button)().Single(Function(button) button.Text = "Go to X/Y").PerformClick()
         Dim walking = PumpUntil(windows, Function() game.GroundClickCount > startClicks)
-        check(walking AndAlso game.View = MapView.Expanded AndAlso game.MapKeyMessages.Count = startKeys + 4,
-              "One manual Go to X/Y opens the large map before the first movement")
+        Dim notice = DirectCast(GetType(MapNavigator).GetField("_notice", Members).GetValue(nav), Label)
+        check(walking AndAlso game.View = MapView.Expanded AndAlso game.MapKeyMessages.Count = startKeys + 4 AndAlso
+              game.CameraReleases = startDrags + 1,
+              $"Go to X/Y opens the large map and adjusts the camera before walking (view {game.View}, M events {game.MapKeyMessages.Count - startKeys}, drags {game.CameraReleases - startDrags}, clicks {game.GroundClickCount - startClicks}, {notice.Text})")
         If Not walking Then Return
 
         Dim openKeys = game.MapKeyMessages.Count, walkClicks = game.GroundClickCount
@@ -898,7 +947,6 @@ Partial Friend Module RespawnRouteRecordingChecks
         check(closeIn AndAlso targets.GetValue(nav) IsNot Nothing, "One tile from the final coordinate navigation still requests a step")
         game.SetPosition(New Point(spawn.X + 8, spawn.Y))
         Dim arrived = PumpUntil(windows, Function() targets.GetValue(nav) Is Nothing AndAlso game.View = MapView.Hidden)
-        Dim notice = DirectCast(GetType(MapNavigator).GetField("_notice", Members).GetValue(nav), Label)
         check(arrived AndAlso notice.Text.Contains($"Arrived at {spawn.X + 8} / {spawn.Y}"), "Only reaching the exact last coordinate completes manual navigation and closes the map")
         game.SetPosition(spawn)
     End Sub

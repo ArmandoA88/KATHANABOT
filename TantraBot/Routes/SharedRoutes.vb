@@ -12,7 +12,7 @@ Partial Friend NotInheritable Class FarmRouteStore
         Friend Event Changed(source As FarmRouteStore, name As String)
 
         Private Class MapFile
-            <JsonRequired> Public Property Version As Integer = 1
+            <JsonRequired> Public Property Version As Integer = 2
             <JsonRequired> Public Property Map As String
             <JsonRequired> Public Property UseRoad As Boolean
             Public Property Landmark As PromptPattern
@@ -46,11 +46,17 @@ Partial Friend NotInheritable Class FarmRouteStore
                 Dim name = Uri.UnescapeDataString(key)
                 Try
                     Dim data = JsonSerializer.Deserialize(Of MapFile)(File.ReadAllText(fileName))
-                    If data Is Nothing OrElse data.Version <> 1 OrElse data.Route Is Nothing OrElse
+                    If data Is Nothing OrElse (data.Version <> 1 AndAlso data.Version <> 2) OrElse data.Route Is Nothing OrElse
                         Not String.Equals(FileKey(data.Map), key, StringComparison.Ordinal) Then Throw New InvalidDataException()
                     Dim item = data.Definition()
                     Validate(data.Map, item)
                     If data.UseRoad AndAlso (Not FarmRoadSteering.IsRoad(data.Map, item) OrElse Not item.HasRoute()) Then Throw New InvalidDataException()
+                    ' Upgrade the old shared road default without rewriting a user's file on load.
+                    ' A later edit (including choosing 2 explicitly) is saved as version 2.
+                    If data.Version = 1 AndAlso data.UseRoad AndAlso item.FarmRadius = 2 AndAlso
+                        RespawnPlan.Distance(item.Route.First(), item.Route.Last()) > item.SpawnRadius + ReturnMap.DefaultFarmRadius Then
+                        item.FarmRadius = ReturnMap.DefaultFarmRadius
+                    End If
                     _maps(data.Map) = item
                 Catch ex As Exception When FileError(ex)
                     ' A damaged shared file cannot silently select an old private path.

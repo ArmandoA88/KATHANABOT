@@ -94,9 +94,12 @@ Turn on **Return after death** at the top of each character’s **Farm route** t
 - Use the map dropdown to inspect **Spawn radius** and **Farm radius**. If the character respawns elsewhere on the same map, the dashboard shows the saved starting coordinates. Walk into that radius and stop briefly. MANCO-BOT verifies the position and starts the saved route automatically.
 - You can open the game map to inspect your position while viewing the idle **Farm route** tab or while a return is paused. MANCO-BOT leaves the map open during inspection.
 - For a custom death dialog, use **Learn death prompt…** while the bot is stopped. Mark the death message and then the respawn button on the frozen preview.
-- The cyan line shows the saved route. A yellow line traces the character's actual X/Y as it walks. A break in the yellow line marks a stretch where MANCO-BOT could not verify the coordinates. Either map size works for continuous travel. MANCO-BOT uses the large map to verify spawn, the Shambala portal and landing, and arrival at the farm. If X/Y disappears, MANCO-BOT holds the next waypoint and resumes when it confirms the character and map again.
-- MANCO-BOT walks to the final saved X/Y. After a respawn it also checks **Farm radius** and **Resume HP %** before hiding the map and restarting combat. **Stop** or **F10** cancels recovery.
+- The cyan line shows the saved route. A yellow line traces the character's actual X/Y as it walks. A break in the yellow line marks a stretch where MANCO-BOT could not verify the coordinates.
+- If the large map puts X/Y over chat, MANCO-BOT uses **M** to switch to the small map. It waits for each map change and resumes the same waypoint only after reading fresh coordinates. If it needs the large map again and chat still covers X/Y, it tries moving the map to the right. The large map verifies spawn, the Shambala portal and landing, and arrival at the farm.
+- Manual and automatic farm walks stop inside **Farm radius**, a circle centered on the final saved X/Y. The default radius is **7 coordinate units**, including the boundary. For example, Jina’s 193/819 farm includes 200/819. After a respawn, MANCO-BOT waits for two fresh readings inside the circle with HP at or above **Resume HP %** before hiding the map and restarting combat. **Stop** or **F10** cancels recovery.
 - If terrain blocks the walk, the dashboard shows the saved waypoint to rejoin. Move the character to that point and stand still briefly. MANCO-BOT continues the remaining route and keeps attacks paused through the farming-area and HP checks.
+
+**Route camera.** Before the first step of each manual walk, automatic return or restored route, MANCO-BOT holds the right mouse button and drags straight down in that character’s game window. On farm routes it then scrolls in toward the closest view and backs out five wheel notches. It waits for fresh coordinates before moving. Camera setup runs once per walk, including for WASD routes. If panels block the drag, move them aside. Recording a route leaves the camera alone.
 
 **Use WASD in the background for movement** is enabled by default. Route keys always go directly to the character’s window, including W, A, S, D, map (M) and inventory (I). This also applies when combat keys use foreground mode. Several characters can walk at once while you work in another window. MANCO-BOT can restore a minimized game without activating it to read coordinates. If the game ignores background movement, the route waits at the waypoint. Clear the checkbox to use background ground clicks instead.
 
@@ -167,6 +170,8 @@ In **General → Auto heal / mana**, the **Match to tabs…** button stays at th
 ### Controlling several characters
 
 **General → Live preview** shows open numbered games. Choose 2, 4, 6 or 9 games per page and a refresh interval of 0.5, 1, 2 or 5 seconds. MANCO-BOT remembers these settings. The game you interact with refreshes faster while you control it. Captures stop when the page is hidden or MANCO-BOT is minimized.
+
+The footer shows **Total Oro** and **Oro/hora** across all open numbered games, including those on other preview pages. When some balances are unavailable, it shows how many are visible. **Start**, **Stop**, **Launch all saved** and the running account count stay below the totals, just as on Dashboard.
 
 The grid adapts to the window size and the number of open games on each page. For example, seven games on a wide display can use a row of four and a centered row of three. Each preview keeps the entire game image in its original proportions. The name, map, HP and status sit below it on one or two lines.
 

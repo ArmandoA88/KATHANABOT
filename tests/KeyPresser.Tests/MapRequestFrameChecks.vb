@@ -78,6 +78,7 @@ Friend Module MapRequestFrameChecks
             Next
             CheckCompactBorder(check, samples, frame)
             CheckMovedPanels(check, samples, frame)
+            CheckMapOverChat(check, samples, frame)
             CheckCoveredHeaders(check, samples, frame)
             Array.Clear(frame.Pixels)
             Dim fullBar As New Rectangle(0, 59, 204, 32), fullFoot As New Rectangle(0, 91, 90, 19)
@@ -145,6 +146,60 @@ Friend Module MapRequestFrameChecks
         check(visible AndAlso ambiguous AndAlso conflict.IsEmpty AndAlso CBool(field("MapLayoutAmbiguous")) AndAlso
               field("DisplayPosition") Is Nothing AndAlso field("Position") Is Nothing,
               "Two independently readable map sizes withhold both displayed and walking coordinates")
+    End Sub
+
+    Private Sub CheckMapOverChat(check As Action(Of Boolean, String), samples As Bitmap, frame As GameTextReading)
+        Array.Clear(frame.Pixels)
+        Dim w = frame.CapturedArea.Width
+        Stamp(frame, samples, New Rectangle(0, 59, 204, 32), Point.Empty)
+        Using stream = GetType(MapRequestFrameChecks).Assembly.GetManifestResourceStream("MapLandmarkSamples.png"),
+              labels As New Bitmap(stream)
+            Stamp(frame, labels, New Rectangle(0, 0, 72, 18), New Point(159, 363))
+            Stamp(frame, labels, New Rectangle(0, 76, 136, 19), New Point(0, 501))
+        End Using
+        ' Native left-docked Jina header and 333 / 820 ink over the chat strip.
+        For Each mark In {(38, 7, &HC08B59), (40, 8, &H855320), (32, 31, &H5B4726), (32, 32, &HF0E0A),
+                          (511, 0, &H8F7C75), (513, 0, &HA0938D), (513, 4, &H816F65)}
+            frame.Pixels(mark.Item2 * w + mark.Item1) = mark.Item3
+        Next
+        Dim ink = {
+            ".###...###...###.......#....###...###...###.",
+            "#...#.#...#.#...#......#...#...#.#...#.#...#",
+            "....#.....#.....#.....#....#...#.....#.#...#",
+            "..##....##....##......#.....###......#.#...#",
+            "....#.....#.....#.....#....#...#....#..#...#",
+            "....#.....#.....#.....#....#...#...#...#...#",
+            "#...#.#...#.#...#....#.....#...#..#....#...#",
+            ".###...###...###.....#......###..#####..###."}
+        For y = 0 To ink.Length - 1
+            Dim row = (506 + y) * w
+            Array.Fill(frame.Pixels, &H191919, row + 6, 68)
+            For x = 0 To ink(y).Length - 1
+                If ink(y)(x) = "#"c Then frame.Pixels(row + 12 + x) = &HFFFFFF
+            Next
+        Next
+        Array.Fill(frame.Pixels, &HFF00FF, 516 * w + 20, 300)
+        Dim plan As New RespawnPlan
+        plan.OtherMaps.Add(RespawnPlan.JinaMap, JinaRoute.Create())
+        Dim inspect = GetType(MapNavigator).GetMethod("InspectNavigationFrame", Reflection.BindingFlags.Static Or Reflection.BindingFlags.NonPublic)
+        Dim read As Func(Of Object) = Function() inspect.Invoke(Nothing, {frame, True, True, Rectangle.Empty, plan, 45, False})
+        Dim sample As Object = read()
+        Dim field As Func(Of String, Object) = Function(name) sample.GetType().GetField(name).GetValue(sample)
+        check(CStr(field("MapName")) = RespawnPlan.JinaMap AndAlso New Point(333, 820).Equals(field("Position")),
+              "The left-docked map reads Jina 333 / 820 across the top of chat")
+        check(Not CBool(field("OtherPanelOpen")), "The map corner at x=32 leaves the camera drag and road clear")
+        frame.Pixels(31 * w + 32) = 0
+        sample = read()
+        check(CBool(field("OtherPanelOpen")), "An unrelated window at x=32 without the map rail still blocks input")
+        frame.Pixels(31 * w + 32) = &H5B4726
+        For y = 506 To 513
+            Array.Clear(frame.Pixels, y * w + 12, 6)
+        Next
+        sample = read()
+        check(field("Position") Is Nothing, "A hidden first digit cannot turn Jina 333 / 820 into 33 / 820")
+        check(Not CBool(field("OtherPanelOpen")) AndAlso New Rectangle(0, 0, 514, 520).Equals(field("MapPanel")) AndAlso
+              New Rectangle(6, 503, 80, 13).Equals(field("CoordinateStrip")),
+              "The left map header locates the covered coordinate strip for M recovery without accepting partial digits")
     End Sub
 
     Private Sub CheckCoveredHeaders(check As Action(Of Boolean, String), samples As Bitmap, frame As GameTextReading)

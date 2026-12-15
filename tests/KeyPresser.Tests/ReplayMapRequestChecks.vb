@@ -9,13 +9,14 @@ Imports TantraBot
 Partial Friend Module RespawnRouteRecordingChecks
     Private Sub CheckReplayMapRequest(check As Action(Of Boolean, String), folder As String, windows As MapWindow(),
                                       target As LauncherWindowNumbering.NumberedLauncher)
-        Dim spawn As New Point(310, 400), farm As New Point(318, 400)
+        Dim spawn As New Point(310, 400), farm As New Point(325, 400)
         Dim plan As New RespawnPlan With {.Enabled = True, .Route = New List(Of Point) From {spawn, farm}, .ResumeHp = 65}
         File.WriteAllText(Path.Combine(folder, "return-9.json"), JsonSerializer.Serialize(plan))
         File.WriteAllText(Path.Combine(folder, "map-9.json"), "{""Waypoints"":[]}")
         Dim game = windows(0), other = windows(1)
         Dim otherKeys = other.MapKeyMessages.Count, startClicks = game.GroundClickCount
         Dim otherWalkKeys = other.WalkKeyMessages.Count, startWalkKeys = game.WalkKeyMessages.Count
+        Dim startZoom = game.ZoomNotches, otherZoom = other.ZoomNotches
         Dim foregroundWalks = game.ForegroundWalkDowns
         game.MapKeyMessages.Clear()
         Dim keyPair = {NativeMethods.WM_KEYDOWN, NativeMethods.WM_KEYUP}
@@ -119,6 +120,8 @@ Partial Friend Module RespawnRouteRecordingChecks
                       "Automatic respawn playback starts the yellow trail at the character's observed spawn")
 
                 Dim firstStep = PumpUntil(windows, Function() game.WalkKeyMessages.Count >= startWalkKeys + 2)
+                check(firstStep AndAlso game.ZoomNotches = startZoom + 37 AndAlso other.ZoomNotches = otherZoom,
+                      "Only the returning character receives the camera zoom before its first step")
                 check(firstStep AndAlso game.ForegroundWalkDowns = foregroundWalks AndAlso NativeMethods.GetForegroundWindow() <> game.Handle AndAlso
                       game.WalkKeyMessages.Skip(startWalkKeys).SequenceEqual(keyPair) AndAlso game.GroundClickCount = startClicks AndAlso
                       game.View = MapView.Expanded AndAlso game.MapKeyMessages.Count = 4 AndAlso other.WalkKeyMessages.Count = otherWalkKeys,
@@ -143,10 +146,13 @@ Partial Friend Module RespawnRouteRecordingChecks
                 game.View = MapView.Expanded
                 game.ToggleMapOnKey = True
                 Dim moved = PumpUntil(windows, Function() game.WalkKeyMessages.Count >= walkKeys + 2)
+                check(moved AndAlso game.ZoomNotches = startZoom + 37 AndAlso other.ZoomNotches = otherZoom,
+                      "Reopening the map mid-walk leaves both camera zoom levels alone")
                 check(moved AndAlso game.ForegroundWalkDowns = foregroundWalks AndAlso NativeMethods.GetForegroundWindow() <> game.Handle,
                       "The next verified step keeps the character in the background")
                 If Not moved Then Return
-                game.SetPosition(farm)
+                Dim edge = farm - New Size(7, 0)
+                game.SetPosition(edge)
                 Dim arrived = PumpUntil(windows, Function() state.Phase = RespawnPhase.AwaitArrival)
                 If arrived Then waitForSamples()
                 check(arrived AndAlso state.Phase = RespawnPhase.AwaitArrival AndAlso nav.BlocksCombat AndAlso game.CombatPresses = attacksAtDeath AndAlso
@@ -159,8 +165,8 @@ Partial Friend Module RespawnRouteRecordingChecks
                 check(resumed AndAlso Not nav.BlocksCombat AndAlso Not nav.RecordingRespawnRoute AndAlso game.MapKeyMessages.Count = 8 AndAlso other.MapKeyMessages.Count = otherKeys,
                       "Confirmed farm arrival hides the large map once and resumes only the intended character")
                 If Not resumed Then Return
-                check(FindTrail(nav).AccessibleDescription.Contains($"Last verified X {farm.X}, Y {farm.Y}"),
-                      "The chart retains the observed farm endpoint after automatic playback completes and hides the map")
+                check(FindTrail(nav).AccessibleDescription.Contains($"Last verified X {edge.X}, Y {edge.Y}"),
+                      "The chart retains the actual stop seven units short of the center after playback hides the map")
 
                 ' A player may click Aceptar while automatic clicking is disabled. The ordinary
                 ' monitor still reports the death and the saved route still owns the return.
@@ -182,6 +188,8 @@ Partial Friend Module RespawnRouteRecordingChecks
                 game.DeathDialog = Nothing
                 game.Hud = lowHp
                 Dim manualReturn = PumpUntil(windows, Function() nav.ReturningToFarm AndAlso game.WalkKeyMessages.Count >= keysBeforeManual + 2)
+                check(manualReturn AndAlso game.ZoomNotches = startZoom + 74 AndAlso other.ZoomNotches = otherZoom,
+                      "A new return after manual respawn repeats zoom only in the returning character's window")
                 check(manualReturn AndAlso game.DeathClicks = clicksBeforeManual AndAlso game.CombatPresses = manualAttacks AndAlso Not nav.RecordingRespawnRoute,
                       "When the player clears the ordinary death notice, the saved route takes the first step before any combat key")
                 If manualReturn Then

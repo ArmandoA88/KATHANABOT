@@ -307,6 +307,7 @@ Partial Friend NotInheritable Class MapNavigator
             If validateMap Is Nothing OrElse _targets Is Nothing OrElse validateMap = GroundRouteMap() Then
                 _generation += 1
                 _movementPulse?.Cancel()
+                _cameraDrag?.ReleaseButtons()
             End If
             Return True
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is JsonException OrElse TypeOf ex Is InvalidDataException
@@ -515,6 +516,8 @@ Partial Friend NotInheritable Class MapNavigator
         Public MapPanelVisible As Boolean
         Public CompactMapVisible As Boolean
         Public CompactRouteConfirmed As Boolean
+        Public HoldForResize As Boolean
+        Public MoveMapOffChat As Boolean
         Public MapLayoutAmbiguous As Boolean
         Public ReadOnly Property RouteLayoutVerified As Boolean
             Get
@@ -724,6 +727,7 @@ Partial Friend NotInheritable Class MapNavigator
                     FinishShambalaLanding()
                     Return
                 End If
+                If LastRoadBend() AndAlso AtWalkDestination(sample.Position.Value) Then _targets.Dequeue()
                 _recordedLegOrigin = _targets.Dequeue()
                 If _targets.Count = 0 Then
                     _targets = Nothing
@@ -745,9 +749,9 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Sub WatchNextWaypoint(now As Long, Optional restartOrigin As MapPoint? = Nothing, Optional reason As String = "")
-        Dim radius = If(_targets.Count = 1, 0.0, ArrivalRadius)
+        Dim radius = WaypointRadius()
         If AwaitingShambalaLanding() Then radius = ShambalaRoute.LandingRadius
-        _returnState.WaitForWaypoint(_targets.Peek(), radius, now, restartOrigin, reason)
+        _returnState.WaitForWaypoint(_targets.Peek(), radius, now, restartOrigin, reason, includeFarm:=LastRoadBend())
         _notice.Text = RecoveryNotice
         _timer.Start()
     End Sub

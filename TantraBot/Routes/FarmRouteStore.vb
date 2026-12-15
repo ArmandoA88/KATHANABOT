@@ -271,7 +271,7 @@ Partial Friend NotInheritable Class FarmRouteStore
         Directory.CreateDirectory(stage)
         File.WriteAllText(Path.Combine(stage, SettingsFile), SerializeSettings(plan))
         For Each name In plan.OtherMaps.Keys.Append(RespawnPlan.BuiltInMap)
-            If name = RespawnPlan.BuiltInMap AndAlso plan.Route.Count = 0 AndAlso plan.SpawnRadius = 4 AndAlso plan.FarmRadius = 2 Then Continue For
+            If name = RespawnPlan.BuiltInMap AndAlso plan.Route.Count = 0 AndAlso plan.SpawnRadius = 4 AndAlso plan.FarmRadius = ReturnMap.DefaultFarmRadius Then Continue For
             File.WriteAllText(Path.Combine(stage, Path.GetFileName(RoutePath(name))), SerializeRoute(plan, name))
         Next
         If manual IsNot Nothing Then File.WriteAllText(Path.Combine(stage, Path.GetFileName(ManualPath(manual.RouteMap))), JsonSerializer.Serialize(manual, Options))
@@ -287,6 +287,11 @@ Partial Friend NotInheritable Class FarmRouteStore
             FileKey(name)
             Dim item = element.Deserialize(Of ReturnMap)()
             If item Is Nothing OrElse plan.OtherMaps.Keys.Contains(name, StringComparer.OrdinalIgnoreCase) Then Throw New InvalidDataException()
+            ' Old combined profiles omitted the radius. Keep short recordings valid
+            ' when the wider default would merge the spawn and farm areas.
+            Dim radius As JsonElement
+            If Not element.TryGetProperty("FarmRadius", radius) AndAlso item.Route IsNot Nothing AndAlso item.Route.Count >= 2 AndAlso
+                RespawnPlan.Distance(item.Route.First(), item.Route.Last()) <= item.SpawnRadius + item.FarmRadius Then item.FarmRadius = 2
             If name = RespawnPlan.BuiltInMap Then
                 Dim owner As JsonElement
                 If element.TryGetProperty("MandaraRoadOwner", owner) Then

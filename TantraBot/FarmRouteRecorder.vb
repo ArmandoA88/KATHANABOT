@@ -245,6 +245,12 @@ Partial Friend NotInheritable Class MapNavigator
     End Sub
 
     Private Sub BeginPlaybackTrail(mapName As String, route As IReadOnlyList(Of MapPoint), character As String)
+        ' New manual walks, respawns and restored routes all start here. A
+        ' waypoint retry can rebuild the steering without restarting playback.
+        _routeCameraPending = True
+        _cameraReleasedAt = 0
+        _zoomNotchesRemaining = 0
+        ResetRouteResize()
         _playbackRoute = route
         _playbackMap = mapName
         _playbackOwner = If(KeyPresserSettings.IsCharacterName(character), character, _recordingCharacter?.Invoke())
@@ -466,6 +472,8 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Sub RequestMapIfNeeded(sample As NavigationReading, now As Long)
+        Dim priorResize = _resizeCandidate
+        _resizeCandidate = Nothing
         ' Keep M from reopening the map between two portal-menu reads.
         If _transit?.MenuOrigin IsNot Nothing Then Return
         Dim open = WantsFullMap
@@ -504,6 +512,10 @@ Partial Friend NotInheritable Class MapNavigator
                 _mapRequestSampleAt = Nothing
                 Return
             End If
+        End If
+        If open Then
+            sample.HoldForResize = HoldForRouteResize(sample, layout, now, priorResize)
+            If sample.HoldForResize Then Return
         End If
         If Not _sampledMapLayout.HasValue OrElse _sampledMapLayout.Value <> layout OrElse Not _mapRequestSampleAt.HasValue OrElse
             sample.CapturedAt - _mapRequestSampleAt.Value > FreshFarmSampleMs Then

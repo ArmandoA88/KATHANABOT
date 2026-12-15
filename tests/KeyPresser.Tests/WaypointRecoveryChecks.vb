@@ -23,6 +23,8 @@ Friend Module WaypointRecoveryChecks
         Friend Clicks As Integer
         Friend MapPanel As New Rectangle(510, 0, 514, 520)
         Friend MapDrags As Integer
+        Friend CameraDrags, CameraReleases As Integer
+        Friend ZoomInCount, ZoomOutCount As Integer
         Friend MapKeys As Integer
         Friend MapReleases As Integer
         Friend PollMap As Boolean
@@ -38,6 +40,9 @@ Friend Module WaypointRecoveryChecks
             ActiveCharacter = owner
             ClientSize = MapNavigator.GameSize
             Dim slot As New LauncherWindowNumbering.NumberedLauncher With {.Number = slotNumber, .Handle = Handle, .Pid = Environment.ProcessId}
+            Using self = Diagnostics.Process.GetCurrentProcess()
+                slot.Started = self.StartTime.ToUniversalTime().Ticks
+            End Using
             Dim directory = If(sharedFolder, IO.Path.Combine(IO.Path.GetTempPath(), "NeoBot-waypoint-" & Guid.NewGuid().ToString("N")))
             Dim library = If(sharedFolder Is Nothing, Nothing, New FarmRouteStore.SharedRoutes(directory))
             Nav = New MapNavigator(slot, IO.Path.Combine(directory, $"map-{slotNumber}.json"), Function() False, Function() False, library)
@@ -80,7 +85,23 @@ Friend Module WaypointRecoveryChecks
         Friend Sub Observe(position As Point?, Optional hp As Integer = 85, Optional character As String = CharacterName,
                            Optional map As String = MapName, Optional age As Long = 0, Optional prompt As Boolean = False,
                            Optional portal As PortalView = PortalView.None, Optional capturedAt As Long? = Nothing)
-            Dim fullFrame = map = ShambalaRoute.MapName OrElse FarmRoadSteering.IsRoad(map, Plan.ForMap(map))
+            Dim releases = CameraReleases
+            ObserveFrame(position, hp, character, map, age, prompt, portal, capturedAt)
+            If CameraReleases = releases Then Return
+            ' Keep the character stationary over fresh polls during farm zoom.
+            ' Only the caller's next observation may authorize a movement step.
+            For frame = 1 To 8
+                If ZoomOutCount = CameraReleases * 5 Then Exit For
+                Dim before = ZoomInCount + ZoomOutCount
+                ObserveFrame(position, hp, character, map, 0, prompt, portal, Nothing)
+                If ZoomInCount + ZoomOutCount = before Then Exit For
+            Next
+        End Sub
+
+        Private Sub ObserveFrame(position As Point?, hp As Integer?, character As String, map As String, age As Long,
+                                 prompt As Boolean, portal As PortalView, capturedAt As Long?)
+            Dim road = map = ShambalaRoute.MapName OrElse FarmRoadSteering.IsRoad(map, Plan.ForMap(map))
+            Dim fullFrame = TrackCoordinates OrElse road
             If fullFrame Then
                 ' Road clicks recheck the real time after dispatch. A mock frame
                 ' must be newer than the handoff without being in the future.
@@ -118,7 +139,7 @@ Friend Module WaypointRecoveryChecks
                     GetType(MapNavigator).GetMethod("TrackRoutePosition", Members).Invoke(Nav, {sample, Clock})
                 End If
                 GetType(MapNavigator).GetField("_latestReading", Members).SetValue(Nav, sample)
-                GetType(MapNavigator).GetField("_stepAt", Members).SetValue(Nav, Clock - 2100)
+                If road Then GetType(MapNavigator).GetField("_stepAt", Members).SetValue(Nav, Clock - 2100)
                 If PollMap Then GetType(MapNavigator).GetMethod("RequestMapIfNeeded", Members).Invoke(Nav, {sample, Clock})
             End If
             If ManualContinuity.HasValue Then
@@ -149,6 +170,18 @@ Friend Module WaypointRecoveryChecks
                 MapKeys += 1
             ElseIf message.Msg = &H101 AndAlso message.WParam.ToInt32() = CInt(Keys.M) Then
                 MapReleases += 1
+            ElseIf message.Msg = &H204 Then
+                CameraDrags += 1
+            ElseIf message.Msg = &H205 Then
+                CameraReleases += 1
+                ' Simulated captures after the drag must be newer than the release.
+                Clock = Environment.TickCount64
+            ElseIf message.Msg = PreviewInput.Wheel Then
+                Dim delta = (message.WParam.ToInt64() >> 16) And &HFFFFL
+                If delta = 120 Then ZoomInCount += 1
+                If delta = (-120 And &HFFFF) Then ZoomOutCount += 1
+                Clock = Environment.TickCount64
+                Return
             ElseIf message.Msg = &H201 Then
                 Dim p As New Point(message.LParam.ToInt32())
                 _dragging = p = MapPanel.Location + New Size(92, 7)
@@ -204,7 +237,57 @@ Friend Module WaypointRecoveryChecks
                   "Two matching fresh reads within 1.5 units release exactly the remaining route without clicking on the confirming frame")
         End Using
         CheckRestarts(check)
+        CheckFarmArrival(check)
         CheckInterruptions(check)
+    End Sub
+
+    Friend Sub CheckFarmArrival(check As Action(Of Boolean, String))
+        For Each path In {MandaraRoute.Create(), JinaRoute.Create(), ShambalaRoute.Create()}
+            Dim center = path.Route.Last()
+            check(path.AtFarm(center + New Size(0, 7)) AndAlso path.AtFarm(center - New Size(7, 0)) AndAlso
+                  path.AtFarm(center + New Size(4, 5)) AndAlso Not path.AtFarm(center + New Size(5, 5)) AndAlso
+                  Not path.AtFarm(center + New Size(8, 0)), $"Farm {center} includes the seven-unit circle and excludes its outer corners")
+        Next
+        Using game As New Game With {.TrackCoordinates = True, .PollMap = True}
+            game.Plan.FarmRadius = 7
+            Dim origin = Farm - New Size(10, 0), edge = Farm - New Size(7, 0)
+            check(game.Restore(Farm, origin:=origin), "The final farm leg can be restored a short distance outside the circle")
+            DirectCast(GetType(MapNavigator).GetField("_timer", Members).GetValue(game.Nav), Timer).Stop()
+            game.Observe(origin)
+            game.Observe(origin)
+            game.MapPanel = New Rectangle(New Point(848, 0), MapNavigator.CompactMapSize)
+            game.Observe(edge)
+            game.Observe(edge)
+            check(game.State.Phase = RespawnPhase.Walking AndAlso game.Remaining.SequenceEqual({Farm}) AndAlso
+                  game.MapKeys = 1 AndAlso game.Clicks = 0 AndAlso game.CameraDrags = 0,
+                  "The compact map requests a fresh landmark at the farm edge before movement or arrival")
+            game.MapPanel = New Rectangle(510, 0, 514, 520)
+            game.Observe(edge)
+            game.Observe(edge)
+            check(game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Remaining.Length = 0 AndAlso game.Clicks = 0 AndAlso
+                  game.CameraDrags = 0, "The confirmed farm edge ends a restored walk without another step or camera drag")
+            game.Observe(edge, hp:=90)
+            game.Observe(Farm - New Size(8, 0), hp:=90)
+            check(game.State.Phase = RespawnPhase.Paused AndAlso game.Nav.BlocksCombat,
+                  "Walking back outside the farm during the health check cannot resume combat")
+        End Using
+        Using game As New Game()
+            Dim path = JinaRoute.Create(), legs = path.WalkingWaypoints()
+            game.Plan.OtherMaps(RespawnPlan.JinaMap) = path
+            Dim turn = legs(legs.Count - 2), center = path.Route.Last()
+            check(game.Restore(turn, map:=RespawnPlan.JinaMap), "Jina can restore its final bend")
+            DirectCast(GetType(MapNavigator).GetField("_timer", Members).GetValue(game.Nav), Timer).Stop()
+            Dim outside = center + New Size(8, 0)
+            game.Observe(outside, map:=RespawnPlan.JinaMap)
+            game.Observe(outside, map:=RespawnPlan.JinaMap)
+            check(game.State.Phase <> RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat,
+                  "The Jina farm circle is centered on the saved endpoint, not the last bend")
+            Dim edge = center + New Size(0, 7)
+            game.Observe(edge, map:=RespawnPlan.JinaMap)
+            game.Observe(edge, map:=RespawnPlan.JinaMap)
+            check(game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Clicks = 0 AndAlso game.Remaining.Length = 0,
+                  "Rejoining Jina inside the farm at its last bend completes the walk without an extra click")
+        End Using
     End Sub
 
     Private Sub CheckShambalaReturn(check As Action(Of Boolean, String), character As String, slotNumber As Integer)
@@ -218,6 +301,9 @@ Friend Module WaypointRecoveryChecks
             game.ObserveShambala(ShambalaRoute.Spawn)
             check(game.Nav.ReturningToFarm AndAlso game.Remaining.SequenceEqual(route.Skip(1)) AndAlso game.Clicks = 0,
                   "Two verified Shambala spawn readings queue both walks and the portal in order")
+            game.ObserveShambala(ShambalaRoute.Spawn)
+            check(game.CameraDrags = 1 AndAlso game.CameraReleases = 1 AndAlso game.Clicks = 0,
+                  "Shambala adjusts the camera before the first town step")
             For Each p In route.TakeWhile(Function(point) point <> gate)
                 game.ObserveShambala(p)
                 If game.MapDrags > 0 AndAlso p = New Point(92, 510) Then
@@ -265,15 +351,19 @@ Friend Module WaypointRecoveryChecks
             game.ObserveShambala(landing)
             check(game.Clicks = before + 2 AndAlso game.GroundClicks.LastOrDefault() <> ShambalaPortalReader.Target,
                   "The next frame sends a fresh background step from the landing")
-            For Each p In secondWalk
+            check(game.CameraDrags = 1 AndAlso game.ZoomInCount = 32 AndAlso game.ZoomOutCount = 5,
+                  "Crossing the portal continues the same walk without repeating the camera tilt or zoom")
+            For Each p In secondWalk.SkipLast(2)
                 game.ObserveShambala(p)
             Next
             Dim arrived = game.Clicks
-            game.ObserveShambala(ShambalaRoute.Farm, hp:=40)
-            game.ObserveShambala(ShambalaRoute.Farm)
-            check(game.Remaining.Length = 0 AndAlso game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat,
-                  "The exact Shambala farm at 132/325 still requires two healthy readings")
-            game.ObserveShambala(ShambalaRoute.Farm)
+            Dim inside = ShambalaRoute.Farm + New Size(6, 0)
+            game.ObserveShambala(inside)
+            game.ObserveShambala(inside, hp:=40)
+            game.ObserveShambala(inside)
+            check(game.Remaining.Length = 0 AndAlso game.Clicks = arrived AndAlso game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat,
+                  "Shambala stops at 138/325 before the last bend and still requires two healthy farm readings")
+            game.ObserveShambala(inside)
             check(Not game.Nav.BlocksCombat AndAlso game.Clicks = arrived AndAlso
                   game.GroundClicks.Where(Function(p) p = ShambalaPortalReader.Target).Count() = 1,
                   $"{character} in Game {slotNumber} resumes combat at the farm after exactly one portal click")
@@ -334,6 +424,7 @@ Friend Module WaypointRecoveryChecks
                   "Two live 129/512 readings start the recorded Shambala approach without a manual move")
             game.ObserveShambala(actual)
             game.ObserveShambala(actual)
+            game.ObserveShambala(actual)
             check(game.GroundClicks.Distinct().Count() = 2 AndAlso game.Nav.BlocksCombat AndAlso game.Remaining.FirstOrDefault() = first,
                   "A blocked first click at 129/512 tries another direction while holding combat")
         End Using
@@ -353,6 +444,7 @@ Friend Module WaypointRecoveryChecks
             game.Plan.OtherMaps(ShambalaRoute.MapName) = ShambalaRoute.Create()
             Dim restored = game.Restore(first, ShambalaCharacter, ShambalaRoute.MapName, actual)
             DirectCast(GetType(MapNavigator).GetField("_timer", Members).GetValue(game.Nav), Timer).Stop()
+            game.ObserveShambala(actual)
             game.ObserveShambala(actual)
             game.ObserveShambala(actual)
             game.ObserveShambala(actual)
@@ -399,6 +491,7 @@ Friend Module WaypointRecoveryChecks
                 check(restored AndAlso game.Nav.ReturningToFarm AndAlso game.Remaining.FirstOrDefault() = first AndAlso game.Clicks = 0,
                       $"A 20-unit diagonal landing resumes after a restart with {pending} pending")
                 game.ObserveShambala(edge)
+                game.ObserveShambala(edge)
                 check(game.Clicks = 1 AndAlso game.GroundClicks.Last() <> ShambalaPortalReader.Target,
                       "The first river movement uses the actual landing without selecting the portal again")
             End Using
@@ -412,6 +505,8 @@ Friend Module WaypointRecoveryChecks
                 game.Plan.OtherMaps(ShambalaRoute.MapName) = ShambalaRoute.Create()
                 game.MapPanel.Location = Point.Empty
                 game.State.AwaitOrdinaryRespawn(ShambalaCharacter, game.Clock)
+                game.ObserveShambala(ShambalaRoute.Spawn)
+                game.ObserveShambala(ShambalaRoute.Spawn)
                 game.ObserveShambala(ShambalaRoute.Spawn)
                 For Each p In ShambalaRoute.Waypoints().TakeWhile(Function(pt) pt <> ShambalaRoute.Entry)
                     game.ObserveShambala(p)
@@ -477,6 +572,8 @@ Friend Module WaypointRecoveryChecks
                 game.Plan.OtherMaps(ShambalaRoute.MapName) = ShambalaRoute.Create()
                 game.MapPanel.Location = Point.Empty
                 game.State.AwaitOrdinaryRespawn(ShambalaCharacter, game.Clock)
+                game.ObserveShambala(ShambalaRoute.Spawn)
+                game.ObserveShambala(ShambalaRoute.Spawn)
                 game.ObserveShambala(ShambalaRoute.Spawn)
                 For Each p In ShambalaRoute.Waypoints().TakeWhile(Function(pt) pt <> New Point(92, 510))
                     game.ObserveShambala(p)
@@ -566,6 +663,9 @@ Friend Module WaypointRecoveryChecks
             game.Observe(origin)
             check(game.Nav.ReturningToFarm AndAlso game.Clicks = 0 AndAlso game.Remaining.FirstOrDefault() = first,
                   "Two matching Mandara readings at 494/190 restore the next turn without clicking early")
+            game.Observe(origin)
+            check(game.CameraDrags = 1 AndAlso game.CameraReleases = 1 AndAlso game.ZoomInCount = 32 AndAlso
+                  game.ZoomOutCount = 5 AndAlso game.Clicks = 0, "Restoring Mandara sets the angle and zoom before moving")
             For i = 1 To 3
                 game.Observe(origin)
             Next
@@ -579,10 +679,10 @@ Friend Module WaypointRecoveryChecks
                 game.Observe(position)
                 If position = farm OrElse game.Clicks = before Then Exit For
             Next
-            check(position = farm AndAlso game.Remaining.Length = 0 AndAlso game.State.Phase = RespawnPhase.AwaitArrival,
-                  $"Mandara returns to the exact farm and waits for healthy readings (last {position})")
-            game.Observe(farm)
-            game.Observe(farm)
+            check(RespawnPlan.Distance(position, farm) <= game.Plan.FarmRadius AndAlso game.Remaining.Length = 0 AndAlso game.State.Phase = RespawnPhase.AwaitArrival,
+                  $"Mandara stops inside its configured farm area and waits for healthy readings (last {position})")
+            game.Observe(position)
+            game.Observe(position)
             check(game.State.Phase = RespawnPhase.Monitoring AndAlso Not game.Nav.BlocksCombat,
                   "Healthy Mandara arrival releases combat")
         End Using
@@ -591,6 +691,7 @@ Friend Module WaypointRecoveryChecks
     Friend Sub CheckJinaRoad(check As Action(Of Boolean, String))
         CheckCompactJinaRoad(check)
         CheckSharedSpawn(check, ShambalaCharacter, ShambalaSlot, RespawnPlan.JinaMap, New Point(335, 819), New Point(193, 819), 55)
+        CheckSharedSpawn(check, ShambalaCharacter, ShambalaSlot, RespawnPlan.JinaMap, New Point(334, 820), New Point(193, 819), 0, closerView:=True)
         Using game As New Game()
             Const jina As String = RespawnPlan.JinaMap
             Dim start As New Point(334, 820), goal As New Point(193, 819)
@@ -599,7 +700,7 @@ Friend Module WaypointRecoveryChecks
                 New Point(240, 818), New Point(216, 817), New Point(199, 817), goal}}
             game.Clock -= 200
             game.State.AwaitOrdinaryRespawn(CharacterName, game.Clock)
-            For i = 1 To 5
+            For i = 1 To 6
                 game.Observe(start, map:=jina)
             Next
             check(game.State.Phase = RespawnPhase.Walking AndAlso game.GroundClicks.Distinct().Count() = 3,
@@ -610,24 +711,24 @@ Friend Module WaypointRecoveryChecks
             For stepNumber = 1 To 35
                 Dim clicksBefore = game.Clicks
                 Dim landing = JinaCameraChecks.Landing(position, game.GroundClicks.LastOrDefault(), 55 * Math.PI / 180)
-                If landing = goal Then
+                If RespawnPlan.Distance(landing, goal) <= 7 Then
                     check(game.Remaining.LastOrDefault() = goal AndAlso game.State.Phase = RespawnPhase.Walking,
-                          "The final stride leaves 193/819 pending until it is observed")
+                          "The final stride leaves the Jina farm pending until a position inside the area is observed")
                 End If
                 position = landing
                 game.Observe(position, map:=jina)
                 If position = goal OrElse game.Clicks = clicksBefore Then Exit For
             Next
-            check(position = goal AndAlso game.Remaining.Length = 0 AndAlso game.State.Phase = RespawnPhase.AwaitArrival,
-                  $"The rotated Jina road crosses the bridge and reaches the exact farm (last {position})")
-            If position <> goal Then Return
+            check(RespawnPlan.Distance(position, goal) <= 7 AndAlso game.Remaining.Length = 0 AndAlso game.State.Phase = RespawnPhase.AwaitArrival,
+                  $"The rotated Jina road crosses the bridge and reaches the farm area (last {position})")
+            If game.State.Phase <> RespawnPhase.AwaitArrival Then Return
             Dim count = game.Clicks
-            game.Observe(goal, hp:=40, map:=jina)
-            game.Observe(goal, map:=jina)
+            game.Observe(position, hp:=40, map:=jina)
+            game.Observe(position, map:=jina)
             check(game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat, "Arrival still needs two healthy farm readings")
-            game.Observe(goal, map:=jina)
+            game.Observe(position, map:=jina)
             check(game.State.Phase = RespawnPhase.Monitoring AndAlso Not game.Nav.BlocksCombat AndAlso count = game.Clicks,
-                  "Two healthy readings at 193/819 release combat without another click")
+                  "Two healthy readings inside the Jina farm release combat without another click")
 
             Dim offRoad As New Point(325, 828), nextPoint As New Point(311, 820)
             check(game.Restore(nextPoint, map:=jina, origin:=offRoad), "The original xBLASTx town stall has a recoverable waypoint")
@@ -636,6 +737,10 @@ Friend Module WaypointRecoveryChecks
             game.Observe(offRoad, map:=jina)
             check(game.Nav.ReturningToFarm AndAlso game.Clicks = count AndAlso game.Remaining.FirstOrDefault() = nextPoint,
                   "Two readings at 325/828 rejoin the first leg without skipping its waypoint")
+            game.Observe(offRoad, map:=jina)
+            check(game.CameraDrags = 2 AndAlso game.CameraReleases = 2 AndAlso game.ZoomInCount = 64 AndAlso
+                  game.ZoomOutCount = 10 AndAlso game.Clicks = count,
+                  "A second Jina walk in the same window resets the camera angle and zoom before the recovery click")
             game.Observe(offRoad, map:=jina)
             check(game.GroundClicks.LastOrDefault() = New Point(420, 365) AndAlso game.Clicks = count + 1,
                   "The first recovery click at 325/828 goes toward the road")
@@ -684,6 +789,8 @@ Friend Module WaypointRecoveryChecks
                 game.Observe(nearby, map:=jina)
                 Dim held = game.Clicks = 0 AndAlso game.Nav.BlocksCombat
                 game.Observe(nearby, map:=jina)
+                check(game.CameraReleases = 1 AndAlso game.Clicks = 0, "The camera can be adjusted beside a confirmed compact map")
+                game.Observe(nearby, map:=jina)
                 check(held AndAlso game.State.Phase = RespawnPhase.Walking AndAlso game.Clicks = 1 AndAlso
                       Not game.MapPanel.Contains(game.GroundClicks.Single()) AndAlso game.MapKeys = 0 AndAlso game.MapDrags = 0,
                       "Two nearby compact readings continue confirmed Jina travel on exposed ground without expanding or dragging")
@@ -703,8 +810,9 @@ Friend Module WaypointRecoveryChecks
     End Sub
 
     Private Sub CheckSharedSpawn(check As Action(Of Boolean, String), character As String, slotNumber As Integer,
-                                 routeName As String, start As Point, goal As Point, degrees As Integer)
+                                 routeName As String, start As Point, goal As Point, degrees As Integer, Optional closerView As Boolean = False)
         Dim scenario = $"{character} in Game {slotNumber} on {routeName}"
+        If closerView Then scenario &= " with a closer view and a blocked crossing"
         Dim folder = IO.Directory.CreateTempSubdirectory("NeoBot-shared-")
         Try
             Using game As New Game(character, slotNumber, folder.FullName)
@@ -733,14 +841,32 @@ Friend Module WaypointRecoveryChecks
                 check(game.State.ActiveMap = routeName AndAlso road?.Owner = character AndAlso game.Clicks = 0 AndAlso
                       game.Remaining.LastOrDefault() = goal, $"{scenario} starts the correct road after two readings at {start}")
                 If road Is Nothing Then Return
+                game.Observe(current, character:=character, map:=routeName)
+                ' A frame from before the tilt and zoom can already have expired.
+                ' Recovery then requires two new readings before the first click.
+                game.Observe(current, character:=character, map:=routeName, age:=2000)
+                game.Observe(current, character:=character, map:=routeName)
+                check(game.CameraDrags = 1 AndAlso game.CameraReleases = 1 AndAlso game.Clicks = 0,
+                      $"{scenario} holds the first click until coordinates recover after camera setup")
+                Dim blocked = 0
                 For i = 1 To 55
                     Dim before = game.Clicks
                     game.Observe(current, character:=character, map:=routeName)
                     If game.Clicks = before Then Exit For
-                    current = JinaCameraChecks.Landing(current, game.GroundClicks.Last(), degrees * Math.PI / 180)
+                    ' Simulate shorter strides at closer zoom and an obstacle at the crossing.
+                    Dim landing = JinaCameraChecks.Landing(current, game.GroundClicks.Last(), degrees * Math.PI / 180, If(closerView, 0.75, 1.0))
+                    If closerView AndAlso current.X > 245 AndAlso landing.X <= 245 AndAlso
+                        Math.Abs(current.Y - 818) <= 1 AndAlso Math.Abs(landing.Y - 818) <= 1 Then
+                        blocked += 1
+                    Else
+                        current = landing
+                    End If
                 Next
-                check(current = goal AndAlso game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat,
-                      $"{scenario} reaches the exact farm at {goal} from {start} (last {current})")
+                If closerView Then check(blocked > 0, "The closer Jina view encounters the simulated crossing obstacle")
+                check(RespawnPlan.Distance(current, goal) <= 7 AndAlso game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat,
+                      $"{scenario} reaches the 7-unit farm area around {goal} from {start} (last {current})")
+                check(game.CameraDrags = 1 AndAlso game.ZoomInCount = 32 AndAlso game.ZoomOutCount = 5,
+                      $"{scenario} keeps the same camera angle and zoom through all waypoints")
                 game.Observe(current, character:=character, map:=routeName)
                 game.Observe(current, character:=character, map:=routeName)
                 check(Not game.Nav.BlocksCombat AndAlso game.State.Phase = RespawnPhase.Monitoring,
@@ -754,10 +880,12 @@ Friend Module WaypointRecoveryChecks
     End Sub
 
     Private Sub CheckStalledKeyboard(check As Action(Of Boolean, String))
-        Using game As New Game()
+        Using game As New Game With {.TrackCoordinates = True}
             game.State.AwaitOrdinaryRespawn(CharacterName, game.Clock)
             game.Observe(Spawn)
             game.Observe(Spawn)
+            game.Observe(Spawn)
+            check(game.CameraReleases = 1, "An automatic WASD route starts with a camera drag")
             Dim remaining = game.Remaining
             Dim keyboard = DirectCast(GetType(MapNavigator).GetField("_steering", Members).GetValue(game.Nav), MapKeyboardSteering)
             If remaining.Length = 0 OrElse keyboard Is Nothing Then
@@ -792,25 +920,26 @@ Friend Module WaypointRecoveryChecks
         End Using
         Using game As New Game()
             Dim nav = game.Nav
+            game.Plan.FarmRadius = 7
             game.Restore(Farm)
-            Dim edge = Farm + New Size(4, 0)
-            game.Observe(edge)
-            game.Observe(edge)
+            Dim edge = Farm + New Size(7, 0), outside = Farm + New Size(7, 1)
+            game.Observe(outside)
+            game.Observe(outside)
             check(nav.WaitingForWaypoint AndAlso game.Remaining.SequenceEqual({Farm}) AndAlso nav.BlocksCombat AndAlso game.Clicks = 0,
-                  "Two stable readings at the farm radius edge keep the exact final waypoint pending")
-            game.Observe(Farm)
+                  "A 7-by-1 offset is outside the circular farm radius and leaves the final waypoint pending")
+            game.Observe(edge)
             check(nav.WaitingForWaypoint AndAlso game.Remaining.SequenceEqual({Farm}),
-                  "A single reading at the exact final waypoint keeps its handoff pending")
-            game.Observe(Farm)
+                  "One restart reading at the farm radius edge keeps the handoff pending")
+            game.Observe(edge)
             check(game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Remaining.Length = 0 AndAlso nav.BlocksCombat AndAlso game.Clicks = 0,
-                  "Two matching exact endpoint readings release the last waypoint and keep combat held for farm and HP confirmation")
+                  "Two matching readings exactly seven units from the farm end movement and keep combat paused for HP checks")
             game.Observe(edge, hp:=64)
             game.Observe(edge, hp:=90)
             game.Observe(edge, hp:=90, age:=100)
             check(nav.BlocksCombat, "A low-HP farm sample followed by one healthy capture and its duplicate keeps combat held")
             game.Observe(edge, hp:=90)
             check(Not nav.BlocksCombat AndAlso game.State.Phase = RespawnPhase.Monitoring,
-                  "Two fresh healthy readings at the configured farm radius edge after reaching the exact endpoint release combat")
+                  "Two fresh healthy readings at the farm radius edge release combat without reaching the center")
         End Using
         For Each cause In {"missing checkpoint", "duplicate checkpoint", "unknown map", "wrong character"}
             Using game As New Game()

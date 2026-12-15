@@ -29,6 +29,7 @@ Partial Public Class SimpleKeyPresserForm
         tabs.Padding = New System.Drawing.Point(6, 4)
         _statistics = New SessionStatistics()
         _livePage = New LivePreviewPage(AddressOf ActivateGame, AddressOf QueueSettingsSave)
+        _previewOroSummary = AddOroSummary(_livePage)
         AddHandler _livePage.TargetSelectionChanged,
             Sub(slot)
                 Dim game = _sessions.GetValueOrDefault(slot)

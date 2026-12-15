@@ -553,6 +553,7 @@ Friend Module GameTabChecks
                     originalPage.Controls.Add(dashboard)
                     dashboard.BringToFront()
                 End Using
+                CheckLivePreviewTotals(root, tabs, game1, game2, check, render)
                 tabs.SelectedIndex = 1
                 check(formType.GetMethod("HotkeyController", Members).Invoke(root, Nothing) Is game1, "Toggle hotkey resolves to the selected numbered tab")
                 formType.GetMethod("StopPressing", Members).Invoke(game1, {"Stopped."})
@@ -667,6 +668,89 @@ Friend Module GameTabChecks
         Finally
             directory.Delete(recursive:=True)
         End Try
+    End Sub
+
+    Private Sub CheckLivePreviewTotals(root As SimpleKeyPresserForm, tabs As TabControl, first As SimpleKeyPresserForm,
+                                       second As SimpleKeyPresserForm, check As Action(Of Boolean, String), render As Boolean)
+        Dim t = root.GetType()
+        Dim live = DirectCast(t.GetField("_livePage", Members).GetValue(root), LivePreviewPage)
+        Dim features = DirectCast(live.Parent, TabControl)
+        Dim dashboard = DirectCast(t.GetField("_accountList", Members).GetValue(root), ListView)
+        Dim dashboardTotal = DirectCast(t.GetField("_oroSummary", Members).GetValue(root), Label)
+        Dim totals = live.Controls.OfType(Of Label)().Where(Function(l) l.AccessibleName = "Total Oro").ToArray()
+        check(totals.Length = 1 AndAlso totals(0) IsNot dashboardTotal AndAlso totals(0).Dock = DockStyle.Bottom,
+              "Live preview has one bottom-docked Total Oro label of its own")
+        If totals.Length <> 1 Then Return
+        Dim total = totals(0)
+        Dim board = DirectCast(live.GetType().GetField("_board", Members).GetValue(live), Panel)
+        Dim startButton = DirectCast(t.GetField("_start", Members).GetValue(root), Button)
+        Dim stopButton = DirectCast(t.GetField("_stop", Members).GetValue(root), Button)
+        Dim scope = DirectCast(t.GetField("_accountRunScope", Members).GetValue(root), Label)
+        Dim row = startButton.Parent
+        Dim launch = row.Controls.OfType(Of Button)().Single(Function(b) b.Text = "Launch all saved")
+        Dim buttons = {startButton, stopButton, launch}
+        Dim refresh As Action = Sub() t.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
+        Dim balance = t.GetField("_oro", Members), readAt = t.GetField("_oroReadAt", Members)
+
+        ' Exercise the real General layout without starting the main form or live captures.
+        Using host As New UserControl With {.Size = New Drawing.Size(960, 840), .Font = root.Font}
+            host.Controls.Add(tabs)
+            Try
+                host.CreateControl()
+                tabs.SelectedIndex = 0
+                features.SelectedIndex = 0
+                balance.SetValue(first, 27930L)
+                balance.SetValue(second, 10L)
+                readAt.SetValue(first, Environment.TickCount64)
+                readAt.SetValue(second, Environment.TickCount64)
+                refresh()
+                Dim expected = dashboardTotal.Text
+                features.SelectedTab = live
+                refresh()
+                check(live.Visible AndAlso total.Visible AndAlso Not dashboard.Visible AndAlso total.Text = expected AndAlso
+                      total.Text.Contains("Total Oro  27,940") AndAlso total.Text.Contains("Oro/hora  5,400"),
+                      "Live preview shows the same balance and combined hourly rate as Dashboard")
+
+                readAt.SetValue(first, Environment.TickCount64 - OroProgress.ReadingLifetimeMs - 1)
+                balance.SetValue(second, 0L)
+                refresh()
+                check(Not dashboard.Visible AndAlso total.Text.Contains("Total Oro  0") AndAlso total.Text.Contains("1 of 2") AndAlso
+                      total.Text.Contains("Oro/hora  1,800"), "Live preview counts zero and excludes a stale balance and its hourly rate")
+                balance.SetValue(first, 30123L)
+                readAt.SetValue(first, Environment.TickCount64)
+                refresh()
+                check(Not dashboard.Visible AndAlso total.Text.Contains("Total Oro  30,123") AndAlso Not total.Text.Contains("1 of 2") AndAlso
+                      total.Text.Contains("Oro/hora  5,400"), "Fresh balances and both hourly rates return without opening Dashboard")
+
+                For Each size In {New Drawing.Size(744, 601), New Drawing.Size(960, 840)}
+                    host.Size = size
+                    host.PerformLayout()
+                    live.PerformLayout()
+                    Dim visible = ModernUiChecks.Descendants(tabs.TabPages(0)).OfType(Of Button)().Where(
+                        Function(b) b.Visible AndAlso {"Start", "Stop", "Launch all saved"}.Contains(b.Text)).ToArray()
+                    Dim viewport = host.RectangleToScreen(host.ClientRectangle)
+                    Dim controls As Control() = {startButton, stopButton, launch, scope}
+                    check(visible.SequenceEqual(buttons) AndAlso scope.Text.Contains("2/2 running") AndAlso
+                          controls.All(Function(c) c.Visible AndAlso c.Parent Is row AndAlso row.ClientRectangle.Contains(c.Bounds) AndAlso
+                              viewport.Contains(c.RectangleToScreen(c.ClientRectangle)) AndAlso
+                              Not controls.Any(Function(other) other IsNot c AndAlso other.Bounds.IntersectsWith(c.Bounds))) AndAlso
+                          board.Visible AndAlso board.Height > 0 AndAlso board.Bottom <= total.Top AndAlso live.ClientRectangle.Contains(total.Bounds) AndAlso
+                          total.Height >= total.Font.Height AndAlso total.Width >= TextRenderer.MeasureText(total.Text, total.Font).Width AndAlso
+                          total.RectangleToScreen(total.ClientRectangle).Bottom <= row.RectangleToScreen(row.ClientRectangle).Top,
+                          $"Live preview keeps totals clear of the grid and one shared General control row at {size.Width}x{size.Height}")
+                Next
+                If render Then
+                    Using image As New Drawing.Bitmap(host.Width, host.Height)
+                        host.DrawToBitmap(image, host.ClientRectangle)
+                        Dim folder = IO.Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "layout"))
+                        image.Save(Path.Combine(folder.FullName, "live-preview-totals.png"), Drawing.Imaging.ImageFormat.Png)
+                    End Using
+                End If
+            Finally
+                features.SelectedIndex = 0
+                root.Controls.Add(tabs)
+            End Try
+        End Using
     End Sub
 
     Private Sub CheckRecoveryMatch(root As SimpleKeyPresserForm, running As SimpleKeyPresserForm,

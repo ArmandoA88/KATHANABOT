@@ -28,6 +28,6 @@ Friend NotInheritable Class MandaraRoute
 
     Friend Shared Function Create() As ReturnMap
         Return New ReturnMap With {.RoadOwner = FarmRoadSteering.SharedRoad, .Landmark = Village,
-                                   .Route = Recorded.ToList(), .SpawnRadius = 4, .FarmRadius = 2}
+                                   .Route = Recorded.ToList(), .SpawnRadius = 4}
     End Function
 End Class

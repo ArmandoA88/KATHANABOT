@@ -56,6 +56,7 @@ Friend Class PromptPattern
 End Class
 
 Friend Class ReturnMap
+    Friend Const DefaultFarmRadius As Integer = 7
     Public Property Landmark As PromptPattern
     Public Property Route As List(Of MapPoint) = New List(Of MapPoint)
     ' Preserve the saved key used by existing Jina profiles. Mandara is stored at the plan root.
@@ -65,7 +66,7 @@ Friend Class ReturnMap
     <System.Text.Json.Serialization.JsonIgnore(Condition:=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)>
     Public Property HasManualGaps As Boolean
     Public Property SpawnRadius As Integer = 4
-    Public Property FarmRadius As Integer = 2
+    Public Property FarmRadius As Integer = DefaultFarmRadius
     Public Property ResumeHp As Integer?
     Public Property UseWasd As Boolean?
 
@@ -94,6 +95,10 @@ Friend Class ReturnMap
     Friend Function AtSpawn(character As String, mapName As String, position As MapPoint) As Boolean
         Return HasRoute() AndAlso (RespawnPlan.Distance(position, Route.First()) <= SpawnRadius OrElse
             FarmRoadSteering.AtMandaraApproach(character, mapName, Me, position))
+    End Function
+
+    Friend Function AtFarm(position As MapPoint) As Boolean
+        Return Route.Count > 0 AndAlso RespawnPlan.Distance(position, Route.Last()) <= FarmRadius
     End Function
 
     Friend Shared Function IsManualGap(first As MapPoint, last As MapPoint) As Boolean
@@ -320,6 +325,7 @@ Friend Class RespawnState
     Private _holdNotice As String
     Private _heldWaypoint As MapPoint
     Private _heldWaypointRadius As Double
+    Private _heldNearFarm As Boolean
     Private _restartOrigin As MapPoint?
     Public Property ActiveRoute As ReturnMap
     Public Property ActiveMap As String = ""
@@ -381,9 +387,10 @@ Friend Class RespawnState
     End Sub
 
     Friend Sub WaitForWaypoint(waypoint As MapPoint, radius As Double, now As Long, Optional restartOrigin As MapPoint? = Nothing,
-                               Optional reason As String = "")
+                               Optional reason As String = "", Optional includeFarm As Boolean = False)
         _heldWaypoint = waypoint
         _heldWaypointRadius = radius
+        _heldNearFarm = includeFarm
         _restartOrigin = restartOrigin
         _lastVerificationAt = now
         _holdNotice = $"Walk {_identity} to the saved {ActiveMap} waypoint at {waypoint.X} / {waypoint.Y}. The return continues there automatically."
@@ -541,7 +548,7 @@ Friend Class RespawnState
             Case RespawnPhase.AwaitWaypoint
                 If _restartOrigin.HasValue AndAlso p <> _restartOrigin.Value Then _restartOrigin = Nothing
                 If StablePosition(mapName, p) Then
-                    If RespawnPlan.Distance(p, _heldWaypoint) <= _heldWaypointRadius Then
+                    If RespawnPlan.Distance(p, _heldWaypoint) <= _heldWaypointRadius OrElse (_heldNearFarm AndAlso ActiveRoute.AtFarm(p)) Then
                         StartWalking(now)
                         Return RespawnAction.ReachedWaypoint
                     End If
@@ -554,7 +561,7 @@ Friend Class RespawnState
             Case RespawnPhase.Walking
                 Return RespawnAction.AdvanceRoute
             Case RespawnPhase.AwaitArrival
-                If RespawnPlan.Distance(p, ActiveRoute.Route.Last()) > ActiveRoute.FarmRadius Then
+                If Not ActiveRoute.AtFarm(p) Then
                     Pause($"Left the farming area at {p.X} / {p.Y}.")
                 Else
                     _count = If(hp.Value >= If(ActiveRoute.ResumeHp, plan.ResumeHp), _count + 1, 0)

@@ -57,7 +57,7 @@ Friend NotInheritable Class ShambalaRoute
 
     Friend Shared Function Create() As ReturnMap
         Return New ReturnMap With {.RoadOwner = FarmRoadSteering.SharedRoad, .Landmark = Label, .Route = Recorded.ToList(),
-                                   .HasManualGaps = True, .SpawnRadius = TownSpawnRadius, .FarmRadius = 2}
+                                   .HasManualGaps = True, .SpawnRadius = TownSpawnRadius}
     End Function
 
     Friend Shared Function IsRecorded(path As ReturnMap) As Boolean

@@ -12,11 +12,13 @@ Friend Module RespawnChecks
         ShambalaSteeringChecks.Run(check)
         JinaCameraChecks.Run(check)
         MapRequestFrameChecks.Run(check)
+        MapResizeChecks.Run(check)
         ReturnInventoryChecks.Run(check)
         GMNoticeChecks.Run(check)
         CoveredGroundStepChecks.Run(check)
         GroundSteeringChecks.Run(check)
         WalkingWaypointChecks.Run(check)
+        RouteCameraChecks.Run(check)
         WaypointRecoveryChecks.Run(check)
         Dim spawn As New Drawing.Point(100, 200), farm As New Drawing.Point(112, 206)
         Dim plan As New RespawnPlan With {.Route = New List(Of Drawing.Point) From {spawn, New Drawing.Point(106, 202), farm}}

@@ -73,6 +73,11 @@ Friend Module Program
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
+        If args.Contains("--route-camera") Then
+            RunWithMessageLoop(Sub() RouteCameraChecks.Run(AddressOf Check))
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--background-movement") OrElse args.Contains("--foreground-movement") Then
             BackgroundMovementChecks.Run(AddressOf Check)
             Environment.ExitCode = If(_failures = 0, 0, 1)
@@ -132,8 +137,15 @@ Friend Module Program
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
+        If args.Contains("--map-resize") Then
+            MapResizeChecks.Run(AddressOf Check)
+            RespawnRouteRecordingChecks.CheckManualResize(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--map-readouts") Then
             MapRequestFrameChecks.Run(AddressOf Check)
+            MapResizeChecks.Run(AddressOf Check)
             JinaLandmarkChecks.Run(AddressOf Check)
             ShambalaPortalReaderChecks.Run(AddressOf Check)
             Environment.ExitCode = If(_failures = 0, 0, 1)
@@ -142,6 +154,11 @@ Friend Module Program
         If args.Contains("--map-visibility") Then
             MapRequestFrameChecks.Run(AddressOf Check)
             RespawnRouteRecordingChecks.Run(AddressOf Check, visibilityOnly:=True)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--farm-arrival") Then
+            WaypointRecoveryChecks.CheckFarmArrival(AddressOf Check)
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If

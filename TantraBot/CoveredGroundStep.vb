@@ -142,16 +142,19 @@ Partial Friend NotInheritable Class MapNavigator
     End Sub
 
     Private Shared Function IsParkedMapHeader(frame As GameTextReading, sample As NavigationReading, origin As MapPoint) As Boolean
-        ' At the left edge the game draws the map's upper ornament at 128/0 while its
-        ' Buscar NPC selector, right rail and coordinate footer stay relative to 0/0.
+        ' The left-docked map can draw its ornament at x=32 or x=128 even though
+        ' Buscar NPC, the right edge and the footer over chat stay anchored at 0/0.
         Dim panel = sample.MapPanel
-        If Not New Rectangle(126, 0, 5, 8).Contains(origin) OrElse panel <> New Rectangle(0, 0, 514, 520) OrElse
-            sample.CompactMapVisible OrElse sample.ReadoutArea <> New Rectangle(0, MapArea.Y, MapArea.Width, MapArea.Height) OrElse
+        Dim railX = If(Math.Abs(origin.X - 32) <= 2, 32, 128)
+        If Not New Rectangle(railX - 2, 0, 5, 8).Contains(origin) OrElse panel <> New Rectangle(0, 0, 514, 520) OrElse
+            sample.CompactMapVisible OrElse sample.MapLayoutAmbiguous OrElse
+            (sample.ReadoutArea.IsEmpty AndAlso Not sample.MapPanelVisible) OrElse
+            (Not sample.ReadoutArea.IsEmpty AndAlso sample.ReadoutArea <> New Rectangle(0, MapArea.Y, MapArea.Width, MapArea.Height)) OrElse
             frame.CapturedArea <> New Rectangle(MapPoint.Empty, GameSize) Then Return False
         Dim px = frame.Pixels, w = frame.CapturedArea.Width
         If (px(22 * w + 55) And &HFFFFFF) <> &HE5DBBA OrElse (px(24 * w + 31) And &HFFFFFF) <> &HE5DBBA OrElse
             (px(20 * w + 196) And &HFFFFFF) <> &H563F22 OrElse
-            (px(31 * w + 128) And &HFFFFFF) <> &H5B4726 OrElse (px(32 * w + 128) And &HFFFFFF) <> &HF0E0A Then Return False
+            (px(31 * w + railX) And &HFFFFFF) <> &H5B4726 OrElse (px(32 * w + railX) And &HFFFFFF) <> &HF0E0A Then Return False
         ' The top-right cap bounds the occupied area. An additional panel reaching into the
         ' exposed ground on the right must still block movement.
         Dim right = panel.Right - 1
@@ -256,6 +259,7 @@ Partial Friend NotInheritable Class MapNavigator
         If destination.IsEmpty Then Return False
         Dim landmark = RouteLandmarkArea(sample.MapName, _returnPlan, destination)
         Dim footer As New Rectangle(destination.X + 6, destination.Y + 503, 80, 13)
+        If PreferCompactBeforeDrag(sample, footer) Then Return True
         For Each evidence In {landmark, footer}
             Dim overlap = Rectangle.Intersect(sample.Inventory, evidence)
             If overlap.Width > 0 AndAlso overlap.Height > 0 Then Return HoldForInventory(sample, now, overlap.Location)

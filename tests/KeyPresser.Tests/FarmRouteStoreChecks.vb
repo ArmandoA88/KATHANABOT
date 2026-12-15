@@ -17,6 +17,7 @@ Friend Module FarmRouteStoreChecks
             CheckNames(check, folder)
             CheckEditor(check, folder)
             CheckShambalaRadius(check, temp.CreateSubdirectory("radius").FullName)
+            CheckSharedFarmRadius(check, temp.CreateSubdirectory("legacy-shared").FullName)
             CheckSharedRoutes(check, temp.CreateSubdirectory("games").FullName)
             CheckSharedWorkspace(check, temp.CreateSubdirectory("workspace").FullName)
             CheckManualSharedReturns(check, temp.CreateSubdirectory("manual").FullName)
@@ -47,6 +48,8 @@ Friend Module FarmRouteStoreChecks
                     For Each name In {Mandara, Jina, ShambalaRoute.MapName}
                         choice.SelectedItem = name
                         Dim route = plan.ForMap(name)
+                        check(route.FarmRadius = 7 AndAlso EditorField(Of NumericUpDown)(nav, "_farmRadius").Value = 7,
+                              $"Game {slot} loads and displays a 7-unit farm radius on the shared {name} road")
                         Dim state As New RespawnState()
                         Dim player = $"Player{slot}"
                         state.AwaitOrdinaryRespawn(player, 1000)
@@ -96,6 +99,55 @@ Friend Module FarmRouteStoreChecks
                         queue IsNot Nothing AndAlso queue.Last() = library.Read(example.map).Route.Last(),
                         road Is Nothing AndAlso queue Is Nothing AndAlso Not CBool(t.GetField("_mapCleanupPending", flags).GetValue(nav))),
                       $"Manual follow checks the actual {example.map} spawn at {example.start} for {player} regardless of the editor map")
+                If example.accepted AndAlso example.map <> ShambalaRoute.MapName AndAlso queue IsNot Nothing Then
+                    While queue.Count > 1
+                        t.GetField("_recordedLegOrigin", flags).SetValue(nav, queue.Dequeue())
+                    End While
+                    Dim edge = queue.Peek() + New Size(7, 0)
+                    reading.GetField("Position").SetValue(sample, edge)
+                    Dim tick = DirectCast(t.GetMethod("Advance", flags).Invoke(nav, {edge, Environment.TickCount64, sample}), Task)
+                    check(tick.IsCompletedSuccessfully AndAlso t.GetField("_targets", flags).GetValue(nav) Is Nothing AndAlso
+                          EditorField(Of Label)(nav, "_notice").Text.Contains($"Arrived at {edge.X} / {edge.Y}"),
+                          $"Manual {example.map} playback finishes at the observed farm edge without a step toward the center")
+                End If
+            End Using
+        Next
+    End Sub
+
+    Private Sub CheckSharedFarmRadius(check As Action(Of Boolean, String), folder As String)
+        Dim sharedFolder = Directory.CreateDirectory(Path.Combine(folder, "routes", "shared"))
+        Dim roads As New Dictionary(Of String, ReturnMap) From {
+            {Mandara, MandaraRoute.Create()}, {Jina, JinaRoute.Create()}, {ShambalaRoute.MapName, ShambalaRoute.Create()}}
+        Dim fileFor As Func(Of String, String) = Function(name) Path.Combine(sharedFolder.FullName, $"route-{name}.json")
+        For Each entry In roads
+            Dim road = entry.Value
+            Dim old = New With {.Version = 1, .Map = entry.Key, .UseRoad = True, .Landmark = road.Landmark,
+                .Route = road.Route, .HasManualGaps = road.HasManualGaps, .SpawnRadius = road.SpawnRadius, .FarmRadius = 2}
+            File.WriteAllText(fileFor(entry.Key), JsonSerializer.Serialize(old))
+        Next
+
+        Dim library As New FarmRouteStore.SharedRoutes(folder)
+        Using nav As New MapNavigator(New LauncherWindowNumbering.NumberedLauncher With {.Number = 3},
+                                      Path.Combine(folder, "map-3.json"), Function() True, sharedRoutes:=library)
+            Dim choice = EditorField(Of ComboBox)(nav, "_mapChoice")
+            Dim radius = EditorField(Of NumericUpDown)(nav, "_farmRadius")
+            For Each name In roads.Keys
+                choice.SelectedItem = name
+                Dim loaded = library.Read(name)
+                check(loaded IsNot Nothing AndAlso loaded.FarmRadius = 7 AndAlso loaded.SpawnRadius = roads(name).SpawnRadius AndAlso
+                      loaded.Route.SequenceEqual(roads(name).Route) AndAlso choice.Text = name AndAlso radius.Value = 7,
+                      $"The version 1 {name} road adopts the 7-unit farm radius and retains its spawn radius and path")
+                radius.Value = 2
+            Next
+        End Using
+
+        Dim reopened As New FarmRouteStore.SharedRoutes(folder)
+        For Each name In roads.Keys
+            Using saved = JsonDocument.Parse(File.ReadAllText(fileFor(name)))
+                Dim loaded = reopened.Read(name)
+                check(saved.RootElement.GetProperty("Version").GetInt32() = 2 AndAlso saved.RootElement.GetProperty("FarmRadius").GetInt32() = 2 AndAlso
+                      loaded IsNot Nothing AndAlso loaded.FarmRadius = 2 AndAlso loaded.HasRoute(),
+                      $"An explicit 2-unit farm radius on {name} survives a version 2 save and restart")
             End Using
         Next
     End Sub
@@ -137,7 +189,7 @@ Friend Module FarmRouteStoreChecks
         Dim overlay = store.Load(sharedRoutes)
         check(preserved() AndAlso original.Route.SequenceEqual(old.Route) AndAlso original.Route.Count <> 51 AndAlso
               overlay.Route.Count = 51 AndAlso overlay.ForMap(Mandara).ResumeHp.Equals(63) AndAlso
-              overlay.ForMap(ForestMap).Route.SequenceEqual(old.ForMap(ForestMap).Route),
+              overlay.ForMap(ForestMap).FarmRadius = 2 AndAlso overlay.ForMap(ForestMap).Route.SequenceEqual(old.ForMap(ForestMap).Route),
               "The 51-point Mandara road overrides the old recording while retaining its file, local HP and unrelated maps")
 
         Dim points As New List(Of Point) From {New Point(100, 200), New Point(115, 201), New Point(130, 202)}
@@ -320,7 +372,7 @@ Friend Module FarmRouteStoreChecks
         check(isolated, "Special names and traversal-like map labels resolve to distinct files inside the correct slot")
         If Not isolated Then Return
         For i = 0 To names.Length - 1
-            plan.SetMap(names(i), New ReturnMap With {.Landmark = Pattern(250 + i * 10),
+            plan.SetMap(names(i), New ReturnMap With {.Landmark = Pattern(250 + i * 10), .FarmRadius = 2,
                 .Route = New List(Of Point) From {New Point(100, 100), New Point(110 + i, 100)}})
             store.Save(plan, names(i))
         Next
@@ -348,7 +400,7 @@ Friend Module FarmRouteStoreChecks
             Dim farm = DirectCast(getField("_farmRadius"), System.Windows.Forms.NumericUpDown)
             choice.SelectedItem = ShambalaRoute.MapName
             check(choice.Text = ShambalaRoute.MapName AndAlso radius.Maximum = 20 AndAlso radius.Value = 20 AndAlso
-                  farm.Maximum = 15 AndAlso farm.Value = 2, "Game 2 restores the 20-unit Shambala spawn without widening the farm")
+                  farm.Maximum = 15 AndAlso farm.Value = 7, "Game 2 restores the 20-unit Shambala spawn and 7-unit farm radius")
             For Each name In {Jina, Mandara}
                 choice.SelectedItem = name
                 check(radius.Maximum = 15 AndAlso radius.Value = plan.ForMap(name).SpawnRadius,

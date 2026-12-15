@@ -51,7 +51,7 @@ Friend NotInheritable Class JinaRoute
 
     Friend Shared Function Create() As ReturnMap
         Return New ReturnMap With {.RoadOwner = FarmRoadSteering.SharedRoad, .Landmark = Town,
-                                   .Route = Recorded.ToList(), .SpawnRadius = 4, .FarmRadius = 2}
+                                   .Route = Recorded.ToList(), .SpawnRadius = 4}
     End Function
 
     Friend Shared Function IsVisible(frame As GameTextReading) As Boolean

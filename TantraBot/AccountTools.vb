@@ -58,8 +58,7 @@ Partial Public Class SimpleKeyPresserForm
     Private _deathEvidenceSince As Long
     Private ReadOnly _respawnNameConfirmation As New CharacterNameConfirmation()
     Private _accountSummary As Label
-    Private ReadOnly _oroSummary As New Label With {.Text = "Total Oro  —", .Dock = DockStyle.Bottom, .AutoSize = True,
-        .Padding = New Padding(8, 4, 8, 4), .AccessibleName = "Total Oro", .Tag = "warning"}
+    Private _oroSummary, _previewOroSummary As Label
     Private ReadOnly _knownNicknames As New Dictionary(Of Long, String)
     Private _characterName As String = ""
     Private _characterRead As Task(Of CharacterNameReader.HudReading)
@@ -601,6 +600,13 @@ Partial Public Class SimpleKeyPresserForm
         End Using
     End Sub
 
+    Private Shared Function AddOroSummary(page As TabPage) As Label
+        Dim summary As New Label With {.Text = "Total Oro  —   |   Oro/hora  —", .Dock = DockStyle.Bottom, .AutoSize = True,
+            .Padding = New Padding(8, 4, 8, 4), .AccessibleName = "Total Oro", .Tag = "warning"}
+        page.Controls.Add(summary)
+        Return summary
+    End Function
+
     Private Function BuildDashboardTab() As TabPage
         Dim page As New TabPage("Dashboard")
         _accountList = New ListView With {.Dock = DockStyle.Fill, .View = View.Details, .FullRowSelect = True, .ShowItemToolTips = True, .AllowColumnReorder = True,
@@ -684,7 +690,7 @@ Partial Public Class SimpleKeyPresserForm
                                             End If
                                         End Sub
         page.Controls.Add(_accountList)
-        page.Controls.Add(_oroSummary)
+        _oroSummary = AddOroSummary(page)
         page.Controls.Add(actions)
         page.Controls.Add(_accountSummary)
         Return page
@@ -1032,14 +1038,16 @@ Partial Public Class SimpleKeyPresserForm
         _sessionPage.RefreshStatistics()
         _livePage.UpdateGames(overview)
         _miniPanel?.UpdateGames(overview, _groupPaused)
-        If Not drawDashboard Then Return
-        Dim openCount = _sessions.Count + If(manual, 1, 0)
-        _flashTimer.Enabled = _inactiveRows.Count > 0
+        ' Both pages show totals for all open accounts, even across preview pages.
         Dim totalLabel = "Total Oro  " & If(balancesRead = 0, "—", oroTotal.ToString("N0", Globalization.CultureInfo.InvariantCulture))
         If balancesRead < _sessions.Count Then totalLabel &= $"   ·   {balancesRead} of {_sessions.Count} balances visible"
         totalLabel &= "   |   Oro/hora  " & If(ratesRead = 0, "—", combinedRate.ToString("N0", Globalization.CultureInfo.InvariantCulture))
         If ratesRead > 0 AndAlso ratesRead < balancesRead Then totalLabel &= $" ({ratesRead}/{balancesRead})"
         _oroSummary.Text = totalLabel
+        _previewOroSummary.Text = totalLabel
+        If Not drawDashboard Then Return
+        Dim openCount = _sessions.Count + If(manual, 1, 0)
+        _flashTimer.Enabled = _inactiveRows.Count > 0
         _acknowledgeDeath.Visible = deathCount > 0
         UpdateDashboardActions()
         _accountSummary.Text = If(openCount = 0, "No game windows open",
