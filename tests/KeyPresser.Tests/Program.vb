@@ -73,6 +73,16 @@ Friend Module Program
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
+        If args.Contains("--mana-refill") Then
+            RunWithMessageLoop(Sub()
+                                   ManaRefillSettingsChecks.Run(AddressOf Check)
+                                   ManaRefillRuntimeChecks.Run(AddressOf Check)
+                                   ManaSlotDragChecks.Run(AddressOf Check)
+                                   ManaRefillChecks.Run(AddressOf Check)
+                               End Sub)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--route-camera") Then
             RunWithMessageLoop(Sub() RouteCameraChecks.Run(AddressOf Check))
             Environment.ExitCode = If(_failures = 0, 0, 1)

@@ -308,6 +308,8 @@ Partial Public Class SimpleKeyPresserForm
         Dim previousMinutes = _expWatch.AlertMinutes.Value
         Dim previousText = If(copyText, ReadTextControls(), Nothing)
         Dim previousMobs = If(copyMobFilter, ReadMobFilterControls(), Nothing)
+        Dim previousRefill = If(selected.HasFlag(RecoveryRules.Mana), _settings.ManaRefillSnapshot(), Nothing)
+        If previousRefill IsNot Nothing Then _settings.CopyManaRefillFrom(source._settings)
         If copyMobFilter Then LoadMobFilterControls(source.ReadMobFilterControls())
         If copyText Then LoadTextControls(incomingText)
         If selected.HasFlag(RecoveryRules.Experience) Then _expWatch.AlertMinutes.Value = source._expWatch.AlertMinutes.Value
@@ -317,6 +319,7 @@ Partial Public Class SimpleKeyPresserForm
         Next
         SetRepeatRows(repeats)
         If Not SaveSettings() Then
+            If previousRefill IsNot Nothing Then _settings.CopyManaRefillFrom(previousRefill)
             If copyMobFilter Then LoadMobFilterControls(previousMobs)
             If copyText Then LoadTextControls(previousText)
             _expWatch.AlertMinutes.Value = previousMinutes
@@ -333,7 +336,10 @@ Partial Public Class SimpleKeyPresserForm
             _nextPixelCaptureAt = 0
             _manaPending = False
             If selected.HasFlag(RecoveryRules.Health) Then _healthPercent = Nothing
-            If selected.HasFlag(RecoveryRules.Mana) Then _manaPercent = Nothing
+            If selected.HasFlag(RecoveryRules.Mana) Then
+                _manaPercent = Nothing
+                ResetManaRefill()
+            End If
             If selected.HasFlag(RecoveryRules.Experience) Then
                 _expPercent = Nothing
                 _experience = New ExperienceProgress()

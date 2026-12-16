@@ -10,6 +10,9 @@ Public Class KeyPresserRule
 End Class
 
 Public Class KeyPresserSettings
+    Friend Const MinManaRefillSeconds As Integer = 5
+    Friend Const MaxManaRefillSeconds As Integer = 3600
+    Friend Const MaxManaRefillAttempts As Integer = 10
     Friend Shared ReadOnly NumberKeys As IReadOnlyList(Of String) =
         Array.AsReadOnly({"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"})
     Friend Shared ReadOnly LetterKeys As IReadOnlyList(Of String) = Array.AsReadOnly({"E", "R", "F"})
@@ -55,12 +58,31 @@ Public Class KeyPresserSettings
     Public Property DisconnectPixel As PixelTriggerRule = New PixelTriggerRule()
     Public Property HealthPixel As PixelTriggerRule = PixelTriggerRule.HealthDefault()
     Public Property ManaPixel As PixelTriggerRule = PixelTriggerRule.ManaDefault()
+    Public Property AutoRefillManaSlot As Boolean
+    Public Property ManaRefillIntervalSeconds As Integer = 10
+    Public Property ManaRefillMaxAttempts As Integer = 3
+    Public Property ManaRefillOpenInventory As Boolean = True
+    Public Property ManaRefillRestoreInventory As Boolean = True
     Public Property ExpPixel As New PixelTriggerRule()
     Public Property BuffPixel As New PixelTriggerRule With {.Key = "F", .CooldownSeconds = 5D}
     Public Property AdditionalBuffs As PixelTriggerRule() = Enumerable.Range(1, BuffIcon.MaxBuffs - 1).Select(AddressOf DefaultBuff).ToArray()
 
     Public Shared Function DefaultBuff(index As Integer) As PixelTriggerRule
         Return New PixelTriggerRule With {.Key = If(index = 0, "F", index.ToString()), .CooldownSeconds = 5D}
+    End Function
+
+    Friend Sub CopyManaRefillFrom(source As KeyPresserSettings)
+        AutoRefillManaSlot = source.AutoRefillManaSlot
+        ManaRefillIntervalSeconds = source.ManaRefillIntervalSeconds
+        ManaRefillMaxAttempts = source.ManaRefillMaxAttempts
+        ManaRefillOpenInventory = source.ManaRefillOpenInventory
+        ManaRefillRestoreInventory = source.ManaRefillRestoreInventory
+    End Sub
+
+    Friend Function ManaRefillSnapshot() As KeyPresserSettings
+        Dim snapshot As New KeyPresserSettings
+        snapshot.CopyManaRefillFrom(Me)
+        Return snapshot
     End Function
 
     Public Function BuffRules() As PixelTriggerRule()
@@ -120,6 +142,8 @@ Public Class KeyPresserSettings
         If ManaPixel Is Nothing Then ManaPixel = PixelTriggerRule.ManaDefault()
         HealthPixel.Normalize(PixelTriggerRule.HealthDefault())
         ManaPixel.Normalize(PixelTriggerRule.ManaDefault())
+        ManaRefillIntervalSeconds = Math.Clamp(ManaRefillIntervalSeconds, MinManaRefillSeconds, MaxManaRefillSeconds)
+        ManaRefillMaxAttempts = Math.Clamp(ManaRefillMaxAttempts, 1, MaxManaRefillAttempts)
         If ExpPixel Is Nothing Then ExpPixel = New PixelTriggerRule()
         ExpPixel.Normalize(New PixelTriggerRule())
         ExpPixel.Enabled = False

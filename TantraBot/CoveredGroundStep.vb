@@ -129,7 +129,8 @@ Partial Friend NotInheritable Class MapNavigator
                 If origin = ShambalaPortalReader.Bounds.Location AndAlso
                     (sample.Portal = PortalView.Destination OrElse sample.Portal = PortalView.MapOverlap) Then Continue For
                 If (Not sample.MapPanel.IsEmpty AndAlso origin = sample.MapPanel.Location) OrElse
-                    (Not sample.Inventory.IsEmpty AndAlso origin = sample.Inventory.Location) Then Continue For
+                    (Not sample.Inventory.IsEmpty AndAlso origin = sample.Inventory.Location) OrElse
+                    (Not sample.ExtraInventory.IsEmpty AndAlso origin = sample.ExtraInventory.Location) Then Continue For
                 Dim notice = GameNoticeBounds(frame, origin)
                 If notice.IsEmpty Then
                     If IsParkedMapHeader(frame, sample, origin) Then Continue For

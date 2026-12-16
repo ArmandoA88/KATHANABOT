@@ -13,6 +13,11 @@ Public NotInheritable Class ProfileBackup
     <JsonRequired> Public Property Health As PixelTriggerRule
     <JsonRequired> Public Property Critical As PixelTriggerRule
     <JsonRequired> Public Property Mana As PixelTriggerRule
+    Public Property AutoRefillManaSlot As Boolean
+    Public Property ManaRefillIntervalSeconds As Integer = 10
+    Public Property ManaRefillMaxAttempts As Integer = 3
+    Public Property ManaRefillOpenInventory As Boolean = True
+    Public Property ManaRefillRestoreInventory As Boolean = True
     Public Property Exp As PixelTriggerRule
     Public Property Buff As PixelTriggerRule
     Public Property AdditionalBuffs As PixelTriggerRule()
@@ -24,6 +29,11 @@ Public NotInheritable Class ProfileBackup
     Public Shared Sub Export(path As String, settings As KeyPresserSettings)
         Dim backup As New ProfileBackup With {
             .AutoRespawn = settings.AutoRespawn, .MobFilter = settings.MobFilter,
+            .AutoRefillManaSlot = settings.AutoRefillManaSlot,
+            .ManaRefillIntervalSeconds = settings.ManaRefillIntervalSeconds,
+            .ManaRefillMaxAttempts = settings.ManaRefillMaxAttempts,
+            .ManaRefillOpenInventory = settings.ManaRefillOpenInventory,
+            .ManaRefillRestoreInventory = settings.ManaRefillRestoreInventory,
             .Nickname = settings.Nickname, .Rules = settings.Rules, .Health = settings.HealthPixel, .Buff = settings.BuffPixel, .NoProgressMinutes = settings.NoProgressMinutes, .TextWatch = settings.TextWatch,
             .Critical = settings.CriticalPixel, .Mana = settings.ManaPixel, .Exp = settings.ExpPixel, .Disconnect = settings.DisconnectPixel, .AdditionalBuffs = settings.AdditionalBuffs
         }
@@ -43,6 +53,11 @@ Public NotInheritable Class ProfileBackup
             Throw New InvalidDataException($"Choose a {BotName} profile backup.")
         End If
         Dim profile As New KeyPresserSettings With {
+            .AutoRefillManaSlot = backup.AutoRefillManaSlot,
+            .ManaRefillIntervalSeconds = backup.ManaRefillIntervalSeconds,
+            .ManaRefillMaxAttempts = backup.ManaRefillMaxAttempts,
+            .ManaRefillOpenInventory = backup.ManaRefillOpenInventory,
+            .ManaRefillRestoreInventory = backup.ManaRefillRestoreInventory,
             .Nickname = backup.Nickname, .Rules = backup.Rules, .HealthPixel = backup.Health, .BuffPixel = backup.Buff, .NoProgressMinutes = backup.NoProgressMinutes, .TextWatch = backup.TextWatch,
             .CriticalPixel = backup.Critical, .ManaPixel = backup.Mana, .ExpPixel = backup.Exp, .DisconnectPixel = backup.Disconnect, .AdditionalBuffs = backup.AdditionalBuffs
         }
@@ -54,6 +69,7 @@ Public NotInheritable Class ProfileBackup
         settings.HealthPixel = profile.HealthPixel
         settings.CriticalPixel = profile.CriticalPixel
         settings.ManaPixel = profile.ManaPixel
+        settings.CopyManaRefillFrom(profile)
         settings.ExpPixel = profile.ExpPixel
         settings.BuffPixel = profile.BuffPixel
         settings.AdditionalBuffs = profile.AdditionalBuffs

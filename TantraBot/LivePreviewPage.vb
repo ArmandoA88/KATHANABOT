@@ -30,6 +30,7 @@ Friend NotInheritable Class LivePreviewPage
     Private _closed As Boolean
     Private _watchWheel As Boolean
     Friend Event TargetSelectionChanged(slot As Long)
+    Friend PointerBusy As Func(Of Long, Boolean)
 
     Friend Sub New(activate As Action(Of Long), save As Action)
         MyBase.New("Live preview")
@@ -116,7 +117,7 @@ Friend NotInheritable Class LivePreviewPage
         For i = 0 To count - 1
             Dim game = _games(start + i)
             If i >= _cards.Count OrElse Not _cards(i).Matches(game) Then
-                Dim card As New PreviewTile(game)
+                Dim card As New PreviewTile(game) With {.PointerBusy = PointerBusy}
                 AddHandler card.DoubleClick, AddressOf OpenGame
                 AddHandler card.InputChanged, AddressOf UpdateInput
                 AddHandler card.TargetSelectionChanged, Sub(slot) RaiseEvent TargetSelectionChanged(slot)
@@ -348,6 +349,7 @@ Friend NotInheritable Class LivePreviewPage
         ' Limit simultaneous full-client transfers, including while paging.
         Private Shared ReadOnly Readers As New SemaphoreSlim(2)
         Friend ReadOnly Slot As Long
+        Friend PointerBusy As Func(Of Long, Boolean)
         Private ReadOnly _pid As Integer
         Private ReadOnly _started As Long
         Private ReadOnly _hwnd As IntPtr
@@ -599,6 +601,8 @@ Friend NotInheritable Class LivePreviewPage
         End Function
 
         Friend Sub ForwardPointer(msg As Integer, wp As IntPtr, local As Drawing.Point)
+            ' A drag can begin and end between dashboard refreshes.
+            If PointerBusy IsNot Nothing AndAlso PointerBusy(Slot) Then Return
             Dim image = ImageBounds
             Dim inside = image.Contains(local)
             Dim down = msg = PreviewInput.LeftDown OrElse msg = PreviewInput.RightDown OrElse msg = PreviewInput.MiddleDown

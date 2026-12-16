@@ -933,6 +933,9 @@ Partial Public Class SimpleKeyPresserForm
                 If game._experience.StallAlertVisible AndAlso status = "Running" Then status = "No EXP"
             End If
             Dim notes = If(game?.DashboardTextNotice(), "")
+            If game IsNot Nothing AndAlso game._manaRefillNotice <> "" Then
+                notes = String.Join(" · ", {game._manaRefillNotice, notes}.Where(Function(part) part <> ""))
+            End If
             If game Is Nothing Then
                 notes = MissingStatus(slot, dashboardNow)
                 If notes <> "" Then status = If(_previousVersionSlots.ContainsKey(slot), "Old version", "Reopening")

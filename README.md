@@ -48,6 +48,10 @@ For automatic healing and mana, select **Auto heal / mana**:
 
 The detector checks about five times per second. Three readings below the start threshold trigger recovery. The key repeats at its cooldown until the bar reaches the recovery target. Keys assigned to enabled recovery rules are excluded from unconditional repeating. If both checks share a key, one successful send starts both cooldowns.
 
+**Refill mana slot 10 automatically** is optional. Stop the numbered game tab, enable **Mana / blue bar** with key **0**, then open **Mana refill…**, check **Auto refill mana slot 10** and save. Start that tab again. **Match to tabs… → Mana** also copies the refill settings. This feature uses the 1024×768 game client with the numbered skill bar on the left. Keep the game unminimized and the inventory grid and character name unobstructed.
+
+The bot checks every 10 seconds by default and checks sooner after repeated mana key presses without a detected increase. Three readings must show an empty slot. The bot can open inventory with **I**, find the upright blue bottle in either visible inventory grid, drag it to **10** and verify the result. It leaves other shortcuts alone and closes the inventory only if it opened it. The Dashboard shows a warning if no matching bottle is visible or the attempt limit is reached. After three failed drags by default, replace the bottle manually or stop and start that tab to retry.
+
 With **Send keys in the background** enabled, auto heal and mana keep checking while you use another app, even when it fully covers the game. MANCO-BOT reads visible points directly. For covered points it samples the selected window through Windows Graphics Capture. Both bars share one capture session, and the game keeps its focus state. Leave the game open and unminimized. If the game stops providing readable frames, the affected checks wait until frames resume. Background window capture requires Windows 10 version 1903 or later.
 
 Saved single-pixel recovery rules keep working until you mark an area for that rule. The reconnect alert still uses a single pixel from the disconnect screen.

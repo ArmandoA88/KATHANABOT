@@ -88,6 +88,16 @@ Friend Module PreviewInputChecks
             Dim box = a.ImageBounds
             Dim origin As New Point(box.X + box.Width \ 4, box.Y + box.Height \ 3)
             Dim finish As New Point(box.X + 3 * box.Width \ 4, box.Y + 2 * box.Height \ 3)
+            Dim busy = True
+            a.PointerBusy = Function(slot) busy AndAlso slot = 1
+            Pointer(a, MoveMouse, 0, origin)
+            Pointer(a, &H201, 1, origin)
+            Pointer(a, &H202, 0, origin)
+            Pointer(a, Wheel, 120 << 16, origin)
+            Application.DoEvents()
+            check(first.Received.Count = 0 AndAlso Not a.Capture AndAlso Not a.Controlling,
+                  "Preview input cannot interrupt a mana drag between dashboard updates")
+            busy = False
             For Each margin In {New Point(box.Left \ 2, origin.Y), New Point(origin.X, a.Height - 5)}
                 Pointer(a, MoveMouse, 0, margin)
                 Pointer(a, &H201, 1, margin)

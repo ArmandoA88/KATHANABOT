@@ -51,6 +51,10 @@
     <Compile Include="GameWindowTabs.vb" />
     <Compile Include="GameTaskbarAlerts.vb" />
     <Compile Include="AccountTools.vb" />
+    <Compile Include="ManaRefillControls.vb" />
+    <Compile Include="ManaSlotReader.vb" />
+    <Compile Include="ManaSlotDrag.vb" />
+    <Compile Include="ManaRefill.vb" />
     <Compile Include="MultiCharacterControls.vb" />
     <Compile Include="LivePreviewPage.vb" />
     <Compile Include="PreviewInput.vb" />

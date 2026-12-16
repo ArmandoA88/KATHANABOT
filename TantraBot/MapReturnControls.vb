@@ -531,6 +531,7 @@ Partial Friend NotInheritable Class MapNavigator
         Public Portal As PortalView
         Public NoticePanels As New List(Of Rectangle)
         Public Inventory As Rectangle
+        Public ExtraInventory As Rectangle
         Public MapPanel As Rectangle
         Public CoordinateStrip As Rectangle
         Public CapturedAt As Long
