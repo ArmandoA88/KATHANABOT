@@ -178,7 +178,8 @@ Partial Friend NotInheritable Class MapNavigator
                 Environment.TickCount64 - _farmSampleAt > FreshFarmSampleMs Then Return False
             If _recordingCharacter Is Nothing OrElse Not String.Equals(_farmOwner, _recordingCharacter(), StringComparison.Ordinal) Then Return False
             Dim map = _returnPlan.ForMap(_farmMap)
-            Return map IsNot Nothing AndAlso Distance(_farmDraft.First(), _farmDraft.Last()) > map.SpawnRadius + map.FarmRadius
+            ' Saving a shorter walk clamps the start area to fit, down to one unit.
+            Return map IsNot Nothing AndAlso Distance(_farmDraft.First(), _farmDraft.Last()) > 1 + map.FarmRadius
         End Get
     End Property
 

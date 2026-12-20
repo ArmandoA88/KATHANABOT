@@ -8,7 +8,8 @@ Partial Friend NotInheritable Class MapNavigator
     Private Const CameraStartY As Integer = 96
     Private Const CameraTravel As Integer = 400
     Private Const ZoomInNotches As Integer = 32
-    Private Const ZoomOutNotches As Integer = 5
+    ' Leave more ground visible around the character for the first movement click.
+    Private Const ZoomOutNotches As Integer = 8
 
     Private Shared Function CameraColumn(sample As NavigationReading) As Integer?
         ' Stay above chat and away from the side hotbars. Check the entire

@@ -47,10 +47,10 @@ Friend Module MandaraRoadChecks
     Private Sub CheckTownReturn(check As Action(Of Boolean, String), path As ReturnMap)
         Dim live = FarmRoadSteering.ForRoute(Owner, RespawnPlan.BuiltInMap, path)
         Dim start As New Point(492, 187), moved As New Point(489, 184)
-        check(live.Choose(start, Panel).Equals(New Point(502, 321)), "The Mandara camera probe clears the right map")
+        check(live.Choose(start, Panel).Equals(New Point(492, 245)), "The doubled Mandara camera probe clears the right map")
         live.Observe(start, moved)
         Dim correction = live.Choose(moved, Panel, canExpose:=True)
-        check(correction.Equals(New Point(576, 311)) AndAlso Not live.Passed(moved, New Point(496, 174)),
+        check(correction.Equals(New Point(605, 273)) AndAlso Not live.Passed(moved, New Point(496, 174)),
               "The measured Mandara probe corrects toward the road before clearing the first turn")
         check(live.StepStatus.Contains("Rejoining the road"), "Mandara explains its correction toward the road")
         live.Observe(moved, New Point(489, 178))
@@ -95,15 +95,15 @@ Friend Module MandaraRoadChecks
         For Each marker In {Owner, FarmRoadSteering.SharedRoad}
             plan.MandaraRoadOwner = marker
             For Each character In {Owner, "xBLASTx"}
-                For Each position In {path.Route.First(), New Point(494, 190), New Point(492, 187), New Point(494, 200)}
+                For Each position In {path.Route.First(), New Point(494, 190), New Point(492, 187), New Point(494, 200), New Point(494, 236)}
                     Dim state As New RespawnState
                     state.AwaitOrdinaryRespawn(character, 1000)
                     Dim first = state.Observe(plan, 1100, character, 90, False, position)
                     Dim repeated = state.Observe(plan, 1200, character, 90, False, position, capturedAt:=1100)
                     Dim second = state.Observe(plan, 1250, character, 90, False, position)
                     check(first = RespawnAction.None AndAlso repeated = RespawnAction.None AndAlso
-                          second = If(position.Y = 200, RespawnAction.WaitForSavedSpawn, RespawnAction.StartRoute),
-                          $"Mandara ({marker}) verifies two readings and limits the alternate spawn for {character} at {position}")
+                          second = If(position.Y = 236, RespawnAction.WaitForSavedSpawn, RespawnAction.StartRoute),
+                          $"Mandara ({marker}) verifies two readings and limits the distance to the nearest breadcrumb for {character} at {position}")
                 Next
             Next
         Next

@@ -148,11 +148,11 @@ Friend Module ReturnCheckpointChecks
                 Observe(nav, current, stamp, map)
                 check(nav.WaitingForWaypoint AndAlso nav.BlocksCombat, $"One captured frame cannot release the first waypoint ({scenario})")
                 Observe(nav, current, stamp + 100, map)
-                If scenario = "legacy" Then
+                If scenario = "legacy" OrElse scenario = "mouse hold" Then
                     Dim pending = DirectCast(GetType(MapNavigator).GetField("_targets", Flags).GetValue(nav), Queue(Of Point))
                     check(nav.ReturningToFarm AndAlso pending.Peek() = path.Route.First() AndAlso
                           ReturnCheckpoint.Load(fileName).Revision = ReturnCheckpoint.Signature(path),
-                          "A verified legacy key stall retries the first point by mouse and saves the new mode")
+                          $"A verified {scenario} stall retries the first point by mouse and saves the new mode")
                 Else
                     check(nav.WaitingForWaypoint AndAlso nav.BlocksCombat, $"First waypoint retains its hold ({scenario})")
                 End If

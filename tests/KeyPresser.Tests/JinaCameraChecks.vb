@@ -83,7 +83,7 @@ Friend Module JinaCameraChecks
         Dim first = steering.Choose(stuck, Panel, hud, {notice}, canExpose:=True)
         steering.Observe(stuck, alongWall)
         Dim correction = steering.Choose(alongWall, Panel, hud, {notice}, canExpose:=True)
-        check(first.Equals(New Point(499, 293)) AndAlso correction.HasValue AndAlso Panel.Contains(correction.Value) AndAlso
+        check(first.Equals(New Point(486, 189)) AndAlso correction.HasValue AndAlso Panel.Contains(correction.Value) AndAlso
               Landing(alongWall, correction.Value, Math.PI).Y < alongWall.Y,
               "At 327/829 the measured reverse view requests a correction behind the map, away from the wall")
 

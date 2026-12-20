@@ -57,9 +57,9 @@ Friend NotInheritable Class ShambalaSteering
         If _leg = 0 Then Return False
         ' Each walk starts with a fresh orientation probe. Its first step
         ' can take an already verified character farther from the road.
-        Dim limit = 12
-        If _leg = 1 Then limit = Math.Max(limit, _spawnRadius + 8)
-        If _checkpoints(_leg - 1) = ShambalaRoute.Landing Then limit = ShambalaRoute.LandingRadius + 8
+        Dim limit = If(_townDetourY.HasValue, 16, 12)
+        If _leg = 1 Then limit = Math.Max(limit, _spawnRadius + 12)
+        If _checkpoints(_leg - 1) = ShambalaRoute.Landing Then limit = ShambalaRoute.LandingRadius + 12
         Return DistanceToLeg(p) <= limit
     End Function
 
@@ -83,16 +83,18 @@ Friend NotInheritable Class ShambalaSteering
     ' building until the checkpoint instead of immediately turning into it again.
     Private Sub WidenTownDetour(current As MapPoint)
         Dim side = If(_townDetourY.GetValueOrDefault(current.Y) < Spawn.Y, -1, 1)
-        Dim offset = Math.Max(4, Math.Abs(current.Y - Spawn.Y))
+        Dim offset = Math.Max(9, Math.Abs(current.Y - Spawn.Y))
         If _townDetourY.HasValue Then
             offset = Math.Abs(_townDetourY.Value - Spawn.Y)
-            If Math.Abs(current.Y - _townDetourY.Value) <= 1 Then offset += 3
+            ' A wider step may land beyond the requested shoulder. A blocked
+            ' crossing there needs a wider lane instead of another inward turn.
+            If (current.Y - Spawn.Y) * side >= offset - 1 Then offset += 3
         ElseIf _round Mod 2 = 1 Then
             side = -side
         End If
         If offset > 10 Then
             side = -side
-            offset = 4
+            offset = 9
         End If
         _townDetourY = Spawn.Y + side * offset
     End Sub
@@ -130,6 +132,11 @@ Friend NotInheritable Class ShambalaSteering
             current.X > _checkpoints(_leg).X Then WidenTownDetour(current)
     End Sub
 
+    Protected Overrides Function ApproachTarget(current As MapPoint) As MapPoint?
+        If _townDetourY.HasValue AndAlso current.X > LegTarget.X Then Return Nothing
+        Return LegTarget
+    End Function
+
     Protected Overrides Function GroundChoices(current As MapPoint, mapPanel As Rectangle, hud As Rectangle) As List(Of (Click As MapPoint, Action As String))
         If current = _checkpoints(_leg) Then Return Nothing
         Dim choices As New List(Of (Click As MapPoint, Action As String))
@@ -155,11 +162,11 @@ Friend NotInheritable Class ShambalaSteering
         If _townDetourY.HasValue Then
             Dim lane = _townDetourY.Value
             Dim joinX = target.X - 2
-            If current.X < target.X Then
-                stepToPoint(New MapPoint(joinX, target.Y), 7, "Rejoining the town road")
+            If current.X <= target.X Then
+                stepToPoint(target, 10, "Rejoining the town road")
             Else
-                If Math.Abs(current.Y - lane) > 1 Then
-                    stepToPoint(New MapPoint(current.X, lane), 5, "Stepping aside in town")
+                If (current.Y - Spawn.Y) * Math.Sign(lane - Spawn.Y) < 8 Then
+                    stepToPoint(New MapPoint(current.X, lane), 8, "Stepping aside in town")
                     stepToPoint(New MapPoint(current.X + 3, lane), 5, "Backing up in town")
                     stepToPoint(New MapPoint(current.X - 3, lane), 5, "Trying a diagonal step")
                 End If

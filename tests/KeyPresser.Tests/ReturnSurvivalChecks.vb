@@ -63,8 +63,9 @@ Friend Module ReturnSurvivalChecks
             state.Phase = RespawnPhase.AwaitSpawn AndAlso state.FollowingOrdinaryRespawn,
             "Auto-respawn off waits for the player even while rejoining a waypoint")
         state.Observe(plan, 600, "Hero", 20, False, Farm, autoRespawn:=False)
-        check(state.Observe(plan, 700, "Hero", 20, False, Farm, autoRespawn:=False) = RespawnAction.WaitForSavedSpawn,
-            "A manual respawn outside the saved radius cannot restart travel")
+        check(state.Observe(plan, 700, "Hero", 20, False, Farm, autoRespawn:=False) = RespawnAction.StartRoute AndAlso
+              state.Phase = RespawnPhase.Walking,
+            "A manual respawn already at the farm can join there and still requires arrival confirmation")
         state = Walking(plan)
         state.Observe(plan, 400, "Hero", 0, True, Nothing)
         check(state.Observe(plan, 500, "Other", 0, True, Nothing) = RespawnAction.None AndAlso state.Phase = RespawnPhase.Paused,

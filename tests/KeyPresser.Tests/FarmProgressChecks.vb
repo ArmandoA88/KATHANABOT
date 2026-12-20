@@ -79,7 +79,7 @@ Friend Module FarmProgressChecks
             Dim initial = game.Clock - 20001
             watch.Check(game.Remaining.First(), game.Remaining.Length, initial, Spawn, initial)
             game.Observe(Spawn, map:=Jina)
-            check(game.CameraReleases = 2 AndAlso game.ZoomOutCount = 10 AndAlso game.Clicks = 0,
+            check(game.CameraReleases = 2 AndAlso game.ZoomOutCount = 2 * ExpectedFarmZoomOut AndAlso game.Clicks = 0,
                   "A verified 20s stall triggers another tilt and zoom before movement")
             game.Observe(Spawn, map:=Jina)
             check(game.CameraReleases = 2 AndAlso game.Clicks = 1, "The same stall does not keep repeating the camera setup")

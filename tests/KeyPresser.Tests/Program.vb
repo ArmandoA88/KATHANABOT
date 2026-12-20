@@ -84,6 +84,17 @@ Friend Module Program
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
+        If args.Contains("--farm-ground") Then
+            ShortStepChecks.Run(AddressOf Check)
+            GroundSteeringChecks.Run(AddressOf Check)
+            RoadRecoveryChecks.Run(AddressOf Check)
+            JinaRoadChecks.Run(AddressOf Check)
+            JinaCameraChecks.Run(AddressOf Check)
+            MandaraRoadChecks.Run(AddressOf Check)
+            ShambalaSteeringChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--route-camera") Then
             RunWithMessageLoop(Sub() RouteCameraChecks.Run(AddressOf Check))
             Environment.ExitCode = If(_failures = 0, 0, 1)
@@ -185,6 +196,17 @@ Friend Module Program
             ReturnInventoryChecks.Run(AddressOf Check)
             ReturnInventoryRecoveryChecks.Run(AddressOf Check)
             CoveredGroundStepChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--breadcrumb-join") Then
+            BreadcrumbRoadChecks.Run(AddressOf Check)
+            BreadcrumbJoinChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--spawn-approach") Then
+            SpawnApproachChecks.Run(AddressOf Check)
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If

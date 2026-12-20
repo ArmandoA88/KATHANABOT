@@ -6,6 +6,38 @@ Friend Module GroundSteeringChecks
         Dim origin As New Point(100, 100), target As New Point(116, 100)
         Dim steering As New MapGroundSteering()
         Dim first = steering.Choose(origin, target, Nothing).Value
+        Dim farm As New MapGroundSteering(farmRoute:=True)
+        Dim feet As New Point(512, 397)
+        Dim east = farm.Choose(origin, target, Nothing).Value
+        Dim west = farm.NextWestProbe(New Point(337, 824), New Point(319, 819), knownMapCamera:=True)
+        check(first = New Point(420, 405) AndAlso east = New Point(328, 413) AndAlso
+              RespawnPlan.Distance(feet, east) >= 2 * RespawnPlan.Distance(feet, first),
+              "A recorded farm walk doubles the eastbound offset without changing ordinary navigation")
+        check(west.HasValue AndAlso west.Value = New Point(668, 199),
+              "The Jina spawn probe doubles the offset from the character in both axes")
+        Dim pixels As New List(Of Point)
+        Dim blocked = farm.Choose(origin, target, Function(p)
+                                                      pixels.Add(p)
+                                                      Return True
+                                                  End Function)
+        check(Not blocked.HasValue AndAlso pixels.Contains(east) AndAlso pixels.Contains(west.GetValueOrDefault()) AndAlso
+              pixels.All(Function(p) RespawnPlan.Distance(p, feet) >= 80 AndAlso p.Y <= 616 AndAlso
+                                     (p.X >= 412 OrElse p.Y < 502)),
+              "Panel checks see the final farm pixels, clear of the character, chat and hotkeys")
+        Dim reference As New List(Of Point)
+        steering.Choose(origin, target, Function(p)
+                                            reference.Add(p)
+                                            Return True
+                                        End Function)
+        check(reference.All(Function(p)
+                                Dim projected = FarmGround.DoubleOffset(p)
+                                Return RespawnPlan.Distance(projected, feet) >= 2 * RespawnPlan.Distance(p, feet) AndAlso
+                                       pixels.Contains(projected) = FarmGround.Clear(projected)
+                            End Function),
+              "All standard farm offsets at least double, and unsafe projected pixels are excluded")
+        check(farm.PreferredForLeg(origin, target, Nothing).GetValueOrDefault() = east,
+              "Map placement uses the same enlarged click as the recorded walk")
+        CheckFarmRetryBudget(check)
         check(steering.StepStatus(first).Contains("new direction"), "The first ground click explains that the direction is untested")
         steering.Sent(first)
         steering.Observe(origin, origin)
@@ -77,6 +109,76 @@ Friend Module GroundSteeringChecks
         check(correction.HasValue AndAlso correction.Value = wideLeft AndAlso opposite.HasValue AndAlso opposite.Value = wideRight,
               "The wider upper-left and upper-right ground clicks give the gate approach a correction when nearby ground is obstructed")
         CheckNarrowRoad(check)
+    End Sub
+
+    Private Sub CheckFarmRetryBudget(check As Action(Of Boolean, String))
+        Dim start As New Point(337, 824), target As New Point(319, 819)
+        Dim farm As New MapGroundSteering(farmRoute:=True)
+        Dim clicks As New List(Of Point)
+        For attempt = 1 To 11
+            Dim aim = farm.Choose(start, target, Nothing)
+            If Not aim.HasValue Then Exit For
+            clicks.Add(aim.Value)
+            farm.Sent(aim.Value)
+            farm.Observe(start, start)
+        Next
+        check(clicks.Count = 10 AndAlso clicks.Distinct().Count() = 10 AndAlso clicks.All(Function(p) FarmGround.Clear(p)) AndAlso
+              farm.FarmAttemptsExhausted AndAlso farm.StepStatus(Nothing).Contains("10 ground clicks"),
+              "A stationary Jina return tries ten distinct exposed farm pixels before reporting ten failed clicks")
+
+        Dim west = FarmGround.DoubleOffset(New Point(603, 405)), alternate = FarmGround.DoubleOffset(New Point(641, 399))
+        Dim onlyTwo As Func(Of Point, Boolean) = Function(p) p <> west AndAlso p <> alternate
+        farm = New MapGroundSteering(farmRoute:=True)
+        clicks.Clear()
+        For attempt = 1 To 11
+            Dim aim = farm.Choose(start, target, onlyTwo)
+            If Not aim.HasValue Then Exit For
+            clicks.Add(aim.Value)
+            If attempt = 3 Then
+                Dim covered = farm.Choose(start, target, Function(p) True)
+                check(Not covered.HasValue AndAlso farm.StepStatus(Nothing).Contains("covers all") AndAlso
+                      farm.Choose(start, target, Function(p) p <> clicks(1)).Equals(clicks(1)),
+                      "A newly covered direction is skipped and a fully covered view sends no retry")
+                For frame = 1 To 12
+                    farm.Choose(start, target, onlyTwo)
+                    farm.PreferredForLeg(start, target, onlyTwo)
+                    farm.Observe(start, start)
+                Next
+                farm.GroundExposed()
+            End If
+            farm.Sent(aim.Value)
+            farm.Observe(start, start)
+        Next
+        check(clicks.Count = 10 AndAlso clicks.Distinct().Count() = 2 AndAlso
+              clicks.All(Function(p) Not onlyTwo(p)) AndAlso clicks.Skip(2).SequenceEqual(clicks.Take(8)) AndAlso
+              farm.FarmAttemptsExhausted,
+              "Two visible directions alternate for ten actual failed clicks despite extra frames, map movement and planning")
+        check(Not farm.NextWestProbe(start, target, knownMapCamera:=True).HasValue AndAlso
+              Not farm.RoadTakeoff(start, target, west, onlyTwo).HasValue AndAlso
+              Not farm.CorrectionBehindMap(start, target, Function(p) True).HasValue,
+              "A west probe or map correction cannot bypass the exhausted click budget")
+
+        farm = New MapGroundSteering(farmRoute:=True)
+        farm.StartLeg(start, target)
+        Dim trial = farm.NextWestProbe(start, target, knownMapCamera:=True).Value
+        farm.Sent(trial)
+        farm.Observe(start, start)
+        For attempt = 2 To 9
+            Dim aim = farm.Choose(start, target, onlyTwo)
+            If Not aim.HasValue Then Exit For
+            farm.Sent(aim.Value)
+            farm.Observe(start, start)
+        Next
+        Dim tenth = farm.Choose(start, target, onlyTwo)
+        check(tenth.HasValue AndAlso farm.StepStatus(tenth).Contains("retry 9"),
+              "An opening west probe counts even before normal steering estimates the first step")
+        If Not tenth.HasValue Then Return
+        farm.Sent(tenth.Value)
+        Dim advanced As New Point(333, 823)
+        farm.Observe(start, advanced)
+        Dim nextAim = farm.Choose(advanced, target, onlyTwo)
+        check(nextAim.HasValue AndAlso Not farm.FarmAttemptsExhausted AndAlso Not farm.StepStatus(nextAim).Contains("retry"),
+              "Confirmed movement toward the waypoint on the tenth click resets the farm retry budget")
     End Sub
 
     Private Sub CheckNarrowRoad(check As Action(Of Boolean, String))

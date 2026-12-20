@@ -56,6 +56,7 @@ Friend Class PromptPattern
 End Class
 
 Friend Class ReturnMap
+    Friend Const DefaultSpawnRadius As Integer = 60
     Friend Const DefaultFarmRadius As Integer = 7
     Public Property Landmark As PromptPattern
     Public Property Route As List(Of MapPoint) = New List(Of MapPoint)
@@ -65,7 +66,12 @@ Friend Class ReturnMap
     Public Property RoadOwner As String
     <System.Text.Json.Serialization.JsonIgnore(Condition:=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)>
     Public Property HasManualGaps As Boolean
+    ' Combined legacy profiles can omit this field, including very short walks.
+    ' New recordings and shared roads use DefaultSpawnRadius.
     Public Property SpawnRadius As Integer = 4
+    ' In-memory only. A checkpoint from before the shared spawn upgrade must
+    ' still match every other part of this exact route.
+    Friend Property PreviousSpawnRadius As Integer?
     Public Property FarmRadius As Integer = DefaultFarmRadius
     ' Preserve the legacy field when saving old route files. Arrival only requires positive HP.
     Public Property ResumeHp As Integer?
@@ -78,15 +84,15 @@ Friend Class ReturnMap
     End Function
 
     Friend Function MaxSpawnRadius(Optional mapName As String = Nothing) As Integer
-        If String.Equals(mapName, RespawnPlan.JinaMap, StringComparison.OrdinalIgnoreCase) Then Return JinaRoute.MaxSpawnRadius
-        If (mapName Is Nothing OrElse mapName = ShambalaRoute.MapName) AndAlso ShambalaRoute.IsRecorded(Me) Then
-            Return ShambalaRoute.TownSpawnRadius
-        End If
-        Return 15
+        If Route Is Nothing OrElse Route.Count < 2 Then Return DefaultSpawnRadius
+        ' Both circles include their boundary, so their radii must sum to strictly
+        ' less than the distance. Preserve the farm radius on shorter recordings.
+        Dim separation = RespawnPlan.Distance(Route.First(), Route.Last())
+        Return CInt(Math.Clamp(Math.Ceiling(separation) - FarmRadius - 1, 1.0, CDbl(DefaultSpawnRadius)))
     End Function
 
     Public Function HasRoute(Optional mapName As String = Nothing) As Boolean
-        If Route Is Nothing OrElse Route.Count < 2 OrElse SpawnRadius < 1 OrElse SpawnRadius > MaxSpawnRadius(mapName) OrElse FarmRadius < 1 OrElse FarmRadius > 15 OrElse
+        If Route Is Nothing OrElse Route.Count < 2 OrElse SpawnRadius < 1 OrElse SpawnRadius > DefaultSpawnRadius OrElse FarmRadius < 1 OrElse FarmRadius > 15 OrElse
             Route.Any(Function(p) p.X < 0 OrElse p.Y < 0 OrElse p.X > 9999 OrElse p.Y > 9999) Then Return False
         Return RespawnPlan.Distance(Route.First(), Route.Last()) > SpawnRadius + FarmRadius AndAlso
             (HasManualGaps OrElse Not ContainsManualGap(Route))
@@ -97,6 +103,14 @@ Friend Class ReturnMap
     Friend Function AtSpawn(character As String, mapName As String, position As MapPoint) As Boolean
         Return HasRoute(mapName) AndAlso (RespawnPlan.Distance(position, Route.First()) <= SpawnRadius OrElse
             FarmRoadSteering.AtMandaraApproach(character, mapName, Me, position))
+    End Function
+
+    Friend Function FindStart(character As String, mapName As String, position As MapPoint) As FarmRouteJoin
+        If Not HasRoute(mapName) Then Return Nothing
+        Dim start = FarmRouteJoin.Find(Me, position)
+        ' A deliberately reduced spawn radius still applies at the first point.
+        If start IsNot Nothing AndAlso start.Index = 0 AndAlso Not AtSpawn(character, mapName, position) Then Return Nothing
+        Return start
     End Function
 
     Friend Function AtFarm(position As MapPoint) As Boolean
@@ -125,17 +139,19 @@ Friend Class ReturnMap
         Return (position.X - start.X - t * dx) ^ 2 + (position.Y - start.Y - t * dy) ^ 2 <= 3 * 3
     End Function
 
-    Friend Function WalkingWaypoints() As List(Of MapPoint)
-        If ShambalaRoute.IsRecorded(Me) Then Return ShambalaRoute.Waypoints()
+    Friend Function WalkingWaypoints(Optional breadcrumbIndices As List(Of Integer) = Nothing) As List(Of MapPoint)
+        If ShambalaRoute.IsRecorded(Me) Then Return ShambalaRoute.Waypoints(breadcrumbIndices)
         Dim turns As New List(Of MapPoint)
         If Route Is Nothing OrElse Route.Count = 0 Then Return turns
         turns.Add(Route(0))
+        breadcrumbIndices?.Add(0)
         Dim start = 0
         While start < Route.Count - 1
             Dim finish = start + 1
             ' Keep two observed endpoints across a gap. Replay waits for the far endpoint.
             If IsManualGap(Route(start), Route(finish)) Then
                 turns.Add(Route(finish))
+                breadcrumbIndices?.Add(finish)
                 start = finish
                 Continue While
             End If
@@ -168,8 +184,10 @@ Friend Class ReturnMap
             If RespawnPlan.Distance(Route(start), Route(finish)) > 25 Then
                 ' Valid legacy routes allow adjacent samples up to 30 units apart.
                 turns.Add(New MapPoint(CInt((Route(start).X + Route(finish).X) / 2.0), CInt((Route(start).Y + Route(finish).Y) / 2.0)))
+                breadcrumbIndices?.Add(-1)
             End If
             turns.Add(Route(finish))
+            breadcrumbIndices?.Add(finish)
             start = finish
         End While
         Return turns
@@ -309,6 +327,7 @@ Friend Enum RespawnAction
     OfferRecording
     WaitForSavedSpawn
     ReachedWaypoint
+    RejoinRoute
 End Enum
 
 Friend Class RespawnState
@@ -340,6 +359,8 @@ Friend Class RespawnState
     Private _heldWaypoint As MapPoint
     Private _heldWaypointRadius As Double
     Private _heldNearFarm As Boolean
+    Private _heldIndex As Integer = -1
+    Friend Property RouteEntry As FarmRouteJoin
     Private _restartOrigin As MapPoint?
     Public Property ActiveRoute As ReturnMap
     Public Property ActiveMap As String = ""
@@ -412,13 +433,15 @@ Friend Class RespawnState
     End Sub
 
     Friend Sub WaitForWaypoint(waypoint As MapPoint, radius As Double, now As Long, Optional restartOrigin As MapPoint? = Nothing,
-                               Optional reason As String = "", Optional includeFarm As Boolean = False)
+                               Optional reason As String = "", Optional includeFarm As Boolean = False, Optional rejoinIndex As Integer = -1)
+        _heldIndex = rejoinIndex
         _heldWaypoint = waypoint
         _heldWaypointRadius = radius
         _heldNearFarm = includeFarm
         _restartOrigin = restartOrigin
         _lastVerificationAt = now
         _holdNotice = $"Walk {_identity} to the saved {ActiveMap} waypoint at {waypoint.X} / {waypoint.Y}. Stand still for two matching readings."
+        If _heldIndex >= 0 Then _holdNotice = $"Next waypoint {waypoint.X} / {waypoint.Y}. Stand still within {FarmRouteJoin.Radius} units of the {ActiveMap} route to rejoin at the closest breadcrumb."
         If restartOrigin.HasValue Then _holdNotice = $"Restoring the route. Stand still at {restartOrigin.Value.X} / {restartOrigin.Value.Y} or rejoin at {waypoint.X} / {waypoint.Y} on {ActiveMap}."
         If Not String.IsNullOrWhiteSpace(reason) Then _holdNotice = reason.Trim() & " " & _holdNotice
         Enter(RespawnPhase.AwaitWaypoint, _holdNotice, Long.MaxValue)
@@ -640,16 +663,17 @@ Friend Class RespawnState
             Case RespawnPhase.AwaitSpawn, RespawnPhase.AwaitSavedSpawn
                 If StablePosition(mapName, p) Then
                     Dim selected = plan.ForMap(mapName)
+                    RouteEntry = selected?.FindStart(character, mapName, p)
                     If _livingMap <> "" AndAlso _livingMap <> mapName Then
                         Pause($"Respawn map {mapName} differs from the character's last map, {_livingMap}.")
                     ElseIf selected Is Nothing OrElse Not selected.HasRoute(mapName) Then
                         Pause($"No return route for {mapName} at {p.X} / {p.Y}.")
-                    ElseIf Not selected.AtSpawn(character, mapName, p) Then
+                    ElseIf RouteEntry Is Nothing Then
                         If Phase = RespawnPhase.AwaitSavedSpawn Then Return RespawnAction.None
                         Dim start = selected.Route.First()
                         ActiveMap = mapName
                         _lastVerificationAt = capturedAt.GetValueOrDefault(now)
-                        _holdNotice = $"Outside spawn. Move {_identity} within {selected.SpawnRadius} units of {start.X} / {start.Y} on {mapName} and stand still."
+                        _holdNotice = $"Outside the route. Move {_identity} within {selected.SpawnRadius} units of {start.X} / {start.Y} or within {FarmRouteJoin.Radius} units of a later breadcrumb on {mapName} and stand still."
                         Enter(RespawnPhase.AwaitSavedSpawn, _holdNotice, Long.MaxValue)
                         Return RespawnAction.WaitForSavedSpawn
                     Else
@@ -663,8 +687,8 @@ Friend Class RespawnState
                     Return RespawnAction.OfferRecording
                 ElseIf Phase = RespawnPhase.AwaitSpawn Then
                     Notice = $"Checking {mapName} spawn at {p.X} / {p.Y} (1/2). Stand still for a matching reading."
-                ElseIf plan.ForMap(mapName)?.AtSpawn(character, mapName, p) Then
-                    Notice = $"Inside {mapName} spawn at {p.X} / {p.Y} (1/2). Stand still to start the return."
+                ElseIf plan.ForMap(mapName)?.FindStart(character, mapName, p) IsNot Nothing Then
+                    Notice = $"Near the {mapName} route at {p.X} / {p.Y} (1/2). Stand still to start the return."
                 End If
             Case RespawnPhase.AwaitWaypoint
                 If _restartOrigin.HasValue AndAlso p <> _restartOrigin.Value Then
@@ -681,6 +705,12 @@ Friend Class RespawnState
                         _restartOrigin = Nothing
                         ' Keep the pending waypoint at the front. The next living sample can request a walking step.
                         StartWalking(now, p)
+                    ElseIf _heldIndex >= 0 Then
+                        RouteEntry = FarmRouteJoin.Find(ActiveRoute, p, _heldIndex)
+                        If RouteEntry IsNot Nothing Then
+                            StartWalking(now, p)
+                            Return RespawnAction.RejoinRoute
+                        End If
                     End If
                 ElseIf RespawnPlan.Distance(p, _heldWaypoint) <= _heldWaypointRadius OrElse (_heldNearFarm AndAlso ActiveRoute.AtFarm(p)) OrElse _restartOrigin.HasValue Then
                     Notice = $"Confirming {ActiveMap} at {p.X} / {p.Y} (1/2). Stand still to resume."

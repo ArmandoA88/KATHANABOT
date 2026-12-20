@@ -139,6 +139,14 @@ Friend MustInherit Class WestboundSteering
         Dim side = If(current.Y >= center, -1, 1) * If(_round Mod 2 = 0, 1, -1)
         Dim width = RecoveryLaneWidth(current.X)
         Dim rejoin = If(remainingX <= 10, Farm.Y, center) - current.Y
+        ' Stretch a short step only on a straight, calibrated section with
+        ' room before the next turn. Keep the original aim for bridge edges.
+        If _shortStep AndAlso CameraMeasured AndAlso Not _followSide AndAlso Not _bypassUntilX.HasValue AndAlso
+            Not InTownApproach(current) AndAlso current.X - LegTarget.X >= 12 AndAlso Math.Abs(rejoin) <= 2 AndAlso
+            width > 2 AndAlso RecoveryLaneWidth(current.X - 10) > 2 AndAlso
+            Math.Abs(RoadY(current.X - 10) - center) <= 1 Then
+            choices.Add((Ground(10, RoadY(current.X - 10) - current.Y), "Aiming farther along the road"))
+        End If
         If Math.Abs(rejoin) >= 5 AndAlso (Not _bypassUntilX.HasValue OrElse Math.Abs(rejoin) > 9) Then
             ' Return to the road before traveling farther along the wrong side
             ' of a building. Back up on a diagonal if the direct path is blocked.

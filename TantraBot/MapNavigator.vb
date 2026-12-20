@@ -692,11 +692,15 @@ Partial Friend NotInheritable Class MapNavigator
     Private Function SetRouteSteering(character As String, mapName As String, path As ReturnMap) As Boolean
         ' ResetLeg intentionally retains camera calibration between waypoints.
         ' A different route needs its own measurements and obstacle history.
-        _groundSteering = New MapGroundSteering()
+        _groundSteering = New MapGroundSteering(farmRoute:=path IsNot Nothing)
         CancelCoveredGroundStep()
         ' The running walk keeps its own route even when another tab edits the map.
         ' Go to X/Y and ordinary navigation paths have no farm area.
         _walkingFarm = path
+        _retryReading = Nothing
+        _joinTarget = Nothing
+        _extraBreadcrumb = False
+        _retriedFrom = Nothing
         _roadSteering = FarmRoadSteering.ForRoute(character, mapName, path)
         _roadSteering?.UseSharedDetours(IO.Path.GetDirectoryName(_file))
         _arrivalSteering = Nothing
@@ -729,9 +733,17 @@ Partial Friend NotInheritable Class MapNavigator
             _manualWalkOwner = RecordingOwner(_latestReading)
             _lastRouteFix = _latestReading
             If Not SetRouteSteering(_manualWalkOwner, _manualMap, farmRoute) Then Return
-            If _roadSteering IsNot Nothing Then _recordedLegOrigin = _targets.Dequeue()
             _lastManualWalkPoint = _position
-            BeginPlaybackTrail(_manualMap, chartRoute, _manualWalkOwner)
+            If farmRoute IsNot Nothing Then
+                Dim entry = farmRoute.FindStart(_manualWalkOwner, _manualMap, _position.Value)
+                If Not JoinFarmRoute(entry, _position.Value) Then
+                    Halt("Cannot confirm a walking leg near the current position.")
+                    Return
+                End If
+                BeginJoinedTrail(_manualMap, _manualWalkOwner, entry)
+            Else
+                BeginPlaybackTrail(_manualMap, chartRoute, _manualWalkOwner)
+            End If
             RouteStatus("Route loaded. Waiting for stable X/Y before setting the camera.")
         End If
     End Sub
@@ -770,6 +782,9 @@ Partial Friend NotInheritable Class MapNavigator
         _zoomNotchesRemaining = 0
         ReleaseGroundClick()
         _walkingFarm = Nothing
+        _joinTarget = Nothing
+        _extraBreadcrumb = False
+        _retriedFrom = Nothing
         _roadSteering = Nothing
         _transit = Nothing
         _groundSteering.ResetLeg()
@@ -1084,6 +1099,9 @@ Partial Friend NotInheritable Class MapNavigator
             End If
             ' One measured crossing cannot count again for a later breadcrumb on a backtrack.
             groundStepFrom = Nothing
+            If Not _extraBreadcrumb Then _retriedFrom = Nothing
+            _joinTarget = Nothing
+            _extraBreadcrumb = False
             _recordedLegOrigin = _targets.Dequeue()
             If Not OnTimedPortalApproach(_recordedLegOrigin.Value) Then ResetFarmProgress()
         Loop
@@ -1092,7 +1110,15 @@ Partial Friend NotInheritable Class MapNavigator
             _adaptiveDrags.Clear()
         End If
         Dim length = Distance(current, target)
-        If _roadSteering Is Nothing AndAlso length > 30 AndAlso (Not _groundSteering.Tracking(target) OrElse length > 40) Then
+        ' The verified spawn approach is not a recorded gap. Keep the usual
+        ' 30-unit leg limit and 10-unit probe allowance everywhere else.
+        Dim limit = 30
+        If _walkingFarm IsNot Nothing AndAlso _joinTarget.Equals(target) Then limit = FarmRouteJoin.Radius
+        If _roadSteering Is Nothing AndAlso length > limit AndAlso (Not _groundSteering.Tracking(target) OrElse length > limit + 10) Then
+            If _walkingFarm IsNot Nothing Then
+                RejoinAfterStall(current, sample, now, "The next waypoint is out of range.")
+                Return
+            End If
             Halt($"Waypoint {target.X} / {target.Y} is too far away ({length:0.0} units). Start near the recorded route or add intermediate points.")
             Return
         End If
@@ -1120,8 +1146,14 @@ Partial Friend NotInheritable Class MapNavigator
         Dim mapCover = If(sample Is Nothing, Rectangle.Empty, sample.MapPanel)
         Dim hudCover = If(_hudLocation Is Nothing, Rectangle.Empty, _hudLocation())
         If sample IsNot Nothing AndAlso Not sample.HudPanel.IsEmpty Then hudCover = sample.HudPanel
-        If _returnState.Phase = RespawnPhase.Walking AndAlso _recordedLegOrigin.HasValue Then
+        If _walkingFarm IsNot Nothing AndAlso Not _groundSteering.Tracking(target) Then
+            _groundSteering.StartLeg(_recordedLegOrigin.GetValueOrDefault(current), target)
+        ElseIf _returnState.Phase = RespawnPhase.Walking AndAlso _recordedLegOrigin.HasValue Then
             _groundSteering.StartLeg(_recordedLegOrigin.Value, target)
+        End If
+        If _groundSteering.FarmAttemptsExhausted Then
+            RejoinAfterStall(current, sample, now)
+            Return
         End If
         If _groundAfterDrag Is Nothing AndAlso sample IsNot Nothing AndAlso Not mapCover.IsEmpty Then
             If VerifyRoadCrossing(current, target, sample.CapturedAt) Then
@@ -1199,7 +1231,11 @@ Partial Friend NotInheritable Class MapNavigator
                     Not hudCover.Contains(p) AndAlso Not FindMapDock(sample, p, hudCover).IsEmpty)
                 If correction.HasValue AndAlso Await TryMoveExpandedMap(sample, current, correction.Value, now, corrective:=True) Then Return
             End If
-            HoldBlockedWaypoint(_groundSteering.StepStatus(Nothing) & ".", now)
+            If _walkingFarm IsNot Nothing Then
+                RouteStatus("Waiting for exposed ground. The map or a panel is blocking the next click.")
+            Else
+                HoldBlockedWaypoint(_groundSteering.StepStatus(Nothing) & ".", now)
+            End If
             Return
         End If
         Dim groundClick = selected.Value
@@ -1354,6 +1390,10 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Async Function SendGroundStep(current As MapPoint, groundClick As MapPoint, now As Long, Optional roadSample As NavigationReading = Nothing) As Task
+        If _walkingFarm IsNot Nothing AndAlso Not FarmGround.Clear(groundClick) Then
+            RouteStatus("Waiting for clear ground away from the character and interface.")
+            Return
+        End If
         Dim rect As NativeMethods.RECT
         If Not KeyPresserInput.IsValidTarget(_window.Handle, _window.Pid) OrElse NativeMethods.IsIconic(_window.Handle) OrElse
             Not NativeMethods.GetClientRect(_window.Handle, rect) OrElse rect.Right <> GameSize.Width OrElse rect.Bottom <> GameSize.Height Then

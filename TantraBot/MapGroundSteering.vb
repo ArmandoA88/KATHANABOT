@@ -1,18 +1,45 @@
 Imports MapPoint = System.Drawing.Point
 
+' Client coordinates at the character's feet after the overhead camera setup.
+' Project before testing the map and panels. The exact pixel that was tested
+' must also be the one used to learn movement, retry and avoid obstructions.
+Friend NotInheritable Class FarmGround
+    Private Sub New()
+    End Sub
+
+    Friend Shared ReadOnly Feet As New MapPoint(512, 397)
+    Friend Const MinimumClearance As Integer = 80
+    Friend Const WideClearance As Integer = 150
+
+    Friend Shared Function ShortMove(previous As MapPoint, current As MapPoint) As Boolean
+        Return previous <> current AndAlso RespawnPlan.Distance(previous, current) <= 3
+    End Function
+
+    Friend Shared Function DoubleOffset(point As MapPoint) As MapPoint
+        Dim dx = point.X - Feet.X, dy = point.Y - Feet.Y
+        If dx = 0 AndAlso dy = 0 Then Return Feet
+        Dim scale = Math.Max(2.0, (MinimumClearance + 1) / Math.Sqrt(dx * dx + dy * dy))
+        Return New MapPoint(Feet.X + CInt(dx * scale), Feet.Y + CInt(dy * scale))
+    End Function
+
+    Friend Shared Function Clear(point As MapPoint) As Boolean
+        ' Leave the side bars, bottom hotkeys and lower-left chat alone.
+        If Not New Rectangle(168, 158, 689, 459).Contains(point) OrElse
+            (point.X < 412 AndAlso point.Y >= 502) Then Return False
+        Dim dx = point.X - Feet.X, dy = point.Y - Feet.Y
+        Return dx * dx + dy * dy >= MinimumClearance * MinimumClearance
+    End Function
+End Class
+
 ' Each game window measures its current camera from settled coordinate changes after its own ground clicks.
 Friend NotInheritable Class MapGroundSteering
-    Private Const NoProgressLimit As Integer = 8
-    ' This uncovered point produced an eleven-unit level step on the Jina camera.
-    Private Shared ReadOnly FarWestGround As New MapPoint(684, 399)
-    Private Shared ReadOnly WestProbe As New MapPoint(590, 298)
-    Private Shared ReadOnly ShortWestProbe As New MapPoint(561, 341)
-    Private Shared ReadOnly Choices As (Click As MapPoint, Delta As MapPoint)() = {
+    Private ReadOnly _noProgressLimit As Integer
+    Private Shared ReadOnly ReferenceChoices As (Click As MapPoint, Delta As MapPoint)() = {
         (New MapPoint(420, 405), New MapPoint(5, 0)),
         (New MapPoint(603, 405), New MapPoint(-5, 0)),
         (New MapPoint(641, 399), New MapPoint(-6, 0)),
         (New MapPoint(666, 399), New MapPoint(-7, 0)),
-        (FarWestGround, New MapPoint(-11, 0)),
+        (New MapPoint(684, 399), New MapPoint(-11, 0)),
         (New MapPoint(573, 381), New MapPoint(-5, 4)),
         (New MapPoint(477, 374), New MapPoint(3, 5)),
         (New MapPoint(430, 375), New MapPoint(7, 6)),
@@ -30,7 +57,47 @@ Friend NotInheritable Class MapGroundSteering
         (New MapPoint(491, 405), New MapPoint(1, 0)),
         (New MapPoint(512, 388), New MapPoint(0, 2)),
         (New MapPoint(512, 420), New MapPoint(0, -2)),
-        (WestProbe, New MapPoint(-4, 0)), (ShortWestProbe, New MapPoint(-2, 0))}
+        (New MapPoint(590, 298), New MapPoint(-4, 0)), (New MapPoint(561, 341), New MapPoint(-2, 0))}
+
+    Private Shared ReadOnly FarmChoices As (Click As MapPoint, Delta As MapPoint)() =
+        ReferenceChoices.Select(Function(c) (Click:=FarmGround.DoubleOffset(c.Click), c.Delta)).
+        Where(Function(c) FarmGround.Clear(c.Click)).ToArray()
+    ' Extra forward and diagonal bearings for tight farm approaches. The
+    ' ordinary ground table has only one long eastbound click near level.
+    Private Shared ReadOnly WiderChoices As (Click As MapPoint, Delta As MapPoint)() =
+        FarmChoices.Concat({(New MapPoint(254, 401), New MapPoint(6, 0)),
+                            (New MapPoint(204, 401), New MapPoint(7, 0)),
+                            (New MapPoint(356, 313), New MapPoint(4, 2)),
+                            (New MapPoint(400, 277), New MapPoint(3, 3)),
+                            (New MapPoint(356, 481), New MapPoint(4, -2)),
+                            (New MapPoint(668, 313), New MapPoint(-4, 2)),
+                            (New MapPoint(624, 277), New MapPoint(-3, 3)),
+                            (New MapPoint(668, 481), New MapPoint(-4, -2))}).ToArray()
+    Private ReadOnly _farmRoute As Boolean
+    Private _planning As Boolean
+    Private ReadOnly _failedClicks As New Dictionary(Of MapPoint, Integer)
+    Private ReadOnly Choices As (Click As MapPoint, Delta As MapPoint)()
+    Private ReadOnly FarWestGround, WestProbe, ShortWestProbe As MapPoint
+
+    Friend Sub New(Optional farmRoute As Boolean = False)
+        _farmRoute = farmRoute
+        _noProgressLimit = If(farmRoute, 10, 8)
+        Choices = If(farmRoute, FarmChoices, ReferenceChoices)
+        FarWestGround = Pixel(684, 399)
+        WestProbe = Pixel(590, 298)
+        ShortWestProbe = Pixel(561, 341)
+    End Sub
+
+    Friend ReadOnly Property FarmAttemptsExhausted As Boolean
+        Get
+            Return _farmRoute AndAlso _withoutProgress >= _noProgressLimit
+        End Get
+    End Property
+
+    Private Function Pixel(x As Integer, y As Integer) As MapPoint
+        Dim p As New MapPoint(x, y)
+        Return If(_farmRoute, FarmGround.DoubleOffset(p), p)
+    End Function
 
     Private ReadOnly _measured As New Dictionary(Of MapPoint, SizeF)
     Private ReadOnly _stalls As New Dictionary(Of MapPoint, MapPoint)
@@ -43,6 +110,7 @@ Friend NotInheritable Class MapGroundSteering
     Private _lastStepMoved As Boolean
     Private _allCovered As Boolean
     Private _lastClick As MapPoint?
+    Private _shortFrom, _shortClick, _reverseClick As MapPoint?
     Private ReadOnly _triedWestProbes As New HashSet(Of MapPoint)
     Friend Property NeedsSecondWestProbe As Boolean
     Private _cosScale As Single = 1
@@ -52,9 +120,18 @@ Friend NotInheritable Class MapGroundSteering
         _waypoint = Nothing
         _correctionAim = Nothing
         _lastClick = Nothing
+        ClearShortMoves()
+        _withoutProgress = 0
+        _failedClicks.Clear()
         NeedsSecondWestProbe = False
         _stalls.Clear()
         _visited.Clear()
+    End Sub
+
+    Private Sub ClearShortMoves()
+        _shortFrom = Nothing
+        _shortClick = Nothing
+        _reverseClick = Nothing
     End Sub
 
     Friend Function Tracking(target As MapPoint) As Boolean
@@ -64,7 +141,7 @@ Friend NotInheritable Class MapGroundSteering
     ' Use the character's observed camera when parking the map. A hypothetical step along
     ' the recorded leg must not mark the real walker as having visited that position.
     Private Function CalibratedCopy() As MapGroundSteering
-        Dim direction As New MapGroundSteering With {._cosScale = _cosScale, ._sinScale = _sinScale}
+        Dim direction As New MapGroundSteering(_farmRoute) With {._cosScale = _cosScale, ._sinScale = _sinScale, ._planning = True}
         For Each reading In _measured
             direction._measured.Add(reading.Key, reading.Value)
         Next
@@ -86,18 +163,20 @@ Friend NotInheritable Class MapGroundSteering
     End Function
 
     Friend Function CorrectionBehindMap(current As MapPoint, target As MapPoint, canExpose As Func(Of MapPoint, Boolean)) As MapPoint?
+        If FarmAttemptsExhausted Then Return Nothing
         Dim alternate = CopyForRoad(target)
         Return alternate.Choose(current, target, Function(p) Not canExpose(p))
     End Function
 
     Friend Function MeasuredRoadStep(current As MapPoint, target As MapPoint, available As Func(Of MapPoint, Boolean)) As MapPoint?
-        If _measured.Count < 2 OrElse Not Tracking(target) OrElse _withoutProgress >= NoProgressLimit Then Return Nothing
+        If _measured.Count < 2 OrElse Not Tracking(target) OrElse _withoutProgress >= _noProgressLimit Then Return Nothing
         Dim road = CopyForRoad(target)
         Return road.Choose(current, target, Function(p) Not _measured.ContainsKey(p) OrElse Not available(p))
     End Function
 
     Friend Function NeedsMeasuredCorrection(current As MapPoint, candidate As MapPoint?) As Boolean
         If Not candidate.HasValue OrElse Not _waypoint.HasValue Then Return True
+        If _shortClick.HasValue AndAlso RespawnPlan.Distance(candidate.Value, FarmGround.Feet) >= FarmGround.WideClearance Then Return False
         Dim offset = CrossTrack(current.X, current.Y)
         If offset < 1.5 Then Return False
         Dim delta As SizeF
@@ -105,11 +184,12 @@ Friend NotInheritable Class MapGroundSteering
     End Function
 
     Friend Function NextWestProbe(current As MapPoint, target As MapPoint, Optional knownMapCamera As Boolean = False) As MapPoint?
+        If FarmAttemptsExhausted Then Return Nothing
         If target.X >= current.X - 2 OrElse Math.Abs(target.Y - current.Y) * 2 > current.X - target.X Then Return Nothing
         ' The projection came from a camera where the two upper-left clicks actually
         ' move north. A different character must supply compatible settled readings.
         Dim up As SizeF
-        Dim knownNorth = (_measured.TryGetValue(New MapPoint(477, 374), up) OrElse _measured.TryGetValue(New MapPoint(496, 373), up)) AndAlso
+        Dim knownNorth = (_measured.TryGetValue(Pixel(477, 374), up) OrElse _measured.TryGetValue(Pixel(496, 373), up)) AndAlso
             up.Height >= 0.75 AndAlso Math.Abs(up.Width) <= 1.5
         If Not knownNorth AndAlso Not knownMapCamera Then Return Nothing
         Dim candidates = If(current.X - target.X >= 6, {WestProbe, ShortWestProbe}, {ShortWestProbe, WestProbe})
@@ -147,6 +227,7 @@ Friend NotInheritable Class MapGroundSteering
     End Function
 
     Friend Function CalibratedWestTakeoff(current As MapPoint, target As MapPoint) As MapPoint?
+        If FarmAttemptsExhausted Then Return Nothing
         If current.X - target.X < 3 OrElse Math.Abs(target.Y - current.Y) * 2 > current.X - target.X Then Return Nothing
         Dim best As MapPoint? = Nothing, bestDistance = RespawnPlan.Distance(current, target) - 0.5
         For Each click In {WestProbe, ShortWestProbe}
@@ -164,6 +245,7 @@ Friend NotInheritable Class MapGroundSteering
     End Function
 
     Friend Function RoadTakeoff(current As MapPoint, target As MapPoint, primary As MapPoint?, covered As Func(Of MapPoint, Boolean)) As MapPoint?
+        If FarmAttemptsExhausted Then Return Nothing
         ' Corrective clicks can rotate estimates for all unmeasured ground. Return to the
         ' established road using a verified forward pixel or one trial of the original lane.
         Dim selected As MapPoint? = Nothing, best = RespawnPlan.Distance(current, target) - 0.5
@@ -185,10 +267,22 @@ Friend NotInheritable Class MapGroundSteering
     End Function
 
     Friend Sub GroundExposed()
-        _withoutProgress = 0
+        ' Moving the map can reveal new choices, but is not movement along the farm route.
+        If Not _farmRoute Then _withoutProgress = 0
         _bestCost = Double.PositiveInfinity
         _lastClick = Nothing
         ' Keep measured stalls and visited positions. Newly exposed pixels have their own history.
+    End Sub
+
+    Friend Sub RecalibrateFarm()
+        ' Relearn the camera, retaining the count of unsuccessful clicks on this leg.
+        _measured.Clear()
+        _triedWestProbes.Clear()
+        ClearShortMoves()
+        _cosScale = 1
+        _sinScale = 0
+        NeedsSecondWestProbe = False
+        GroundExposed()
     End Sub
 
     Friend Sub StartLeg(origin As MapPoint, target As MapPoint)
@@ -197,7 +291,6 @@ Friend NotInheritable Class MapGroundSteering
         _origin = origin
         _waypoint = target
         _bestCost = Double.PositiveInfinity
-        _withoutProgress = 0
     End Sub
 
     Private Function CrossTrack(x As Double, y As Double) As Double
@@ -228,13 +321,15 @@ Friend NotInheritable Class MapGroundSteering
         Dim lateral = CrossTrack(current.X, current.Y)
         Dim currentCost = PathCost(distance, lateral)
         _bestCost = Math.Min(_bestCost, currentCost)
-        If _withoutProgress >= NoProgressLimit Then Return Nothing
+        If _withoutProgress >= _noProgressLimit Then Return Nothing
         _visited.Add(current)
         Dim best As MapPoint? = Nothing, intermediate As MapPoint? = Nothing, probe As MapPoint? = Nothing
         Dim levelWest As MapPoint? = Nothing, levelWestCost = Double.PositiveInfinity
+        Dim wider As MapPoint? = Nothing, widerCost = Double.PositiveInfinity
         Dim bestScore = Double.PositiveInfinity, intermediateScore = Double.PositiveInfinity, probeScore = Double.PositiveInfinity
         _allCovered = True
-        For Each choice In Choices
+        Dim wideApproach = _farmRoute AndAlso (_shortClick.HasValue OrElse distance <= 6)
+        For Each choice In If(wideApproach, WiderChoices, Choices)
             If covered IsNot Nothing AndAlso covered(choice.Click) Then Continue For
             _allCovered = False
             Dim stalled As MapPoint
@@ -249,6 +344,20 @@ Friend NotInheritable Class MapGroundSteering
             Dim nextX = current.X + delta.Width, nextY = current.Y + delta.Height
             Dim remaining = Math.Sqrt((target.X - nextX) ^ 2 + (target.Y - nextY) ^ 2)
             Dim nextLateral = CrossTrack(nextX, nextY)
+            ' Prefer an exposed, wider forward step after a small displacement.
+            ' Avoid both bearings of an immediate reversal. A wider step must
+            ' still close the distance without landing far outside this leg.
+            If wideApproach AndAlso Not _shortClick.Equals(choice.Click) AndAlso Not _reverseClick.Equals(choice.Click) AndAlso
+                RespawnPlan.Distance(choice.Click, FarmGround.Feet) >= FarmGround.WideClearance AndAlso
+                remaining < distance - 0.1 AndAlso nextLateral <= Math.Max(3, lateral) AndAlso
+                Not _visited.Contains(New MapPoint(CInt(nextX), CInt(nextY))) Then
+                Dim wideScore = remaining + nextLateral + If(measured, 0, 0.75)
+                If wideScore < widerCost Then
+                    wider = choice.Click
+                    widerCost = wideScore
+                End If
+            End If
+            If _reverseClick.HasValue AndAlso (_shortClick.Equals(choice.Click) OrElse _reverseClick.Equals(choice.Click)) Then Continue For
             ' Once outside the road, only try movements predicted to bring the character back.
             Dim rejoining = lateral > 2.5 AndAlso nextLateral < lateral - 0.25
             If lateral > 2.5 AndAlso Not rejoining Then
@@ -294,29 +403,67 @@ Friend NotInheritable Class MapGroundSteering
                 probe = choice.Click
             End If
         Next
+        If wider.HasValue Then Return wider
         If levelWest.HasValue AndAlso (Not best.HasValue OrElse Not _measured.ContainsKey(best.Value)) Then Return levelWest
         If best.HasValue Then Return best
         If intermediate.HasValue Then Return intermediate
         ' A short probe may reveal a rotated camera, but keep such probes local to the last good position.
-        Return If(currentCost <= _bestCost + 5 OrElse lateral > 2.5, probe, Nothing)
+        If probe.HasValue AndAlso (currentCost <= _bestCost + 5 OrElse lateral > 2.5) Then Return probe
+        If Not _farmRoute OrElse _planning OrElse _allCovered OrElse current = target Then Return Nothing
+        Return RetryFarmGround(covered)
+    End Function
+
+    ' A wall can leave only one or two useful bearings. Try nearby, unmeasured
+    ' ground before revisiting the least recently attempted exposed pixel.
+    ' The caller checks the final projected pixels again on each new reading.
+    Private Function RetryFarmGround(covered As Func(Of MapPoint, Boolean)) As MapPoint?
+        Dim nearby As MapPoint?, retry As MapPoint?, exposed As MapPoint?
+        Dim nearest = Double.PositiveInfinity, oldest = Integer.MaxValue
+        For Each choice In Choices
+            Dim p = choice.Click
+            If covered IsNot Nothing AndAlso covered(p) Then Continue For
+            If Not exposed.HasValue OrElse RespawnPlan.Distance(p, FarmGround.Feet) < RespawnPlan.Distance(exposed.Value, FarmGround.Feet) Then exposed = p
+            Dim order As Integer
+            If _failedClicks.TryGetValue(p, order) Then
+                If order < oldest Then
+                    oldest = order
+                    retry = p
+                End If
+            ElseIf p <> WestProbe AndAlso p <> ShortWestProbe AndAlso Not _measured.ContainsKey(p) Then
+                Dim distance = RespawnPlan.Distance(p, FarmGround.Feet)
+                If distance <= 2 * FarmGround.MinimumClearance AndAlso distance < nearest Then
+                    nearest = distance
+                    nearby = p
+                End If
+            End If
+        Next
+        Return If(nearby, If(retry, exposed))
     End Function
 
     ' The navigator can substitute a measured step after moving a panel.
     ' Describe that final click, not an earlier candidate.
     Friend Function StepStatus(click As MapPoint?) As String
         If Not click.HasValue Then
-            If _withoutProgress >= NoProgressLimit Then Return $"No progress after {_withoutProgress} ground clicks"
+            If _withoutProgress >= _noProgressLimit Then Return $"No progress after {_withoutProgress} ground clicks"
             If _allCovered Then Return "The map or a panel covers all ground clicks"
+            If _shortClick.HasValue Then Return "Short step detected. Checking the next direction"
             If _withoutProgress > 0 Then Return $"No clear direction left after {_withoutProgress} unsuccessful " & If(_withoutProgress = 1, "click", "clicks")
             Return "No clear direction toward the waypoint"
         End If
         Dim action As String
         If _correctionAim.HasValue Then
             action = "Rejoining the road"
+        ElseIf _failedClicks.ContainsKey(click.Value) Then
+            action = "Retrying an exposed direction"
         ElseIf _measured.ContainsKey(click.Value) Then
             action = "Following a measured direction"
         Else
             action = "Testing a new direction"
+        End If
+        If _shortClick.HasValue Then
+            Dim detail = If(_reverseClick.HasValue, "Short backtrack", "Short step detected")
+            Return detail & If(RespawnPlan.Distance(click.Value, FarmGround.Feet) >= FarmGround.WideClearance,
+                               ". Aiming farther ahead", ". " & action)
         End If
         If _withoutProgress = 0 Then Return action
         Dim reason = If(_lastStepMoved, "Moved without progress", "No movement")
@@ -352,7 +499,21 @@ Friend NotInheritable Class MapGroundSteering
         Dim westTrial = click = WestProbe OrElse click = ShortWestProbe
         NeedsSecondWestProbe = westTrial AndAlso (previous.X <= current.X OrElse CrossTrack(current.X, current.Y) > Math.Max(2.5, CrossTrack(previous.X, previous.Y) + 0.5))
         Dim after = PathCost(RespawnPlan.Distance(current, target), CrossTrack(current.X, current.Y))
+        ' A special west probe can be sent before Choose establishes the initial cost.
+        If _farmRoute Then _bestCost = Math.Min(_bestCost, PathCost(RespawnPlan.Distance(previous, target), CrossTrack(previous.X, previous.Y)))
         _lastStepMoved = current <> previous
+        If _farmRoute AndAlso FarmGround.ShortMove(previous, current) Then
+            ' Compare real map positions. Tiny reversals are useful feedback,
+            ' even when they leave us the same distance from the waypoint.
+            Dim reversed = _shortFrom.HasValue AndAlso
+                (previous.X - _shortFrom.Value.X) * (current.X - previous.X) +
+                (previous.Y - _shortFrom.Value.Y) * (current.Y - previous.Y) < 0
+            _reverseClick = If(reversed, _shortClick, Nothing)
+            _shortFrom = previous
+            _shortClick = click
+        Else
+            ClearShortMoves()
+        End If
         If current <> previous Then
             Dim actual As New SizeF(current.X - previous.X, current.Y - previous.Y)
             Dim prior As SizeF
@@ -361,12 +522,12 @@ Friend NotInheritable Class MapGroundSteering
             End If
             _measured(click) = actual
             ' Other points are still estimates. Rotate their initial directions toward the observed camera axes.
-            Dim original = Choices.First(Function(choice) choice.Click = click).Delta
+            Dim original = If(_farmRoute, WiderChoices, Choices).First(Function(choice) choice.Click = click).Delta
             Dim square = original.X * original.X + original.Y * original.Y
             Dim actualSquare = actual.Width * actual.Width + actual.Height * actual.Height
             ' A one-unit slide against a wall calibrates only that pixel. It cannot
             ' distinguish the camera direction from coordinate rounding or collision.
-            If Not westTrial AndAlso actualSquare >= 4 AndAlso actualSquare >= 0.12 * square Then
+            If Not _shortClick.HasValue AndAlso Not westTrial AndAlso actualSquare >= 4 AndAlso actualSquare >= 0.12 * square Then
                 Dim cosScale = (actual.Width * original.X + actual.Height * original.Y) / square
                 Dim sinScale = (actual.Height * original.X - actual.Width * original.Y) / square
                 Dim scale = Math.Sqrt(cosScale * cosScale + sinScale * sinScale)
@@ -377,11 +538,14 @@ Friend NotInheritable Class MapGroundSteering
         Else
             _stalls(click) = previous
         End If
-        If after < _bestCost - 0.1 Then
-            _bestCost = after
+        If after < _bestCost - 0.1 OrElse _shortClick.HasValue Then
+            _bestCost = Math.Min(_bestCost, after)
             _withoutProgress = 0
+            _failedClicks.Clear()
+            If _farmRoute Then _stalls.Remove(click)
         Else
             _withoutProgress += 1
+            If _farmRoute Then _failedClicks(click) = _withoutProgress
         End If
     End Sub
 

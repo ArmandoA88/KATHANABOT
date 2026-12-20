@@ -31,6 +31,9 @@ Partial Friend MustInherit Class FarmRoadSteering
     Protected ReadOnly Farm As MapPoint
     Protected ReadOnly Road As MapPoint()
     Private _legStart, _legEnd As Integer
+    Private _approachDistance As Integer
+    Private _joiningBreadcrumb As Boolean
+    Private _probeDisplacement As Integer
     Private _rejoin As MapPoint?
     Private _backstep As MapPoint?
     Protected _stalls As Integer
@@ -40,6 +43,7 @@ Partial Friend MustInherit Class FarmRoadSteering
     Private _best As Double = Double.PositiveInfinity
     Private _stepsWithoutProgress As Long
     Private _lastStepMoved As Boolean
+    Protected _shortStep As Boolean
     Private _stepStatus As String = ""
     Private _selected As MapPoint?
     Private _cameraAngle As Double?
@@ -66,10 +70,46 @@ Partial Friend MustInherit Class FarmRoadSteering
         _probeTravel = probeTravel
     End Sub
 
+    ' Called only when a manual start or two fresh respawn readings have
+    ' verified the spawn. A later detour does not inherit the wider area.
+    Friend Sub StartAtSpawn(position As MapPoint)
+        If ReturningToRoad Then EndRejoin()
+        _approachDistance = CInt(Math.Ceiling(RespawnPlan.Distance(position, Spawn)))
+    End Sub
+
+    ' The navigator has verified the map and chosen a sample on this side
+    ' of any portal. Keep that sample as the aim until we reach its road.
+    Friend Function StartAtBreadcrumb(position As MapPoint, breadcrumb As MapPoint,
+                                      origin As MapPoint, target As MapPoint) As Boolean
+        Dim distance = RespawnPlan.Distance(position, breadcrumb)
+        If distance > FarmRouteJoin.Radius OrElse ReturnMap.IsManualGap(origin, target) Then Return False
+        Dim first = Array.IndexOf(Road, origin), last = Array.IndexOf(Road, target)
+        If first < 0 OrElse last <= first OrElse Array.IndexOf(Road, breadcrumb, first, last - first + 1) < 0 Then Return False
+        For i = first + 1 To last
+            If ReturnMap.IsManualGap(Road(i - 1), Road(i)) Then Return False
+        Next
+
+        SetLeg(origin, target)
+        If _legStart <> first OrElse _legEnd <> last OrElse RejoinLimit() <= 0 Then Return False
+        If ReturningToRoad Then EndRejoin()
+        If breadcrumb = Spawn Then
+            StartAtSpawn(position)
+        ElseIf distance > 4 Then
+            ResetLegProgress(resetCamera:=False)
+            _approachDistance = CInt(Math.Ceiling(distance))
+            _joiningBreadcrumb = True
+            _rejoin = breadcrumb
+        End If
+        Return True
+    End Function
+
     Friend Overridable Sub SetLeg(origin As MapPoint, target As MapPoint)
         If _legStart >= 0 AndAlso _legEnd >= 0 AndAlso Road(_legStart) = origin AndAlso Road(_legEnd) = target Then Return
         _legStart = Array.IndexOf(Road, origin)
         _legEnd = Array.IndexOf(Road, target)
+        If _legStart <> 0 Then _approachDistance = 0
+        _probeDisplacement = 0
+        _shortStep = False
         If ReturningToRoad Then EndRejoin()
         BeginRecoveryLeg()
     End Sub
@@ -147,21 +187,29 @@ Partial Friend MustInherit Class FarmRoadSteering
     Private Sub EndRejoin()
         _rejoin = Nothing
         _backstep = Nothing
+        _joiningBreadcrumb = False
+        _approachDistance = 0
         ResetLegProgress(resetCamera:=False)
     End Sub
 
     Private Function PrepareRejoin(current As MapPoint) As Boolean
-        If Not ReturningToRoad AndAlso Not NeedsRejoin(current) Then Return True
-        Dim point = ClosestGround(current)
+        If Not ReturningToRoad AndAlso Not NeedsRejoin(current) Then
+            _approachDistance = 0
+            _probeDisplacement = 0
+            Return True
+        End If
+        Dim point = If(_joiningBreadcrumb, _rejoin, ClosestGround(current))
         Dim limit = RejoinLimit()
         If limit <= 0 OrElse Not point.HasValue Then
             _stepStatus = "Cannot verify a continuous walking leg. Check the saved route"
             Return False
         End If
         Dim away = RespawnPlan.Distance(current, point.Value)
+        If away <= limit Then _approachDistance = 0
+        If _legStart = 0 OrElse _joiningBreadcrumb Then limit = Math.Max(limit, _approachDistance)
         ' A short camera probe may initially move the wrong way. Reserve one
         ' probe of extra space only after a nearby recovery has started.
-        If away > limit + If(ReturningToRoad, 6, 0) Then
+        If away > limit + Math.Max(_probeDisplacement, If(ReturningToRoad, 12, 0)) Then
             _stepStatus = $"Too far off the saved road ({away:0.0} units). Move closer to {point.Value.X} / {point.Value.Y} to resume"
             Return False
         End If
@@ -212,7 +260,7 @@ Partial Friend MustInherit Class FarmRoadSteering
         If Not _selected.HasValue Then Return
         Dim west = previous.X - current.X, lateral = current.Y - previous.Y
         Dim distance = Math.Sqrt(west * west + lateral * lateral)
-        Dim dx = _selected.Value.X - 512, dy = _selected.Value.Y - 397
+        Dim dx = _selected.Value.X - FarmGround.Feet.X, dy = _selected.Value.Y - FarmGround.Feet.Y
         ' Invert the reference projection in Ground. Comparing directions
         ' also works partway through a long stride, before its endpoint.
         Dim aimWest = (2 * dx + 19 * dy) / 374.75
@@ -222,7 +270,7 @@ Partial Friend MustInherit Class FarmRoadSteering
         ' A four-unit recovery probe can round down to a 2-by-2 displacement
         ' at a closer zoom. Learn its direction before probing farther away.
         Dim minimum = If(ReturningToRoad AndAlso Not CameraMeasured, 2.0, If(shortProbe, _probeTravel, 3.0))
-        If distance < minimum OrElse distance < expected * 0.5 OrElse distance > expected * 1.65 Then Return
+        If distance < minimum OrElse distance < expected * 0.45 OrElse distance > expected * 1.65 Then Return
         Dim measured = Math.Atan2(aimWest * lateral - aimLateral * west, aimWest * west + aimLateral * lateral)
         ' A moving sample or a wall slide gives a direction, not a full stride.
         If _minimumScale.HasValue AndAlso Not moving AndAlso expected >= 3 AndAlso
@@ -250,6 +298,9 @@ Partial Friend MustInherit Class FarmRoadSteering
 
     Friend Overridable Sub Observe(previous As MapPoint, current As MapPoint, Optional moving As Boolean = False)
         Dim measuredBefore = CameraMeasured
+        _shortStep = Not moving AndAlso FarmGround.ShortMove(previous, current)
+        _probeDisplacement = If(Not measuredBefore AndAlso NearRoute(previous) AndAlso _selected.HasValue,
+                                Math.Min(15, CInt(Math.Ceiling(RespawnPlan.Distance(previous, current)))), 0)
         MeasureCamera(previous, current, moving)
         Dim before = If(ReturningToRoad, RespawnPlan.Distance(previous, _rejoin.Value), Cost(previous))
         Dim remaining = If(ReturningToRoad, RespawnPlan.Distance(current, _rejoin.Value), Cost(current))
@@ -258,7 +309,7 @@ Partial Friend MustInherit Class FarmRoadSteering
         If ReturningToRoad AndAlso _selected.HasValue AndAlso remaining > before + 1 Then
             ' The camera may have turned, or we may have slid along a wall.
             ' Reverse the actual short click once before testing other angles.
-            _backstep = New MapPoint(2 * 512 - _selected.Value.X, 2 * 397 - _selected.Value.Y)
+            _backstep = New MapPoint(2 * FarmGround.Feet.X - _selected.Value.X, 2 * FarmGround.Feet.Y - _selected.Value.Y)
         End If
         ObserveRecovery(previous, current, moving, measuredBefore)
         If remaining < _best AndAlso Not _cycling Then
@@ -269,7 +320,9 @@ Partial Friend MustInherit Class FarmRoadSteering
             _tried.Clear()
         Else
             ' Search directions cycle, but the retry count lasts until real progress.
-            _stepsWithoutProgress += 1
+            ' A short sidestep can change the next bearing without being a
+            ' missed click. Keep obstacle history, including A-B-A reversals.
+            _stepsWithoutProgress = If(_shortStep, 0L, _stepsWithoutProgress + 1)
             _lastStepMoved = previous <> current
             _stalls += 1
             If _selected.HasValue Then _tried.Add((previous, _selected.Value))
@@ -278,6 +331,7 @@ Partial Friend MustInherit Class FarmRoadSteering
     End Sub
 
     Protected Sub ResetLegProgress(resetCamera As Boolean)
+        _shortStep = False
         If resetCamera Then NextSweep()
         _selected = Nothing
         _lastClear = Nothing
@@ -302,8 +356,42 @@ Partial Friend MustInherit Class FarmRoadSteering
         Dim angle = _cameraAngle.GetValueOrDefault()
         Dim ahead = (west * Math.Cos(angle) + lateral * Math.Sin(angle)) / _cameraScale
         Dim across = (lateral * Math.Cos(angle) - west * Math.Sin(angle)) / _cameraScale
-        Return New MapPoint(512 + CInt(2.125 * ahead + 19 * across), 397 + CInt(19.5 * ahead - 2 * across))
+        Return New MapPoint(FarmGround.Feet.X + CInt(2.125 * ahead + 19 * across), FarmGround.Feet.Y + CInt(19.5 * ahead - 2 * across))
     End Function
+
+    Protected Overridable Function ApproachTarget(current As MapPoint) As MapPoint?
+        Return Farm
+    End Function
+
+    ' A short final correction cannot just be stretched past the goal. Approach
+    ' from a nearby point where both clicks clear the character. Only the first
+    ' step is sent here. Fresh coordinates determine the actual next click.
+    Private Sub AddApproach(choices As List(Of (Click As MapPoint, Action As String)), current As MapPoint,
+                            mapPanel As Rectangle, hud As Rectangle, canExpose As Boolean)
+        If Not CameraMeasured OrElse ReturningToRoad Then Return
+        Dim target = ApproachTarget(current)
+        If Not target.HasValue OrElse current = target.Value Then Return
+        Dim west = current.X - target.Value.X, side = target.Value.Y - current.Y
+        If west * west + side * side > 100 Then Return
+        Dim direct = Ground(west, side)
+        If RespawnPlan.Distance(direct, FarmGround.Feet) >= FarmGround.MinimumClearance AndAlso
+            (canExpose OrElse Not mapPanel.Contains(direct)) Then Return
+        Dim approaches As New List(Of (Click As MapPoint, Action As String))
+        For Each stride In {8, 7, 6}
+            For Each across In {0, 2, -2, 4, -4, 6, -6, 8, -8}
+                If Math.Abs(across) > stride Then Continue For
+                Dim along = CInt(Math.Sqrt(stride * stride - across * across))
+                For Each offset In {along, -along}
+                    Dim stepPoint = Ground(west - offset, side - across)
+                    Dim finish = Ground(offset, across)
+                    If Not FarmGround.Clear(stepPoint) OrElse Not FarmGround.Clear(finish) OrElse
+                        hud.Contains(finish) OrElse (Not canExpose AndAlso mapPanel.Contains(finish)) Then Continue For
+                    approaches.Add((stepPoint, "Making room for the next ground click"))
+                Next
+            Next
+        Next
+        choices.InsertRange(0, approaches)
+    End Sub
 
     Friend Function Choose(current As MapPoint, mapPanel As Rectangle, Optional hud As Rectangle = Nothing,
                            Optional notices As IReadOnlyList(Of Rectangle) = Nothing, Optional canExpose As Boolean = False) As MapPoint?
@@ -319,11 +407,14 @@ Partial Friend MustInherit Class FarmRoadSteering
             Return Nothing
         End If
         Dim behindHud, behindNotice, behindMap, tried As Boolean
+        AddApproach(choices, current, mapPanel, hud, canExpose)
         AddRecoveryChoices(choices, current)
         For Each candidate In choices
             Dim click = candidate.Click
-            If Not New Rectangle(335, 158, 425, 459).Contains(click) OrElse click = New MapPoint(512, 397) OrElse
-                (click.X < 412 AndAlso click.Y >= 502) Then Continue For
+            If candidate.Action = CameraProbe OrElse RespawnPlan.Distance(click, FarmGround.Feet) < FarmGround.MinimumClearance Then
+                click = FarmGround.DoubleOffset(click)
+            End If
+            If Not FarmGround.Clear(click) Then Continue For
             If hud.Contains(click) Then
                 behindHud = True
             ElseIf notices IsNot Nothing AndAlso notices.Any(Function(panel) panel.Contains(click)) Then
@@ -336,11 +427,13 @@ Partial Friend MustInherit Class FarmRoadSteering
                 _selected = click
                 _usingDetour = If(candidate.Action = SharedDetourAction, _suggestion, Nothing)
                 _stepStatus = candidate.Action
-                If _stepsWithoutProgress > 0 Then
+                If _shortStep Then
+                    _stepStatus = "Short step detected. " & candidate.Action
+                ElseIf _stepsWithoutProgress > 0 Then
                     Dim reason = If(_lastStepMoved, "Moved without progress", "No movement")
                     _stepStatus = $"{reason} (retry {_stepsWithoutProgress}). {candidate.Action}"
                 End If
-                If _cycling Then _stepStatus = "Repeated route positions. " & _stepStatus
+                If _cycling AndAlso Not _shortStep Then _stepStatus = "Repeated route positions. " & _stepStatus
                 Return click
             End If
         Next

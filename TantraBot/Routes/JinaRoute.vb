@@ -1,7 +1,6 @@
 Imports MapPoint = System.Drawing.Point
 
 Friend NotInheritable Class JinaRoute
-    Friend Const MaxSpawnRadius As Integer = 25
 
     ' Paired light and dark strokes across the native JINA TOWN label, relative to the default map layout.
     Friend Shared ReadOnly Town As New PromptPattern With {
@@ -53,7 +52,7 @@ Friend NotInheritable Class JinaRoute
 
     Friend Shared Function Create() As ReturnMap
         Return New ReturnMap With {.RoadOwner = FarmRoadSteering.SharedRoad, .Landmark = Town,
-                                   .Route = Recorded.ToList(), .SpawnRadius = 4}
+                                   .Route = Recorded.ToList(), .SpawnRadius = ReturnMap.DefaultSpawnRadius}
     End Function
 
     Friend Shared Function IsVisible(frame As GameTextReading) As Boolean

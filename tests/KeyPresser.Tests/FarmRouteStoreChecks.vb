@@ -20,6 +20,7 @@ Friend Module FarmRouteStoreChecks
             CheckShambalaRadius(check, temp.CreateSubdirectory("radius").FullName)
             CheckJinaSpawnRadius(check, temp.CreateSubdirectory("jina-spawn").FullName)
             CheckSharedFarmRadius(check, temp.CreateSubdirectory("legacy-shared").FullName)
+            CheckSharedSpawnRadius(check, temp.CreateSubdirectory("shared-spawn").FullName)
             CheckSharedRoutes(check, temp.CreateSubdirectory("games").FullName)
             CheckSharedWorkspace(check, temp.CreateSubdirectory("workspace").FullName)
             CheckManualSharedReturns(check, temp.CreateSubdirectory("manual").FullName)
@@ -52,6 +53,10 @@ Friend Module FarmRouteStoreChecks
                         Dim route = plan.ForMap(name)
                         check(route.FarmRadius = 7 AndAlso EditorField(Of NumericUpDown)(nav, "_farmRadius").Value = 7,
                               $"Game {slot} loads and displays a 7-unit farm radius on the shared {name} road")
+                        check(route.SpawnRadius = 60 AndAlso EditorField(Of NumericUpDown)(nav, "_spawnRadius").Value = 60 AndAlso
+                              route.AtSpawn($"Player{slot}", name, route.Route.First() + New Size(36, 48)) AndAlso
+                              Not route.AtSpawn($"Player{slot}", name, route.Route.First() + New Size(37, 48)),
+                              $"Game {slot} displays a 60-unit circular spawn area on the shared {name} road")
                         Dim state As New RespawnState()
                         Dim player = $"Player{slot}"
                         state.AwaitOrdinaryRespawn(player, 1000)
@@ -73,7 +78,7 @@ Friend Module FarmRouteStoreChecks
         For Each example In {
             (map:=Jina, player:="xCOSMICGAROUx", start:=New Point(335, 819), accepted:=True),
             (map:=Mandara, player:="bartman", start:=New Point(494, 190), accepted:=True),
-            (map:=Mandara, player:="xBLASTx", start:=New Point(494, 200), accepted:=False),
+            (map:=Mandara, player:="xBLASTx", start:=New Point(507, 236), accepted:=False),
             (map:=ShambalaRoute.MapName, player:="xHOMEROx", start:=New Point(129, 512), accepted:=True)}
             Dim player = example.player
             Using nav As New MapNavigator(New LauncherWindowNumbering.NumberedLauncher With {.Number = 7},
@@ -124,7 +129,8 @@ Friend Module FarmRouteStoreChecks
         For Each entry In roads
             Dim road = entry.Value
             Dim old = New With {.Version = 1, .Map = entry.Key, .UseRoad = True, .Landmark = road.Landmark,
-                .Route = road.Route, .HasManualGaps = road.HasManualGaps, .SpawnRadius = road.SpawnRadius, .FarmRadius = 2}
+                .Route = road.Route, .HasManualGaps = road.HasManualGaps,
+                .SpawnRadius = If(entry.Key = ShambalaRoute.MapName, 20, 4), .FarmRadius = 2}
             File.WriteAllText(fileFor(entry.Key), JsonSerializer.Serialize(old))
         Next
 
@@ -136,9 +142,9 @@ Friend Module FarmRouteStoreChecks
             For Each name In roads.Keys
                 choice.SelectedItem = name
                 Dim loaded = library.Read(name)
-                check(loaded IsNot Nothing AndAlso loaded.FarmRadius = 7 AndAlso loaded.SpawnRadius = roads(name).SpawnRadius AndAlso
+                check(loaded IsNot Nothing AndAlso loaded.FarmRadius = 7 AndAlso loaded.SpawnRadius = 60 AndAlso
                       loaded.Route.SequenceEqual(roads(name).Route) AndAlso choice.Text = name AndAlso radius.Value = 7,
-                      $"The version 1 {name} road adopts the 7-unit farm radius and retains its spawn radius and path")
+                      $"The version 1 {name} road adopts the 7-unit farm radius and 60-unit spawn radius without changing its path")
                 radius.Value = 2
             Next
         End Using
@@ -147,11 +153,48 @@ Friend Module FarmRouteStoreChecks
         For Each name In roads.Keys
             Using saved = JsonDocument.Parse(File.ReadAllText(fileFor(name)))
                 Dim loaded = reopened.Read(name)
-                check(saved.RootElement.GetProperty("Version").GetInt32() = 2 AndAlso saved.RootElement.GetProperty("FarmRadius").GetInt32() = 2 AndAlso
+                check(saved.RootElement.GetProperty("Version").GetInt32() = 3 AndAlso saved.RootElement.GetProperty("FarmRadius").GetInt32() = 2 AndAlso
                       loaded IsNot Nothing AndAlso loaded.FarmRadius = 2 AndAlso loaded.HasRoute(),
-                      $"An explicit 2-unit farm radius on {name} survives a version 2 save and restart")
+                      $"An explicit 2-unit farm radius on {name} survives a version 3 save and restart")
             End Using
         Next
+    End Sub
+
+    Private Sub CheckSharedSpawnRadius(check As Action(Of Boolean, String), folder As String)
+        Dim sharedFolder = Directory.CreateDirectory(Path.Combine(folder, "routes", "shared"))
+        Dim longPath = Enumerable.Range(0, 37).Select(Function(i) New Point(336 + CInt(159 * i / 36), 822)).ToList()
+        Dim shortPath As New List(Of Point) From {New Point(100, 200), New Point(115, 200), New Point(130, 200)}
+        Dim files As New List(Of String)
+        For Each name In {Jina, Mandara}
+            Dim old = New With {.Version = 2, .Map = name, .UseRoad = False, .Landmark = If(name = Jina, RespawnPlan.JinaLabel, Nothing),
+                .Route = If(name = Jina, longPath, shortPath), .HasManualGaps = False, .SpawnRadius = If(name = Jina, 25, 4), .FarmRadius = 7}
+            files.Add(Path.Combine(sharedFolder.FullName, $"route-{name}.json"))
+            File.WriteAllText(files.Last(), JsonSerializer.Serialize(old))
+        Next
+        Dim intact = Untouched(files)
+        Dim library As New FarmRouteStore.SharedRoutes(folder)
+        Dim longWalk = library.Read(Jina), shortWalk = library.Read(Mandara)
+        check(longWalk IsNot Nothing AndAlso longWalk.SpawnRadius = 60 AndAlso longWalk.PreviousSpawnRadius.GetValueOrDefault() = 25 AndAlso
+              longWalk.FarmRadius = 7 AndAlso
+              longWalk.Route.SequenceEqual(longPath) AndAlso intact(),
+              "Existing 25-unit Jina recordings open at 60 without rewriting their coordinates or files")
+        check(shortWalk IsNot Nothing AndAlso shortWalk.SpawnRadius = 22 AndAlso shortWalk.FarmRadius = 7 AndAlso
+              shortWalk.Route.SequenceEqual(shortPath) AndAlso shortWalk.HasRoute() AndAlso intact(),
+              "A shorter recording keeps the largest spawn circle that cannot touch the farm area")
+        Using game As New MapNavigator(New LauncherWindowNumbering.NumberedLauncher With {.Number = 7},
+                                       Path.Combine(folder, "map-7.json"), Function() True, sharedRoutes:=library)
+            Dim choice = EditorField(Of ComboBox)(game, "_mapChoice")
+            choice.SelectedItem = Jina
+            Dim spawn = EditorField(Of NumericUpDown)(game, "_spawnRadius")
+            spawn.Value = 25
+            check(game.SaveRecordedFarmRoute(ShambalaRoute.MapName, shortPath) AndAlso
+                  spawn.Value = 22 AndAlso spawn.Maximum = 22 AndAlso library.Read(ShambalaRoute.MapName).HasRoute(),
+                  "Replacing a long route with a short walk clamps the spawn radius in the editor and on disk")
+        End Using
+        Dim reopened = New FarmRouteStore.SharedRoutes(folder).Read(Jina)
+        check(reopened IsNot Nothing AndAlso reopened.SpawnRadius = 25 AndAlso Not reopened.PreviousSpawnRadius.HasValue AndAlso
+              reopened.Route.SequenceEqual(longPath),
+              "A smaller spawn radius chosen after migration survives the next restart")
     End Sub
 
     Private Sub CheckSharedRoutes(check As Action(Of Boolean, String), folder As String)
@@ -245,7 +288,7 @@ Friend Module FarmRouteStoreChecks
                                       Path.Combine(folder, "map-6.json"), Function() True, sharedRoutes:=reopened)
             Dim saved = tab.SaveRecordedFarmRoute(ShambalaRoute.MapName, expected(2).Route)
             Dim shambala = store.Load(New FarmRouteStore.SharedRoutes(folder)).ForMap(ShambalaRoute.MapName)
-            check(saved AndAlso ShambalaRoute.IsRecorded(shambala) AndAlso shambala.SpawnRadius = 20,
+            check(saved AndAlso ShambalaRoute.IsRecorded(shambala) AndAlso shambala.SpawnRadius = 60,
                   "Saving an identical shared Shambala walk keeps the portal and spawn tolerance for other tabs")
         End Using
         File.WriteAllText(files(0), "{")
@@ -402,17 +445,17 @@ Friend Module FarmRouteStoreChecks
             Dim saved = game.SaveRecordedFarmRoute(Jina, points)
             Dim spawn = EditorField(Of NumericUpDown)(game, "_spawnRadius")
             Dim farm = EditorField(Of NumericUpDown)(game, "_farmRadius")
-            check(saved AndAlso spawn.Maximum = 25 AndAlso farm.Maximum = 15 AndAlso farm.Value = 7,
-                  "A custom Jina walk allows a 25-unit spawn radius and keeps its separate farm settings")
-            If Not saved OrElse spawn.Maximum < 25 Then Return
+            check(saved AndAlso spawn.Maximum = 60 AndAlso spawn.Value = 60 AndAlso farm.Maximum = 15 AndAlso farm.Value = 7,
+                  "A custom Jina walk allows a 60-unit spawn radius and keeps its separate farm settings")
+            If Not saved OrElse spawn.Maximum < 60 Then Return
             spawn.Value = 4
-            spawn.Value = 25
+            spawn.Value = 60
         End Using
 
         Dim reopened As New FarmRouteStore.SharedRoutes(folder)
         Dim plan = New FarmRouteStore(Path.Combine(folder, "return-2.json")).Load(reopened)
         Dim route = plan.ForMap(Jina)
-        check(route IsNot Nothing AndAlso route.SpawnRadius = 25 AndAlso route.FarmRadius = 7 AndAlso
+        check(route IsNot Nothing AndAlso route.SpawnRadius = 60 AndAlso route.FarmRadius = 7 AndAlso
               route.Route.SequenceEqual(points) AndAlso Not FarmRoadSteering.IsRoad(Jina, route) AndAlso siblingFiles(),
               "Game 2 reloads Game 7's Jina edit without changing the recorded walk, Mandara or Shambala")
         If route Is Nothing Then Return
@@ -426,20 +469,20 @@ Friend Module FarmRouteStoreChecks
         Dim second = state.Observe(plan, 1400, player, 65, False, actual, Jina)
         check(second = RespawnAction.StartRoute AndAlso state.ActiveRoute Is route,
               "Two matching Jina readings at 336/824 start bartman's saved walk from 319/819 to 196/819")
-        Dim edge = points.First() + New Size(15, 20)
-        Dim outside = points.First() + New Size(26, 0)
+        Dim edge = points.First() + New Size(36, 48)
+        Dim outside = points.First() + New Size(61, 0)
         check(route.AtSpawn(player, Jina, edge) AndAlso Not route.AtSpawn(player, Jina, outside) AndAlso
               Not route.AtSpawn(player, Jina, edge + New Size(1, 0)),
-              "Jina includes the diagonal 25-unit boundary and rejects both 26 units and a point just outside the circle")
+              "Jina includes the diagonal 60-unit boundary and rejects both 61 units and a point just outside the circle")
         state = New RespawnState()
         state.AwaitOrdinaryRespawn(player, 2000)
         state.Observe(plan, 2200, player, 65, False, outside, Jina)
         check(state.Observe(plan, 2400, player, 65, False, outside, Jina) = RespawnAction.WaitForSavedSpawn AndAlso
-              state.Notice.Contains("within 25 units of 319 / 819"), "The outside-spawn hold reports Jina's saved 25-unit limit")
+              state.Notice.Contains("within 60 units of 319 / 819"), "The outside-spawn hold reports Jina's saved 60-unit limit")
         state.Observe(plan, 2600, player, 65, False, actual, Mandara)
         check(state.Phase = RespawnPhase.Paused, "Matching coordinates on another map cannot release the Jina hold")
-        route.SpawnRadius = 26
-        check(Not route.HasRoute(Jina), "A 26-unit spawn radius is invalid even on Jina")
+        route.SpawnRadius = 61
+        check(Not route.HasRoute(Jina), "A 61-unit spawn radius is invalid even on Jina")
     End Sub
 
     Private Sub CheckShambalaRadius(check As Action(Of Boolean, String), folder As String)
@@ -459,11 +502,12 @@ Friend Module FarmRouteStoreChecks
             Dim radius = DirectCast(getField("_spawnRadius"), System.Windows.Forms.NumericUpDown)
             Dim farm = DirectCast(getField("_farmRadius"), System.Windows.Forms.NumericUpDown)
             choice.SelectedItem = ShambalaRoute.MapName
-            check(choice.Text = ShambalaRoute.MapName AndAlso radius.Maximum = 20 AndAlso radius.Value = 20 AndAlso
-                  farm.Maximum = 15 AndAlso farm.Value = 7, "Game 2 restores the 20-unit Shambala spawn and 7-unit farm radius")
+            check(choice.Text = ShambalaRoute.MapName AndAlso radius.Maximum = 60 AndAlso radius.Value = 60 AndAlso
+                  farm.Maximum = 15 AndAlso farm.Value = 7 AndAlso ShambalaRoute.LandingRadius = 20,
+                  "Game 2 restores the 60-unit Shambala spawn independently of its 7-unit farm radius and 20-unit portal landing")
             For Each name In {Jina, Mandara}
                 choice.SelectedItem = name
-                check(radius.Maximum = If(name = Jina, 25, 15) AndAlso radius.Value = plan.ForMap(name).SpawnRadius,
+                check(radius.Maximum = 60 AndAlso radius.Value = plan.ForMap(name).SpawnRadius,
                       $"The Shambala radius cannot change the {name} limits or settings")
             Next
             choice.SelectedItem = ShambalaRoute.MapName
@@ -472,8 +516,8 @@ Friend Module FarmRouteStoreChecks
             check(untouchedMaps() AndAlso store.Load().ForMap(ShambalaRoute.MapName).SpawnRadius = 20,
                   "The Shambala radius survives editing and reloading its own file")
         End Using
-        route.SpawnRadius = 21
-        check(Not route.HasRoute(), "A 21-unit spawn radius is invalid on the recorded Shambala route")
+        route.SpawnRadius = 61
+        check(Not route.HasRoute(), "A 61-unit spawn radius is invalid on the recorded Shambala route")
     End Sub
 
     Private Sub CheckEditor(check As Action(Of Boolean, String), folder As String)

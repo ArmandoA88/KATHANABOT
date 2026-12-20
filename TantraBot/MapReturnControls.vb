@@ -25,7 +25,7 @@ Partial Friend NotInheritable Class MapNavigator
     Private _learningPrompt As Boolean
     Private ReadOnly _enableReturn As New CheckBox With {.Text = "Return after death", .AutoSize = True}
     Private ReadOnly _planLabel As New Label With {.AutoSize = True, .MaximumSize = New Size(700, 0)}
-    Private ReadOnly _spawnRadius As New NumericUpDown With {.Minimum = 1, .Maximum = 15, .Width = 48}
+    Private ReadOnly _spawnRadius As New NumericUpDown With {.Minimum = 1, .Maximum = ReturnMap.DefaultSpawnRadius, .Width = 48}
     Private ReadOnly _farmRadius As New NumericUpDown With {.Minimum = 1, .Maximum = 15, .Width = 48}
     Private ReadOnly _setup As New FlowLayoutPanel With {.AutoSize = True, .FlowDirection = FlowDirection.TopDown, .WrapContents = False}
     Private ReadOnly _mapChoice As New ComboBox With {.DropDownStyle = ComboBoxStyle.DropDownList, .Width = 135, .AccessibleName = "Return route map"}
@@ -241,9 +241,9 @@ Partial Friend NotInheritable Class MapNavigator
             Return
         End If
         If name <> EditingMap Then _mapChoice.SelectedItem = name
-        If Not selected.AtSpawn(RecordingOwner(_latestReading), name, _position.Value) Then
+        If selected.FindStart(RecordingOwner(_latestReading), name, _position.Value) Is Nothing Then
             Dim spawn = selected.Route.First()
-            _notice.Text = $"Outside the {name} spawn. Move within {selected.SpawnRadius} units of {spawn.X} / {spawn.Y}, then follow the route again."
+            _notice.Text = $"Move within {selected.SpawnRadius} units of {spawn.X} / {spawn.Y} or within {FarmRouteJoin.Radius} units of a later {name} breadcrumb, then follow the route again."
             Return
         End If
         BeginWalk(selected.WalkingWaypoints(), selected.Route, selected)
@@ -269,7 +269,7 @@ Partial Friend NotInheritable Class MapNavigator
         Dim previous = plan.ForMap(EditingMap)
         Dim updated = previous.Copy()
         updated.FarmRadius = CInt(_farmRadius.Value)
-        updated.SpawnRadius = CInt(_spawnRadius.Value)
+        updated.SpawnRadius = Math.Min(CInt(_spawnRadius.Value), updated.MaxSpawnRadius(EditingMap))
         plan.SetMap(EditingMap, updated)
         StorePlan(plan, EditingMap, preferencesOnly:=previous.SpawnRadius = updated.SpawnRadius AndAlso previous.FarmRadius = updated.FarmRadius)
     End Sub
@@ -307,6 +307,7 @@ Partial Friend NotInheritable Class MapNavigator
                 _routeFiles.SavePreferences(plan, validateMap)
             Else
                 _sharedRoutes.Save(_routeFiles, validateMap, plan.ForMap(validateMap))
+                edited.PreviousSpawnRadius = Nothing
             End If
             _returnPlan = plan
             If validateMap Is Nothing OrElse _targets Is Nothing OrElse validateMap = GroundRouteMap() Then
@@ -365,7 +366,8 @@ Partial Friend NotInheritable Class MapNavigator
         If _sharedRoutes Is Nothing OrElse points Is Nothing OrElse Not previous.Route.SequenceEqual(points) Then
             candidate.RoadOwner = Nothing
         End If
-        candidate.SpawnRadius = Math.Min(candidate.SpawnRadius, candidate.MaxSpawnRadius(map))
+        Dim maxSpawn = candidate.MaxSpawnRadius(map)
+        candidate.SpawnRadius = If(previous.Route.Count = 0, maxSpawn, Math.Min(candidate.SpawnRadius, maxSpawn))
         candidate.UseWasd = False
         candidate.ResumeHp = previous.ResumeHp.GetValueOrDefault(_returnPlan.ResumeHp)
         If Not candidate.HasRoute(map) Then
@@ -441,7 +443,7 @@ Partial Friend NotInheritable Class MapNavigator
                 canonical.Offset(MapArea.X - readout.X, MapArea.Y - readout.Y)
                 landmark.Area = canonical
                 Dim plan = _returnPlan.Copy()
-                Dim learned = If(plan.ForMap(name), New ReturnMap()).Copy()
+                Dim learned = If(plan.ForMap(name), New ReturnMap With {.SpawnRadius = ReturnMap.DefaultSpawnRadius}).Copy()
                 learned.Landmark = landmark
                 plan.SetMap(name, learned)
                 If IdentifyMap(frame, mapFrame, plan) <> name Then
@@ -760,21 +762,27 @@ Partial Friend NotInheritable Class MapNavigator
                 RaiseEvent ReturnStarted(_returnState.ActiveMap)
                 If Not SetRouteSteering(sample.Character, _returnState.ActiveMap, _returnState.ActiveRoute) Then Return
                 _stepFrom = Nothing
-                Dim leg = _returnState.ActiveRoute.WalkingWaypoints()
-                _recordedLegOrigin = leg.First()
-                ' The spawn check has already confirmed the first breadcrumb within its configured radius.
-                Dim startsWithGap = leg.Count > 1 AndAlso ReturnMap.IsManualGap(leg(0), leg(1))
-                If leg.Count > 1 AndAlso (_roadSteering IsNot Nothing OrElse startsWithGap OrElse Not ReturnMap.IsManualGap(sample.Position.Value, leg(1))) Then leg.RemoveAt(0)
-                _targets = New Queue(Of MapPoint)(leg)
-                BeginPlaybackTrail(_returnState.ActiveMap, _returnState.ActiveRoute.Route, sample.Character)
-                If startsWithGap Then
+                Dim entry = _returnState.RouteEntry
+                If Not JoinFarmRoute(entry, sample.Position.Value) Then
+                    HaltReturn("Cannot confirm a walking leg near the current position.")
+                    Return
+                End If
+                BeginJoinedTrail(_returnState.ActiveMap, sample.Character, entry)
+                If _recordedLegOrigin.HasValue AndAlso ReturnMap.IsManualGap(_recordedLegOrigin.Value, _targets.Peek()) Then
                     WatchNextWaypoint(now, reason:="Gap in the recorded path.")
                 Else
-                    RouteStatus("Spawn confirmed. Preparing the camera for the return.")
+                    RouteStatus($"Joining at {entry.Anchor.X} / {entry.Anchor.Y}. Preparing the camera for the return.")
                 End If
                 RaiseEvent LivingRespawnConfirmed(sample.Character)
             Case RespawnAction.WaitForSavedSpawn
                 RaiseEvent LivingRespawnConfirmed(sample.Character)
+            Case RespawnAction.RejoinRoute
+                Dim entry = _returnState.RouteEntry
+                If Not JoinFarmRoute(entry, sample.Position.Value) Then
+                    HaltReturn("Cannot confirm the route near the held waypoint.")
+                    Return
+                End If
+                RouteStatus($"Rejoining the closest breadcrumb at {entry.Anchor.X} / {entry.Anchor.Y}.")
             Case RespawnAction.ReachedWaypoint
                 If AwaitingShambalaLanding() Then
                     FinishShambalaLanding()
@@ -782,6 +790,8 @@ Partial Friend NotInheritable Class MapNavigator
                 End If
                 If LastRoadBend() AndAlso AtWalkDestination(sample.Position.Value) Then _targets.Dequeue()
                 _recordedLegOrigin = _targets.Dequeue()
+                _joinTarget = Nothing
+                _extraBreadcrumb = False
                 If _targets.Count = 0 Then
                     _targets = Nothing
                     _arrivalSteering = _roadSteering
@@ -810,10 +820,11 @@ Partial Friend NotInheritable Class MapNavigator
         End If
     End Function
 
-    Private Sub WatchNextWaypoint(now As Long, Optional restartOrigin As MapPoint? = Nothing, Optional reason As String = "")
+    Private Sub WatchNextWaypoint(now As Long, Optional restartOrigin As MapPoint? = Nothing, Optional reason As String = "",
+                                  Optional rejoinIndex As Integer = -1)
         Dim radius = WaypointRadius()
         If AwaitingShambalaLanding() Then radius = ShambalaRoute.LandingRadius
-        _returnState.WaitForWaypoint(_targets.Peek(), radius, now, restartOrigin, reason, includeFarm:=LastRoadBend())
+        _returnState.WaitForWaypoint(_targets.Peek(), radius, now, restartOrigin, reason, includeFarm:=LastRoadBend(), rejoinIndex:=rejoinIndex)
         _notice.Text = RecoveryNotice
         _timer.Start()
     End Sub
@@ -829,14 +840,20 @@ Partial Friend NotInheritable Class MapNavigator
             Return
         End If
         Dim remaining = _targets
+        Dim pending = PendingFarmIndex(_returnState.ActiveRoute.WalkingWaypoints())
+        If OnTimedPortalApproach(_targets.Peek()) OrElse
+            (_recordedLegOrigin.HasValue AndAlso ReturnMap.IsManualGap(_recordedLegOrigin.Value, _targets.Peek())) Then pending = -1
+        Dim extra = _extraBreadcrumb
         Halt(reason)
         _targets = remaining
         If Not SetRouteSteering(_playbackOwner, _returnState.ActiveMap, _returnState.ActiveRoute) Then Return
-        WatchNextWaypoint(now, reason:=reason)
+        _extraBreadcrumb = extra
+        WatchNextWaypoint(now, reason:=reason, rejoinIndex:=pending)
     End Sub
 
     ' The account owner has already matched the same live process, start time, slot and verified character.
-    Friend Function RestoreInterruptedWaypoint(character As String, mapName As String, waypoint As MapPoint, Optional origin As MapPoint? = Nothing) As Boolean
+    Friend Function RestoreInterruptedWaypoint(character As String, mapName As String, waypoint As MapPoint,
+                                               Optional origin As MapPoint? = Nothing, Optional savedIndex As Integer = -1) As Boolean
         If Not ReturnEnabledForSession() OrElse _returnState.Phase <> RespawnPhase.Monitoring OrElse
             Not KeyPresserSettings.IsCharacterName(character) OrElse _recordingCharacter Is Nothing OrElse
             Not String.Equals(character, _recordingCharacter(), StringComparison.Ordinal) Then Return False
@@ -846,8 +863,9 @@ Partial Friend NotInheritable Class MapNavigator
             Return False
         End If
         Dim points = path.WalkingWaypoints()
-        Dim index = points.IndexOf(waypoint)
-        If index < 0 OrElse index <> points.LastIndexOf(waypoint) Then
+        Dim index = If(savedIndex >= 0, savedIndex, points.IndexOf(waypoint))
+        If index < 0 OrElse index >= points.Count OrElse points(index) <> waypoint OrElse
+            (savedIndex < 0 AndAlso index <> points.LastIndexOf(waypoint)) Then
             HaltReturn($"Could not identify a unique saved {mapName} waypoint at {waypoint.X} / {waypoint.Y}. Check this character's saved route.")
             Return False
         End If
@@ -860,6 +878,8 @@ Partial Friend NotInheritable Class MapNavigator
         _targets = New Queue(Of MapPoint)(points.Skip(index))
         Dim afterPortal = _transit IsNot Nothing AndAlso index > points.IndexOf(ShambalaRoute.Landing)
         If afterPortal Then _transit = Nothing
+        Dim allowJoin = savedIndex < 0 AndAlso Not origin.HasValue AndAlso index < points.Count - 1 AndAlso
+            Not OnTimedPortalApproach(waypoint) AndAlso (index = 0 OrElse Not ReturnMap.IsManualGap(points(index - 1), waypoint))
         BeginPlaybackTrail(mapName, path.Route, character)
         _waypointTotal = points.Count - If(index > 0, 1, 0)
         If origin.HasValue Then
@@ -873,7 +893,7 @@ Partial Friend NotInheritable Class MapNavigator
                 origin = Nothing
             End If
         End If
-        WatchNextWaypoint(Environment.TickCount64, origin)
+        WatchNextWaypoint(Environment.TickCount64, origin, rejoinIndex:=If(allowJoin, index, -1))
         Return True
     End Function
 

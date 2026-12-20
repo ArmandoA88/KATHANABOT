@@ -208,7 +208,7 @@ Partial Friend MustInherit Class FarmRoadSteering
                         ThenBy(Function(p) RespawnPlan.Distance(current, p))
                     Dim distance = RespawnPlan.Distance(current, point)
                     If distance < 3 OrElse distance > RejoinLimit() Then Continue For
-                    Dim scale = Math.Min(1.0, 5 / distance)
+                    Dim scale = Math.Min(1.0, 8 / distance)
                     extra.Add((Ground(CInt((current.X - point.X) * scale), CInt((point.Y - current.Y) * scale)), "Trying another point on this leg"))
                     If extra.Count >= 4 Then Exit For
                 Next

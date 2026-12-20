@@ -3,7 +3,6 @@ Imports MapPoint = System.Drawing.Point
 ' Only this exact pair of recorded walks uses the Ciudad Anu portal.
 Friend NotInheritable Class ShambalaRoute
     Friend Const MapName As String = "Shambala"
-    Friend Const TownSpawnRadius As Integer = 20
     Friend Const LandingRadius As Integer = 20
     Friend Shared ReadOnly Spawn As New MapPoint(122, 512)
     Friend Shared ReadOnly Entry As New MapPoint(78, 513)
@@ -51,13 +50,14 @@ Friend NotInheritable Class ShambalaRoute
     ' the discontinuity into a long walking step.
     Private Shared ReadOnly Checkpoints As Integer() = {0, 6, 11, 18, 24, 28, 34, 38, 39, 45, 50, 55, 59, 64, 68, 71, 75, 79, 84}
 
-    Friend Shared Function Waypoints() As List(Of MapPoint)
+    Friend Shared Function Waypoints(Optional breadcrumbIndices As List(Of Integer) = Nothing) As List(Of MapPoint)
+        breadcrumbIndices?.AddRange(Checkpoints)
         Return Checkpoints.Select(Function(i) Recorded(i)).ToList()
     End Function
 
     Friend Shared Function Create() As ReturnMap
         Return New ReturnMap With {.RoadOwner = FarmRoadSteering.SharedRoad, .Landmark = Label, .Route = Recorded.ToList(),
-                                   .HasManualGaps = True, .SpawnRadius = TownSpawnRadius}
+                                   .HasManualGaps = True, .SpawnRadius = ReturnMap.DefaultSpawnRadius}
     End Function
 
     Friend Shared Function IsRecorded(path As ReturnMap) As Boolean

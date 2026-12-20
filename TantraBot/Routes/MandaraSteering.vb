@@ -7,7 +7,7 @@ Friend NotInheritable Class MandaraSteering
 
     Private Sub New(character As String, path As ReturnMap)
         MyBase.New(character, RespawnPlan.BuiltInMap, path, townTolerance:=20, lateralLimit:=6)
-        ConfigureScale(minimumScale:=1.0, probeLength:=4.0, probeTravel:=2.5)
+        ConfigureScale(minimumScale:=0.75, probeLength:=8.0, probeTravel:=2.5)
     End Sub
 
     Friend Shared Function Create(character As String, path As ReturnMap) As FarmRoadSteering

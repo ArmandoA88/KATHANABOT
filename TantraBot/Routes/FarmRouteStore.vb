@@ -90,7 +90,7 @@ Partial Friend NotInheritable Class FarmRouteStore
         If item Is Nothing OrElse item.Route Is Nothing OrElse
             (name <> RespawnPlan.BuiltInMap AndAlso (item.Landmark Is Nothing OrElse Not item.Landmark.Valid())) OrElse
             (name <> RespawnPlan.BuiltInMap AndAlso name.Equals(RespawnPlan.BuiltInMap, StringComparison.OrdinalIgnoreCase)) OrElse
-            item.SpawnRadius < 1 OrElse item.SpawnRadius > item.MaxSpawnRadius(name) OrElse item.FarmRadius < 1 OrElse item.FarmRadius > 15 OrElse
+            item.SpawnRadius < 1 OrElse item.SpawnRadius > ReturnMap.DefaultSpawnRadius OrElse item.FarmRadius < 1 OrElse item.FarmRadius > 15 OrElse
             item.ResumeHp.GetValueOrDefault(50) < 1 OrElse item.ResumeHp.GetValueOrDefault(50) > 100 OrElse
             (item.Route.Count > 0 AndAlso Not item.HasRoute(name)) Then Throw New InvalidDataException($"Invalid route for {name}.")
     End Sub

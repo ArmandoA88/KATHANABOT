@@ -3,7 +3,9 @@ Imports MapPoint = System.Drawing.Point
 ' The movement controller counts individual attempts. This separate clock
 ' measures progress along the whole leg across angle changes and sweeps.
 Friend NotInheritable Class FarmProgress
-    Private Const MinimumGain As Double = 2
+    ' One coordinate step toward a diagonal target can reduce distance by
+    ' less than one unit. It still needs two fresh readings beyond the best.
+    Private Const MinimumGain As Double = 0.5
     Private _remaining As Integer
     Private _target As MapPoint
     Private _since As Long
@@ -129,7 +131,7 @@ Partial Friend NotInheritable Class MapNavigator
             _zoomNotchesRemaining = 0
             _adaptiveDrags.Clear()
             _groundAfterDrag = Nothing
-            If _roadSteering Is Nothing Then _groundSteering = New MapGroundSteering()
+            If _roadSteering Is Nothing Then _groundSteering.RecalibrateFarm()
         End If
         _roadSteering?.ApplyRecoveryStage(stage, current)
         _appliedStage = stage

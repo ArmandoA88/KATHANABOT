@@ -94,7 +94,7 @@ Friend Module WaypointRecoveryChecks
             ' Keep the character stationary over fresh polls during farm zoom.
             ' Only the caller's next observation may authorize a movement step.
             For frame = 1 To 8
-                If ZoomOutCount = CameraReleases * 5 Then Exit For
+                If ZoomOutCount = CameraReleases * ExpectedFarmZoomOut Then Exit For
                 Dim before = ZoomInCount + ZoomOutCount
                 ObserveFrame(position, hp, character, map, 0, prompt, portal, Nothing)
                 If ZoomInCount + ZoomOutCount = before Then Exit For
@@ -253,9 +253,9 @@ Friend Module WaypointRecoveryChecks
             check(nav.DashboardRecoveryAlert = blockedNotice AndAlso nav.RecoveryNotice = blockedNotice,
                   "A fresh map read preserves the movement failure and waypoint on both the route page and dashboard")
             nav.AcknowledgeDashboardNotice()
-            game.Observe(outside)
+            game.Observe(outside, age:=100)
             check(nav.WaitingForWaypoint AndAlso nav.DashboardRecoveryAlert = "" AndAlso game.Clicks = 0,
-                  "One dashboard click clears the warning while standing two units from an intermediate waypoint keeps the route held")
+                  "Acknowledging the warning and repeating one capture cannot release the held walk")
             game.Observe(Checkpoint, age:=2000)
             game.Observe(Checkpoint)
             game.Observe(Checkpoint, age:=100)
@@ -490,7 +490,7 @@ Friend Module WaypointRecoveryChecks
             game.ObserveShambala(landing)
             check(game.Clicks = before + 2 AndAlso game.GroundClicks.LastOrDefault() <> ShambalaPortalReader.Target,
                   "The next frame sends a fresh background step from the landing")
-            check(game.CameraDrags = 1 AndAlso game.ZoomInCount = 32 AndAlso game.ZoomOutCount = 5,
+            check(game.CameraDrags = 1 AndAlso game.ZoomInCount = 32 AndAlso game.ZoomOutCount = ExpectedFarmZoomOut,
                   "Crossing the portal continues the same walk without repeating the camera tilt or zoom")
             For Each p In secondWalk.SkipLast(2)
                 game.ObserveShambala(p)
@@ -569,14 +569,14 @@ Friend Module WaypointRecoveryChecks
         Using game As New Game(ShambalaCharacter, ShambalaSlot)
             game.Plan.OtherMaps(ShambalaRoute.MapName) = ShambalaRoute.Create()
             game.State.AwaitOrdinaryRespawn(ShambalaCharacter, game.Clock)
-            game.ObserveShambala(New Point(143, 512))
-            game.ObserveShambala(New Point(143, 512))
+            game.ObserveShambala(New Point(183, 512))
+            game.ObserveShambala(New Point(183, 512))
             check(game.State.Phase = RespawnPhase.AwaitSavedSpawn AndAlso game.Clicks = 0,
                   "The extra room for a moving character does not expand the confirmed spawn area")
-            game.ObserveShambala(New Point(142, 512))
-            game.ObserveShambala(New Point(142, 512))
+            game.ObserveShambala(New Point(182, 512))
+            game.ObserveShambala(New Point(182, 512))
             check(game.Nav.ReturningToFarm AndAlso game.Remaining.FirstOrDefault() = first,
-                  "The Shambala spawn at 20 units starts after two fresh readings while 21 units is rejected")
+                  "The Shambala spawn at 60 units starts after two fresh readings while 61 units is rejected")
         End Using
         Using game As New Game(ShambalaCharacter, ShambalaSlot)
             game.Plan.OtherMaps(ShambalaRoute.MapName) = ShambalaRoute.Create()
@@ -810,7 +810,7 @@ Friend Module WaypointRecoveryChecks
                   "Two matching Mandara readings at 494/190 restore the next turn without clicking early")
             game.Observe(origin)
             check(game.CameraDrags = 1 AndAlso game.CameraReleases = 1 AndAlso game.ZoomInCount = 32 AndAlso
-                  game.ZoomOutCount = 5 AndAlso game.Clicks = 0, "Restoring Mandara sets the angle and zoom before moving")
+                  game.ZoomOutCount = ExpectedFarmZoomOut AndAlso game.Clicks = 0, "Restoring Mandara sets the angle and zoom before moving")
             For i = 1 To 3
                 game.Observe(origin)
             Next
@@ -890,10 +890,10 @@ Friend Module WaypointRecoveryChecks
                   "Two readings at 325/828 rejoin the first leg without skipping its waypoint")
             game.Observe(offRoad, map:=jina)
             check(game.CameraDrags = 2 AndAlso game.CameraReleases = 2 AndAlso game.ZoomInCount = 64 AndAlso
-                  game.ZoomOutCount = 10 AndAlso game.Clicks = count,
+                  game.ZoomOutCount = 2 * ExpectedFarmZoomOut AndAlso game.Clicks = count,
                   "A second Jina walk in the same window resets the camera angle and zoom before the recovery click")
             game.Observe(offRoad, map:=jina)
-            check(game.GroundClicks.LastOrDefault() = New Point(420, 365) AndAlso game.Clicks = count + 1,
+            check(game.GroundClicks.LastOrDefault() = New Point(328, 333) AndAlso game.Clicks = count + 1,
                   "The first recovery click at 325/828 goes toward the road")
 
             ' The first click slides along the obstacle, then the character stays pinned.
@@ -1226,7 +1226,7 @@ Friend Module WaypointRecoveryChecks
                 If closerView Then check(blocked > 0, "The closer Jina view encounters the simulated crossing obstacle")
                 check(RespawnPlan.Distance(current, goal) <= 7 AndAlso game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat,
                       $"{scenario} reaches the 7-unit farm area around {goal} from {start} (last {current})")
-                check(game.CameraDrags = 1 AndAlso game.ZoomInCount = 32 AndAlso game.ZoomOutCount = 5,
+                check(game.CameraDrags = 1 AndAlso game.ZoomInCount = 32 AndAlso game.ZoomOutCount = ExpectedFarmZoomOut,
                       $"{scenario} keeps the same camera angle and zoom through all waypoints")
                 game.Observe(current, character:=character, map:=routeName)
                 game.Observe(current, character:=character, map:=routeName)
@@ -1255,7 +1255,7 @@ Friend Module WaypointRecoveryChecks
                   pending.FirstOrDefault() = start AndAlso pending.LastOrDefault() = New Point(196, 819) AndAlso game.Clicks = 0,
                   "Game 7 accepts bartman at 334/826 and keeps 319/819 pending because the next turn is over 30 units away")
             game.Observe(current, character:=player, map:=jina)
-            check(game.CameraReleases = 1 AndAlso game.ZoomInCount = 32 AndAlso game.ZoomOutCount = 5 AndAlso
+            check(game.CameraReleases = 1 AndAlso game.ZoomInCount = 32 AndAlso game.ZoomOutCount = ExpectedFarmZoomOut AndAlso
                   game.Clicks = 0 AndAlso game.MovementKeyEvents = 0,
                   "The custom return finishes its camera drag and zoom before moving")
             game.Observe(current, character:=player, map:=jina)

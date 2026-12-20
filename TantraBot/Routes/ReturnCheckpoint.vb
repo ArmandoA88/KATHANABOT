@@ -23,6 +23,16 @@ Friend NotInheritable Class ReturnCheckpoint
             New With {.Route = route, .Keyboard = useKeys})))
     End Function
 
+    Friend Function MatchesRoute(route As ReturnMap, Optional useKeys As Boolean = False) As Boolean
+        If Revision = Signature(route, useKeys) Then Return True
+        ' Only a file upgraded on load has an earlier spawn radius. The exact
+        ' prior settings, character preferences and points must still match.
+        If Not route.PreviousSpawnRadius.HasValue Then Return False
+        Dim previous = route.Copy()
+        previous.SpawnRadius = route.PreviousSpawnRadius.Value
+        Return Revision = Signature(previous, useKeys)
+    End Function
+
     Friend Function Fresh(slotNumber As Long, now As DateTime) As Boolean
         Return Slot = slotNumber AndAlso Slot > 0 AndAlso KeyPresserSettings.IsCharacterName(Character) AndAlso
             Not String.IsNullOrWhiteSpace(MapName) AndAlso MapName.Length <= 256 AndAlso Not String.IsNullOrEmpty(Revision) AndAlso
@@ -133,8 +143,8 @@ Partial Friend NotInheritable Class MapNavigator
             _checkpointPoints = route.WalkingWaypoints()
             _lastCheckpoint = Nothing
         End If
-        Dim index = _checkpointPoints.Count - _targets.Count
-        If index < 0 OrElse _checkpointPoints(index) <> _targets.Peek() Then Return
+        Dim index = PendingFarmIndex(_checkpointPoints)
+        If index < 0 Then Return
         Dim utc = DateTime.UtcNow
         If _lastCheckpoint IsNot Nothing AndAlso _lastCheckpoint.NextIndex = index AndAlso _lastCheckpoint.Hold = WaitingForWaypoint Then
             Dim elapsed = utc - _lastCheckpoint.SavedUtc
@@ -181,13 +191,13 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         Dim route = _returnPlan.ForMap(saved.MapName)
         If route Is Nothing OrElse Not route.HasRoute(saved.MapName) OrElse
-            (saved.Revision <> ReturnCheckpoint.Signature(route) AndAlso saved.Revision <> ReturnCheckpoint.Signature(route, True)) Then
+            (Not saved.MatchesRoute(route) AndAlso Not saved.MatchesRoute(route, True)) Then
             ClearReturnCheckpoint()
             HaltReturn("The saved return route changed. Check your position and restart the account.")
             Return
         End If
         Dim points = route.WalkingWaypoints()
-        If saved.NextIndex >= points.Count OrElse Not RestoreInterruptedWaypoint(character, saved.MapName, points(saved.NextIndex)) Then
+        If saved.NextIndex >= points.Count OrElse Not RestoreInterruptedWaypoint(character, saved.MapName, points(saved.NextIndex), savedIndex:=saved.NextIndex) Then
             ClearReturnCheckpoint()
             Return
         End If
@@ -226,6 +236,8 @@ Partial Friend NotInheritable Class MapNavigator
         _checkpointObservedAt = sample.CapturedAt
         If Not _checkpointCandidate.Equals(sample.Position) Then
             _checkpointCandidate = sample.Position
+            _joinTarget = Nothing
+            _extraBreadcrumb = False
             Dim index = saved.RejoinIndex(_checkpointPoints, sample.Position.Value)
             Dim nextIndex = If(index < 0, saved.NextIndex, index)
             _targets = New Queue(Of MapPoint)(_checkpointPoints.Skip(nextIndex))
@@ -235,14 +247,29 @@ Partial Friend NotInheritable Class MapNavigator
             ' stationary re-read of the exact saved spot can reclaim it.
             Dim detour = Not saved.Hold AndAlso nextIndex > 0 AndAlso saved.Position.Equals(sample.Position) AndAlso
                 _roadSteering IsNot Nothing AndAlso _roadSteering.OnSavedDetour(sample.Position.Value)
-            ' A keyboard stall on the approach to the first breadcrumb has no
-            ' preceding leg. Retry that same point with clicks only after the
-            ' normal two fresh readings inside the saved spawn area.
-            Dim retrySpawn = saved.NextIndex = 0 AndAlso _roadSteering Is Nothing AndAlso
-                saved.Revision = ReturnCheckpoint.Signature(_checkpointRoute, True) AndAlso
-                RespawnPlan.Distance(saved.Position.Value, sample.Position.Value) <= 8 AndAlso
+            ' A stalled return or an interrupted approach can be off the line.
+            ' Rebuild from the live breadcrumb only on the verified section.
+            Dim heldMouseWalk = saved.Hold AndAlso saved.MatchesRoute(_checkpointRoute)
+            If index < 0 AndAlso Not detour AndAlso (saved.Position.Equals(sample.Position) OrElse heldMouseWalk) AndAlso
+                Not OnTimedPortalApproach(_targets.Peek()) Then
+                Dim entry = FarmRouteJoin.Find(_checkpointRoute, sample.Position.Value, nextIndex)
+                If entry IsNot Nothing AndAlso (entry.Index > 0 OrElse _checkpointRoute.AtSpawn(saved.Character, saved.MapName, sample.Position.Value)) AndAlso
+                    JoinFarmRoute(entry, sample.Position.Value) Then
+                    WatchNextWaypoint(sample.CapturedAt - 1, sample.Position)
+                    Return False
+                End If
+            End If
+            ' Legacy keyboard holds can have a last movement still in flight.
+            Dim firstPoint = saved.NextIndex = 0 AndAlso _roadSteering Is Nothing
+            Dim firstRoadLeg = saved.NextIndex = 1 AndAlso _roadSteering IsNot Nothing
+            Dim retrySpawn = index < 0 AndAlso (firstPoint OrElse firstRoadLeg) AndAlso
+                (Not saved.Hold OrElse (firstPoint AndAlso saved.MatchesRoute(_checkpointRoute, True))) AndAlso
+                If(firstPoint AndAlso saved.Hold, RespawnPlan.Distance(saved.Position.Value, sample.Position.Value) <= 8,
+                   saved.Position.Equals(sample.Position)) AndAlso
                 _checkpointRoute.AtSpawn(saved.Character, saved.MapName, saved.Position.Value) AndAlso
                 _checkpointRoute.AtSpawn(saved.Character, saved.MapName, sample.Position.Value)
+            If retrySpawn Then _roadSteering?.StartAtSpawn(sample.Position.Value)
+            If retrySpawn AndAlso firstPoint Then _joinTarget = _targets.Peek()
             WatchNextWaypoint(sample.CapturedAt - 1, If(index >= 0 OrElse detour OrElse retrySpawn, sample.Position, Nothing))
         End If
         Return False

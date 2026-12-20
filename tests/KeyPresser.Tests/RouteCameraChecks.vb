@@ -4,6 +4,8 @@ Imports System.Windows.Forms
 Imports TantraBot
 
 Friend Module RouteCameraChecks
+    Friend Const ExpectedFarmZoomOut As Integer = 8
+    Friend Const ExpectedFarmZoomEvents As Integer = 32 + ExpectedFarmZoomOut
     Private Const Members As BindingFlags = BindingFlags.Instance Or BindingFlags.NonPublic
     Private Const Player As String = "RouteTest"
     Private ReadOnly Origin As New Point(100, 100)
@@ -151,7 +153,7 @@ Friend Module RouteCameraChecks
             distance = Math.Clamp(distance - Math.Sign(delta), 0, 32)
             count += 1
         Next
-        Return count = 37 AndAlso distance = 5
+        Return count = ExpectedFarmZoomEvents AndAlso distance = ExpectedFarmZoomOut
     End Function
 
     Private Sub CheckFarmZoom(check As Action(Of Boolean, String), game As Receiver, nav As MapNavigator, scenario As String)
@@ -168,9 +170,12 @@ Friend Module RouteCameraChecks
         Advance(nav, Frame(nav, panel, blocked:=True))
         check(IsVerticalDrag(game.Messages, panel), $"Farm camera ({scenario}) tilts once and waits for a new clear frame before zooming")
 
+        ' Interrupt the respawn at the previous five-notch limit. The remaining
+        ' three wheel events must finish before the first ground click.
+        Dim pauseAfter = If(automatic, 5, 2)
         game.OnWheel = Sub()
             If scenario = "stop" AndAlso game.Notches = 4 Then nav.Halt("Navigation stopped.")
-            If scenario = "manual" AndAlso game.Notches = 34 Then interrupted = True
+            If game.Notches = 32 + pauseAfter Then interrupted = True
         End Sub
         For attempt = 1 To 45
             ' A busy UI can exhaust the life of a reading before the last notch.
@@ -187,18 +192,19 @@ Friend Module RouteCameraChecks
             If interrupted Then
                 Threading.Thread.Sleep(20)
                 Advance(nav, Frame(nav, panel))
-                check(game.Notches = 34, "An interrupted farm zoom holds after two outward notches")
+                check(game.Notches = 32 + pauseAfter AndAlso game.Messages.Last().Msg = PreviewInput.Wheel,
+                      $"An interrupted {scenario} farm zoom holds after {pauseAfter} outward notches without moving")
                 interrupted = False
             End If
-            If game.Notches >= 37 OrElse game.Notches = 0 Then Exit For
+            If game.Notches >= ExpectedFarmZoomEvents OrElse game.Notches = 0 Then Exit For
         Next
         game.OnWheel = Nothing
         Advance(nav, sample)
         check(scenario <> "stop" AndAlso CorrectZoom(game, panel, If(automatic, 0, 32)),
-              $"The {scenario} farm walk sends 32 inward and five outward notches over exposed ground before movement")
+              $"The {scenario} farm walk sends 32 inward and {ExpectedFarmZoomOut} outward notches over exposed ground before movement")
         Threading.Thread.Sleep(125)
         Advance(nav, Frame(nav, panel))
-        check(game.Notches = 37 AndAlso game.Messages.Where(Function(m) m.Msg = PreviewInput.RightDown).Count() = 1 AndAlso
+        check(game.Notches = ExpectedFarmZoomEvents AndAlso game.Messages.Where(Function(m) m.Msg = PreviewInput.RightDown).Count() = 1 AndAlso
               SingleGroundClick(game.Messages, panel),
               $"A later frame sends one {scenario} farm ground click without keys or another tilt or zoom (legacy UseWasd={automatic})")
         nav.Halt("Navigation stopped.")

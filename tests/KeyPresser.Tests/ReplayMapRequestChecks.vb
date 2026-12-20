@@ -122,7 +122,7 @@ Partial Friend Module RespawnRouteRecordingChecks
                       "Automatic respawn playback starts the yellow trail at the character's observed spawn")
 
                 Dim firstStep = PumpUntil(windows, Function() game.GroundReleases > startReleases)
-                check(firstStep AndAlso game.ZoomNotches = startZoom + 37 AndAlso other.ZoomNotches = otherZoom,
+                check(firstStep AndAlso game.ZoomNotches = startZoom + ExpectedFarmZoomEvents AndAlso other.ZoomNotches = otherZoom,
                       "Only the returning character receives the camera zoom before its first step")
                 check(firstStep AndAlso game.ForegroundWalkDowns = foregroundWalks AndAlso NativeMethods.GetForegroundWindow() <> game.Handle AndAlso
                       game.WalkKeyMessages.Count = startWalkKeys AndAlso game.GroundClickCount = startClicks + 1 AndAlso other.GroundClickCount = otherClicks AndAlso
@@ -153,7 +153,7 @@ Partial Friend Module RespawnRouteRecordingChecks
                 game.ToggleMapOnKey = True
                 Dim releases = game.GroundReleases
                 Dim moved = PumpUntil(windows, Function() game.GroundReleases > releases)
-                check(moved AndAlso game.ZoomNotches = startZoom + 37 AndAlso other.ZoomNotches = otherZoom,
+                check(moved AndAlso game.ZoomNotches = startZoom + ExpectedFarmZoomEvents AndAlso other.ZoomNotches = otherZoom,
                       "Reopening the map mid-walk leaves both camera zoom levels alone")
                 check(moved AndAlso game.WalkKeyMessages.Count = startWalkKeys AndAlso game.ForegroundWalkDowns = foregroundWalks AndAlso
                       other.GroundClickCount = otherClicks AndAlso NativeMethods.GetForegroundWindow() <> game.Handle,
@@ -204,7 +204,7 @@ Partial Friend Module RespawnRouteRecordingChecks
                 If Not manualSpawn Then Return
                 Dim manualReturn = PumpUntil(windows, Function() nav.ReturningToFarm AndAlso game.GroundClickCount > groundBeforeManual)
                 Dim progress = $"phase {state.Phase}, map {game.View}, zoom {game.ZoomNotches - startZoom}, clicks {game.GroundClickCount - groundBeforeManual}, {nav.RecoveryNotice}"
-                check(manualReturn AndAlso game.ZoomNotches = startZoom + 74 AndAlso other.ZoomNotches = otherZoom,
+                check(manualReturn AndAlso game.ZoomNotches = startZoom + 2 * ExpectedFarmZoomEvents AndAlso other.ZoomNotches = otherZoom,
                       $"A new return after manual respawn repeats zoom only in the returning character's window ({progress})")
                 check(manualReturn AndAlso game.DeathClicks = clicksBeforeManual AndAlso game.CombatPresses = manualAttacks AndAlso Not nav.RecordingRespawnRoute,
                       "When the player clears the ordinary death notice, the saved route takes the first step before any combat key")
