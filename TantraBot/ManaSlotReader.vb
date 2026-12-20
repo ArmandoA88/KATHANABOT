@@ -7,20 +7,73 @@ Friend Enum ManaSlotState
     Occupied
 End Enum
 
+Friend Enum ManaBottleKind
+    None
+    Straight
+    Teardrop
+    Flask
+End Enum
+
 Friend NotInheritable Class ManaSlotReading
     Friend Slot As ManaSlotState
     Friend Inventory As Rectangle
     Friend ExtraInventory As Rectangle
     Friend Bottle As Pixel?
+    Friend BottleKind As ManaBottleKind
 End Class
 
 ' Inventory and shortcut art are rendered at native size in the 1024x768 client.
 ' Coordinates below are client pixels, independent of the window's desktop position.
 Friend Module ManaSlotReader
     Friend ReadOnly Destination As New Pixel(21, 385)
-    Private ReadOnly SlotBounds As New Rectangle(2, 365, 39, 39)
     Private ReadOnly GridLines As Integer() = {&H564D46, &H988055, &H856D45, &H5B4C33, &H484639, &H47524E, &H799692}
     Private ReadOnly ExtraLines As Integer() = {&H8D7E64, &HC5B67A, &HBDA268, &H84714E, &H606152, &H5D6C67, &H83A7A4}
+
+    ' The number-row 0 shortcut is displayed as 10. HP uses only slots 1 through 9.
+    Friend Function DestinationFor(hpSlot As Integer) As Pixel
+        If hpSlot = 0 Then Return Destination
+        If hpSlot < 1 OrElse hpSlot > 9 Then Return Pixel.Empty
+        Return New Pixel(21, 34 + (hpSlot - 1) * 39)
+    End Function
+
+    ' White rows of digits 1 through 9, from X=14 (bit 4) to X=18 (bit 0).
+    Private ReadOnly DigitRows As Integer(,) = {
+        {4, 12, 20, 4, 4, 4, 4, 4},
+        {14, 17, 1, 1, 2, 4, 8, 31},
+        {14, 17, 1, 6, 1, 1, 17, 14},
+        {2, 6, 10, 10, 18, 31, 2, 2},
+        {15, 8, 16, 30, 1, 1, 17, 14},
+        {14, 17, 16, 30, 17, 17, 17, 14},
+        {31, 2, 2, 4, 4, 8, 8, 8},
+        {14, 17, 17, 14, 17, 17, 17, 14},
+        {14, 17, 17, 17, 15, 1, 17, 14}}
+
+    ' Only the wider label on slot 10 obscures the neck. HP shortcuts and
+    ' both inventory grids must match the stopper, neck and body together.
+    Private Const NeckSamples As Integer = 4
+    Private ReadOnly BottleMarks As (X As Integer, Y As Integer)() = {
+        (-1, -12), (1, -10), (0, -6), (-1, -5),
+        (-3, 0), (2, 0), (-4, 2), (4, 2), (0, 4), (-5, 6), (4, 6), (-4, 8), (0, 10), (4, 10)}
+    Private ReadOnly BottlePatterns As (Kind As ManaBottleKind, Colors As Integer())() = {
+        (ManaBottleKind.Straight, New Integer() {
+            &HE9E6F6, &HB2351E, &HD8713E, &HF2E9DC,
+            &HFDFDFD, &H9AEEFC, &HFDFDFD, &HC6F3FD, &H0091CC, &H00A0D6, &H00A1CD, &HAEEFFD, &H00669C, &H003655}),
+        (ManaBottleKind.Teardrop, New Integer() {
+            &H170E24, &HFDBEBA, &H01013D, &H010101,
+            &H7AA0BC, &H0098D1, &H447399, &H31A7D3, &HA8CFE2, &H006BA6, &H5ACDF3, &H5CC8FD, &H45C9ED, &H00336A}),
+        (ManaBottleKind.Flask, New Integer() {
+            &H001165, &H32454B, &HFDFDFD, &H330200,
+            &H000000, &HC34200, &H0063A0, &H16B4E1, &H9CDBF1, &H8BDCF2, &H03ABD7, &HA5E3F6, &H004A80, &H008FBF})}
+    Private ReadOnly HealthPatterns As (Kind As ManaBottleKind, Colors As Integer())() = {
+        (ManaBottleKind.Straight, New Integer() {
+            &HF9F2D7, &H4BAFD4, &H4AA5EF, &HCBE1F4,
+            &HFDFAFA, &HFD9597, &HFBEAEA, &HFDBABA, &HFD0000, &HFD191A, &HFD2126, &HFAA3A3, &HDA0000, &H320000}),
+        (ManaBottleKind.Teardrop, New Integer() {
+            &H38331D, &HB3F2FD, &H7D4C21, &H00051A,
+            &HD97E7D, &HFB0707, &HA85B5B, &HD73A3A, &HF10000, &HE20000, &HFD726B, &HFD7F6A, &HFB5A5A, &HAB0909}),
+        (ManaBottleKind.Flask, New Integer() {
+            &H9E2401, &H935A7F, &HFDFDFD, &H0B3781,
+            &H814540, &H249DE9, &HD80000, &HFD2626, &HF19A9A, &HF78485, &HFD1217, &HF39D9D, &HC30000, &HD40F15})}
 
     Private Function NearColor(value As Integer, expected As Integer, Optional tolerance As Integer = 5) As Boolean
         Return Math.Abs((value And 255) - (expected And 255)) <= tolerance AndAlso
@@ -28,45 +81,72 @@ Friend Module ManaSlotReader
             Math.Abs(((value >> 16) And 255) - ((expected >> 16) And 255)) <= tolerance
     End Function
 
-    Private Function HasBottle(pixels As Integer(), center As Pixel, onBar As Boolean) As Boolean
+    Private Function BottleAt(pixels As Integer(), center As Pixel, onBar As Boolean, health As Boolean) As ManaBottleKind
         Dim w = MapNavigator.GameSize.Width
         Dim i = center.Y * w + center.X
-        ' In inventory require the stopper and narrow neck too. The shortcut
-        ' number covers part of the neck, leaving the body unobstructed.
-        If Not onBar AndAlso Not (NearColor(pixels(i - 12 * w - 1), &HE9E6F6, 12) AndAlso
-            NearColor(pixels(i - 10 * w + 1), &HB2351E, 12) AndAlso NearColor(pixels(i - 6 * w), &HD8713E, 12) AndAlso
-            NearColor(pixels(i - 5 * w - 1), &HF2E9DC, 12)) Then Return False
-        Return NearColor(pixels(i - 3), &HFDFDFD, 12) AndAlso NearColor(pixels(i + 2), &H9AEEFC, 12) AndAlso
-            NearColor(pixels(i + 2 * w - 4), &HFDFDFD, 12) AndAlso NearColor(pixels(i + 2 * w + 4), &HC6F3FD, 12) AndAlso
-            NearColor(pixels(i + 4 * w), &H0091CC, 12) AndAlso NearColor(pixels(i + 6 * w - 5), &H00A0D6, 12) AndAlso
-            NearColor(pixels(i + 6 * w + 4), &H00A1CD, 12) AndAlso NearColor(pixels(i + 8 * w - 4), &HAEEFFD, 12) AndAlso
-            NearColor(pixels(i + 10 * w), &H00669C, 12) AndAlso NearColor(pixels(i + 10 * w + 4), &H003655, 12)
+        For Each pattern In If(health, HealthPatterns, BottlePatterns)
+            Dim matches = True
+            For n = If(onBar AndAlso Not health, NeckSamples, 0) To BottleMarks.Length - 1
+                Dim mark = BottleMarks(n)
+                If Not NearColor(pixels(i + mark.Y * w + mark.X), pattern.Colors(n), 12) Then
+                    matches = False
+                    Exit For
+                End If
+            Next
+            If matches Then Return pattern.Kind
+        Next
+        Return ManaBottleKind.None
     End Function
 
-    Friend Function ReadSlot(pixels As Integer()) As ManaSlotState
+    Private Function HasSlotNumber(pixels As Integer(), centerY As Integer, hpSlot As Integer) As Boolean
         Dim w = MapNavigator.GameSize.Width
-        ' Identify the metal surround, the white 10 and its black shadow.
-        ' Never infer an empty slot from a failed bottle match alone.
-        If Not NearColor(pixels(366 * w + 2), &HE2DFC5) OrElse Not NearColor(pixels(366 * w + 28), &H4A3726) OrElse
-            Not NearColor(pixels(403 * w + 2), &HF7FFF0) OrElse Not NearColor(pixels(403 * w + 37), &H504723) OrElse
-            Not NearColor(pixels(382 * w + 38), &HC9AC85) Then Return ManaSlotState.Unclear
-        For y = 375 To 382
-            Dim i = y * w
-            If Not NearColor(pixels(i + 13), &HFFFFFF) OrElse Not NearColor(pixels(i + 14), 0) Then Return ManaSlotState.Unclear
-            If y = 375 OrElse y = 382 Then
-                If Not NearColor(pixels(i + 19), &HFFFFFF) Then Return ManaSlotState.Unclear
-            ElseIf Not NearColor(pixels(i + 17), &HFFFFFF) OrElse Not NearColor(pixels(i + 21), &HFFFFFF) OrElse
-                Not NearColor(pixels(i + 22), 0) Then
-                Return ManaSlotState.Unclear
+        For row = 0 To 7
+            Dim i = (centerY - 10 + row) * w
+            If hpSlot = 0 Then
+                If Not NearColor(pixels(i + 13), &HFFFFFF) OrElse Not NearColor(pixels(i + 14), 0) Then Return False
+                If row = 0 OrElse row = 7 Then
+                    If Not NearColor(pixels(i + 19), &HFFFFFF) Then Return False
+                ElseIf Not NearColor(pixels(i + 17), &HFFFFFF) OrElse Not NearColor(pixels(i + 21), &HFFFFFF) OrElse
+                    Not NearColor(pixels(i + 22), 0) Then
+                    Return False
+                End If
+                Continue For
             End If
+            ' Each stroke casts a black shadow to the right and below unless
+            ' the adjacent pixel is part of the digit itself.
+            Dim strokes = DigitRows(hpSlot - 1, row)
+            For column = 0 To 4
+                Dim bit = 16 >> column
+                If (strokes And bit) = 0 Then Continue For
+                Dim pos = i + 14 + column
+                If Not NearColor(pixels(pos), &HFFFFFF) Then Return False
+                If (strokes And (bit >> 1)) = 0 AndAlso Not NearColor(pixels(pos + 1), 0) Then Return False
+                If (row = 7 OrElse (DigitRows(hpSlot - 1, row + 1) And bit) = 0) AndAlso Not NearColor(pixels(pos + w), 0) Then Return False
+            Next
         Next
-        If HasBottle(pixels, Destination, True) Then Return ManaSlotState.Bottle
+        Return True
+    End Function
+
+    Friend Function ReadSlot(pixels As Integer(), Optional hpSlot As Integer = 0) As ManaSlotState
+        Dim w = MapNavigator.GameSize.Width
+        Dim center = DestinationFor(hpSlot)
+        If center.IsEmpty OrElse pixels Is Nothing OrElse pixels.Length <> w * MapNavigator.GameSize.Height Then Return ManaSlotState.Unclear
+        ' Never infer an empty slot from a failed bottle match alone.
+        Dim top = (center.Y - 19) * w, bottom = (center.Y + 18) * w
+        If Not NearColor(pixels(top + 2), &HE2DFC5) OrElse Not NearColor(pixels(top + 28), &H4A3726) OrElse
+            Not NearColor(pixels(bottom + 2), &HF7FFF0) OrElse Not NearColor(pixels(bottom + 37), &H504723) OrElse
+            Not NearColor(pixels((center.Y - 3) * w + 38), &HC9AC85) OrElse
+            Not HasSlotNumber(pixels, center.Y, hpSlot) Then Return ManaSlotState.Unclear
+        If BottleAt(pixels, center, True, hpSlot <> 0) <> ManaBottleKind.None Then Return ManaSlotState.Bottle
         ' Native skill icons share a dark top rail even when their animation
         ' or cooldown changes. Other inventory items have an opaque black base.
-        If NearColor(pixels(369 * w + 6), &H151312) AndAlso NearColor(pixels(369 * w + 15), &H060707) AndAlso
-            NearColor(pixels(369 * w + 37), &H24160B) Then Return ManaSlotState.Occupied
+        Dim rail = (center.Y - 16) * w
+        If NearColor(pixels(rail + 6), &H151312) AndAlso NearColor(pixels(rail + 15), &H060707) AndAlso
+            NearColor(pixels(rail + 37), &H24160B) Then Return ManaSlotState.Occupied
+        If hpSlot <> 0 AndAlso NearColor(pixels(rail + 6), &H080807, 2) AndAlso NearColor(pixels(rail + 15), &H020303, 2) AndAlso
+            NearColor(pixels(rail + 37), &H0E0904, 2) Then Return ManaSlotState.Occupied
         Dim dark = 0, edges = 0, bright = 0
-        For y = 398 To 400
+        For y = center.Y + 13 To center.Y + 15
             For x = 6 To 37
                 If NearColor(pixels(y * w + x), 0, 6) Then dark += 1
             Next
@@ -74,7 +154,7 @@ Friend Module ManaSlotReader
         If dark > 8 Then Return ManaSlotState.Occupied
         ' The middle and lower part of an empty slot show the terrain. Reject
         ' bright highlights and dense, high-contrast artwork as uncertain.
-        For y = 385 To 397
+        For y = center.Y To center.Y + 12
             For x = 8 To 35
                 Dim i = y * w + x
                 If Not NearColor(pixels(i), 0, 215) Then bright += 1
@@ -98,39 +178,44 @@ Friend Module ManaSlotReader
         Return True
     End Function
 
-    Private Function FindBottle(frame As GameTextReading, panel As Rectangle, extra As Boolean) As Pixel?
+    Private Sub FindBottle(frame As GameTextReading, result As ManaSlotReading, extra As Boolean, health As Boolean)
+        Dim panel = result.Inventory
         For row = 0 To 3
             For column = 0 To 5
                 Dim center As New Pixel(panel.X + 42 + column * 35, panel.Y + If(extra, 504, 303) + row * 35)
-                If HasBottle(frame.Pixels, center, False) Then Return center
+                Dim kind = BottleAt(frame.Pixels, center, False, health)
+                If kind = ManaBottleKind.None Then Continue For
+                result.Bottle = center
+                result.BottleKind = kind
+                Return
             Next
         Next
-        Return Nothing
-    End Function
+    End Sub
 
-    Friend Function Inspect(frame As GameTextReading, owner As String, plan As RespawnPlan) As ManaSlotReading
+    Friend Function Inspect(frame As GameTextReading, owner As String, plan As RespawnPlan, Optional hpSlot As Integer = 0) As ManaSlotReading
         If frame Is Nothing OrElse frame.ClientSize <> MapNavigator.GameSize OrElse
             frame.CapturedArea <> New Rectangle(Pixel.Empty, MapNavigator.GameSize) OrElse frame.Pixels Is Nothing OrElse
             frame.Pixels.Length <> frame.ClientSize.Width * frame.ClientSize.Height OrElse String.IsNullOrEmpty(owner) Then Return Nothing
-        Dim result As New ManaSlotReading With {.Slot = ReadSlot(frame.Pixels)}
+        Dim result As New ManaSlotReading With {.Slot = ReadSlot(frame.Pixels, hpSlot)}
         If result.Slot = ManaSlotState.Unclear Then Return Nothing
+        Dim slotBounds As New Rectangle(2, DestinationFor(hpSlot).Y - 20, 39, 39)
         Dim hud As Rectangle
         If MapNavigator.MapRequestCharacter(frame, plan, mapPanelVisible:=False, hudPanel:=hud) <> owner OrElse
-            hud.IntersectsWith(SlotBounds) Then Return Nothing
+            hud.IntersectsWith(slotBounds) Then Return Nothing
         result.Inventory = MapNavigator.FindReturnInventory(frame)
         Dim panel = result.Inventory
         If Not panel.IsEmpty Then
-            If Not frame.CapturedArea.Contains(panel) OrElse panel.IntersectsWith(SlotBounds) OrElse
+            If Not frame.CapturedArea.Contains(panel) OrElse panel.IntersectsWith(slotBounds) OrElse
                 Not GridVisible(frame, panel, False) Then Return Nothing
             ' The second inventory shares the bottom border of the first.
             Dim extra As New Rectangle(panel.X, panel.Bottom - 1, panel.Width, 180)
             If frame.CapturedArea.Contains(extra) AndAlso GridVisible(frame, panel, True) Then result.ExtraInventory = extra
             If hud.IntersectsWith(panel) OrElse (Not result.ExtraInventory.IsEmpty AndAlso
-                (hud.IntersectsWith(extra) OrElse extra.IntersectsWith(SlotBounds))) Then Return Nothing
-            result.Bottle = FindBottle(frame, panel, False)
-            If Not result.Bottle.HasValue AndAlso Not result.ExtraInventory.IsEmpty Then result.Bottle = FindBottle(frame, panel, True)
+                (hud.IntersectsWith(extra) OrElse extra.IntersectsWith(slotBounds))) Then Return Nothing
+            FindBottle(frame, result, False, hpSlot <> 0)
+            If Not result.Bottle.HasValue AndAlso Not result.ExtraInventory.IsEmpty Then FindBottle(frame, result, True, hpSlot <> 0)
         End If
-        If Not MapNavigator.ClearManaPanels(frame, result, SlotBounds) Then Return Nothing
+        If Not MapNavigator.ClearManaPanels(frame, result, slotBounds) Then Return Nothing
         Return result
     End Function
 End Module

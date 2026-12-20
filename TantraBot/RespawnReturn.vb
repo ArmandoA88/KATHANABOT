@@ -67,6 +67,7 @@ Friend Class ReturnMap
     Public Property HasManualGaps As Boolean
     Public Property SpawnRadius As Integer = 4
     Public Property FarmRadius As Integer = DefaultFarmRadius
+    ' Preserve the legacy field when saving old route files. Arrival only requires positive HP.
     Public Property ResumeHp As Integer?
     Public Property UseWasd As Boolean?
 
@@ -231,7 +232,7 @@ Friend Class RespawnPlan
             _mandara.FarmRadius = value
         End Set
     End Property
-    ' Default for newly recorded maps and legacy plans.
+    ' Kept for compatibility with the original plan and per-map preference files.
     Public Property ResumeHp As Integer = 50
 
     Public Shared Function Distance(a As MapPoint, b As MapPoint) As Double
@@ -376,7 +377,7 @@ Friend Class RespawnState
 
     Public Sub Arrived(now As Long)
         _lastVerificationAt = now
-        Enter(RespawnPhase.AwaitArrival, "Checking farming area and HP", now + 60000)
+        Enter(RespawnPhase.AwaitArrival, $"Reached the {ActiveMap} farm. Confirming arrival before combat.", Long.MaxValue)
     End Sub
 
     Friend Sub RestoreRouteIdentity(character As String, mapName As String, path As ReturnMap)
@@ -393,7 +394,8 @@ Friend Class RespawnState
         _heldNearFarm = includeFarm
         _restartOrigin = restartOrigin
         _lastVerificationAt = now
-        _holdNotice = $"Walk {_identity} to the saved {ActiveMap} waypoint at {waypoint.X} / {waypoint.Y}. The return continues there automatically."
+        _holdNotice = $"Walk {_identity} to the saved {ActiveMap} waypoint at {waypoint.X} / {waypoint.Y}. Stand still for two matching readings."
+        If restartOrigin.HasValue Then _holdNotice = $"Restoring the route. Stand still at {restartOrigin.Value.X} / {restartOrigin.Value.Y} or rejoin at {waypoint.X} / {waypoint.Y} on {ActiveMap}."
         If Not String.IsNullOrWhiteSpace(reason) Then _holdNotice = reason.Trim() & " " & _holdNotice
         Enter(RespawnPhase.AwaitWaypoint, _holdNotice, Long.MaxValue)
     End Sub
@@ -426,13 +428,13 @@ Friend Class RespawnState
 
     Public Function Observe(plan As RespawnPlan, now As Long, character As String, hp As Integer?, prompt As Boolean?,
                             position As MapPoint?, Optional mapName As String = RespawnPlan.BuiltInMap,
-                            Optional capturedAt As Long? = Nothing) As RespawnAction
+                            Optional capturedAt As Long? = Nothing, Optional readingIssue As String = "") As RespawnAction
         If Phase = RespawnPhase.Paused Then Return RespawnAction.None
         ' A player may leave the ordinary death notice open before manually choosing Aceptar.
         If Phase = RespawnPhase.AwaitSpawn AndAlso _ordinaryRespawn AndAlso prompt.GetValueOrDefault() Then _deadline = now + 45000
         Dim inTravel = Phase = RespawnPhase.Walking OrElse Phase = RespawnPhase.AwaitArrival
         If Phase <> RespawnPhase.Monitoring AndAlso Not inTravel AndAlso now >= _deadline Then
-            Pause(Notice & " timed out. Check this game window.")
+            Pause("Return timed out. " & Notice & " Check this game window.")
             Return RespawnAction.None
         End If
         Dim dead = hp.HasValue AndAlso hp.Value = 0
@@ -464,9 +466,12 @@ Friend Class RespawnState
             ActiveMap = ""
         End If
         ' Without an identity at death, the account monitor confirms the living name on two fresh HUD reads.
-        If FollowingOrdinaryRespawn AndAlso _identity = "" Then Return RespawnAction.None
+        If FollowingOrdinaryRespawn AndAlso _identity = "" Then
+            Notice = If(prompt.GetValueOrDefault(), "Waiting for Aceptar to close.", "Waiting for two matching readings of the living character's name.")
+            Return RespawnAction.None
+        End If
         If character <> "" AndAlso character <> _identity Then
-            Pause("Character changed during recovery.")
+            Pause($"Character changed from {_identity} to {character} during recovery.")
             Return RespawnAction.None
         End If
         If Phase = RespawnPhase.ConfirmDeath Then
@@ -475,6 +480,8 @@ Friend Class RespawnState
                 Enter(RespawnPhase.AwaitSpawn, "Waiting for a confirmed respawn", now + 45000)
                 Return RespawnAction.ClickRespawn
             End If
+            Notice = If(_count = 1, "Confirming the death prompt (1/2) before clicking Aceptar.",
+                        If(prompt.GetValueOrDefault(), "Waiting for HP to reach zero before clicking Aceptar.", "Waiting for the death prompt and Aceptar button."))
             Return RespawnAction.None
         End If
         If Phase <> RespawnPhase.AwaitSpawn AndAlso (dead OrElse prompt.GetValueOrDefault()) Then
@@ -484,11 +491,23 @@ Friend Class RespawnState
         If Not alive OrElse Not position.HasValue OrElse mapName = "" OrElse Not prompt.HasValue OrElse prompt.Value Then
             _count = 0
             _lastPosition = Nothing
+            If prompt.GetValueOrDefault() Then
+                Notice = "Waiting for the respawn prompt to close."
+            ElseIf dead Then
+                Notice = $"Waiting for {_identity} to respawn with positive HP."
+            ElseIf readingIssue <> "" Then
+                Notice = readingIssue
+            Else
+                Notice = If(alive, $"Waiting for {_identity}'s map coordinates.", $"Waiting for {_identity}'s name and HP bar.")
+            End If
             If inTravel Then
-                _waitingForTravelRead = True
+                ' Walking needs a stationary fix. Arrival already checks two fresh readings inside the radius.
+                _waitingForTravelRead = Phase = RespawnPhase.Walking
                 _lastVerificationAt = now
                 Dim endpoint = ActiveRoute.Route.Last()
-                Notice = $"Waiting for {_identity}'s map coordinates on {ActiveMap}. Farm destination {endpoint.X} / {endpoint.Y}."
+                Notice &= $" {ActiveMap} farm at {endpoint.X} / {endpoint.Y}."
+            ElseIf Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint Then
+                Notice &= " " & _holdNotice
             End If
             Return RespawnAction.None
         End If
@@ -500,25 +519,24 @@ Friend Class RespawnState
         If Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint Then Notice = _holdNotice
         Dim checkingRoad = Phase = RespawnPhase.AwaitSpawn AndAlso FarmRoadSteering.IsRoad(mapName, plan.ForMap(mapName))
         If checkingRoad OrElse _waitingForTravelRead OrElse Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint OrElse Phase = RespawnPhase.AwaitArrival Then
-            If Not FreshVerificationSample(capturedAt.GetValueOrDefault(now), now) Then Return RespawnAction.None
+            If Not FreshVerificationSample(capturedAt.GetValueOrDefault(now), now) Then
+                Notice = "Waiting for a new game frame to verify X/Y." & If(Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint, " " & _holdNotice, "")
+                Return RespawnAction.None
+            End If
         End If
         If _waitingForTravelRead Then
-            If Not StablePosition(mapName, p) Then Return RespawnAction.None
-            _waitingForTravelRead = False
-            _count = 0
-            If Phase = RespawnPhase.Walking Then
-                StartWalking(now)
-            Else
-                Arrived(now)
+            If Not StablePosition(mapName, p) Then
+                Notice = $"Rechecking {mapName} at {p.X} / {p.Y} (1/2). Waiting for matching X/Y."
+                Return RespawnAction.None
             End If
+            StartWalking(now)
         End If
         If Phase = RespawnPhase.Walking AndAlso (Not _lastPosition.HasValue OrElse p <> _lastPosition.Value) Then
             _lastPosition = p
             _deadline = now + 600000
         End If
-        If inTravel AndAlso now >= _deadline Then
-            Pause(If(Phase = RespawnPhase.Walking, $"No progress toward the farming area on {ActiveMap}.",
-                     $"Still waiting for {If(ActiveRoute.ResumeHp, plan.ResumeHp)}% HP at the farming area on {ActiveMap}."))
+        If Phase = RespawnPhase.Walking AndAlso now >= _deadline Then
+            Pause($"No progress toward the farming area on {ActiveMap}.")
             Return RespawnAction.None
         End If
         Select Case Phase
@@ -534,7 +552,7 @@ Friend Class RespawnState
                         Dim start = selected.Route.First()
                         ActiveMap = mapName
                         _lastVerificationAt = capturedAt.GetValueOrDefault(now)
-                        _holdNotice = $"Move {_identity} to the saved {mapName} spawn at {start.X} / {start.Y}. The return route starts there automatically."
+                        _holdNotice = $"Outside spawn. Move {_identity} within {selected.SpawnRadius} units of {start.X} / {start.Y} on {mapName} and stand still."
                         Enter(RespawnPhase.AwaitSavedSpawn, _holdNotice, Long.MaxValue)
                         Return RespawnAction.WaitForSavedSpawn
                     Else
@@ -544,9 +562,17 @@ Friend Class RespawnState
                         Return RespawnAction.StartRoute
                     End If
                     Return RespawnAction.OfferRecording
+                ElseIf Phase = RespawnPhase.AwaitSpawn Then
+                    Notice = $"Checking {mapName} spawn at {p.X} / {p.Y} (1/2). Stand still for a matching reading."
+                ElseIf plan.ForMap(mapName)?.AtSpawn(character, mapName, p) Then
+                    Notice = $"Inside {mapName} spawn at {p.X} / {p.Y} (1/2). Stand still to start the return."
                 End If
             Case RespawnPhase.AwaitWaypoint
-                If _restartOrigin.HasValue AndAlso p <> _restartOrigin.Value Then _restartOrigin = Nothing
+                If _restartOrigin.HasValue AndAlso p <> _restartOrigin.Value Then
+                    _restartOrigin = Nothing
+                    _holdNotice = $"Moved from the saved position. Rejoin {ActiveMap} at {_heldWaypoint.X} / {_heldWaypoint.Y} and stand still."
+                    Notice = _holdNotice
+                End If
                 If StablePosition(mapName, p) Then
                     If RespawnPlan.Distance(p, _heldWaypoint) <= _heldWaypointRadius OrElse (_heldNearFarm AndAlso ActiveRoute.AtFarm(p)) Then
                         StartWalking(now)
@@ -557,6 +583,8 @@ Friend Class RespawnState
                         ' Keep the pending waypoint at the front. The next living sample can request a walking step.
                         StartWalking(now)
                     End If
+                ElseIf RespawnPlan.Distance(p, _heldWaypoint) <= _heldWaypointRadius OrElse (_heldNearFarm AndAlso ActiveRoute.AtFarm(p)) OrElse _restartOrigin.HasValue Then
+                    Notice = $"Confirming {ActiveMap} at {p.X} / {p.Y} (1/2). Stand still to resume."
                 End If
             Case RespawnPhase.Walking
                 Return RespawnAction.AdvanceRoute
@@ -564,10 +592,15 @@ Friend Class RespawnState
                 If Not ActiveRoute.AtFarm(p) Then
                     Pause($"Left the farming area at {p.X} / {p.Y}.")
                 Else
-                    _count = If(hp.Value >= If(ActiveRoute.ResumeHp, plan.ResumeHp), _count + 1, 0)
+                    ' Recovery holds auto-heal too. Release it with combat as soon as arrival is verified.
+                    _count += 1
                     If _count >= 2 Then
                         _lastHealthy = now
+                        _livingMap = mapName
+                        _livingMapAt = now
                         Enter(RespawnPhase.Monitoring, "", 0)
+                    Else
+                        Notice = $"Inside the {ActiveMap} farm radius at {p.X} / {p.Y}. HP {hp.Value}%. Confirming arrival (1/2) before combat."
                     End If
                 End If
         End Select

@@ -98,11 +98,22 @@ Friend Module WaypointRecoveryChecks
             Next
         End Sub
 
+        ' Once movement has ended, advance both the frame and poll timestamps
+        ' together so a long gap can be tested without sleeping or aging the frame.
+        Friend Sub ObserveArrival(position As Point, hp As Integer?, map As String, Optional elapsedMs As Long = 100)
+            GetType(MapNavigator).GetField("_position", Members).SetValue(Nav, position)
+            GetType(MapNavigator).GetField("_displayPosition", Members).SetValue(Nav, position)
+            GetType(MapNavigator).GetField("_currentMap", Members).SetValue(Nav, map)
+            ObserveFrame(position, hp, ActiveCharacter, map, 0, False, PortalView.None, Nothing, elapsedMs)
+        End Sub
+
         Private Sub ObserveFrame(position As Point?, hp As Integer?, character As String, map As String, age As Long,
-                                 prompt As Boolean, portal As PortalView, capturedAt As Long?)
+                                 prompt As Boolean, portal As PortalView, capturedAt As Long?, Optional elapsedMs As Long? = Nothing)
             Dim road = map = ShambalaRoute.MapName OrElse FarmRoadSteering.IsRoad(map, Plan.ForMap(map))
             Dim fullFrame = TrackCoordinates OrElse road
-            If fullFrame Then
+            If elapsedMs.HasValue Then
+                Clock += elapsedMs.Value
+            ElseIf fullFrame Then
                 ' Road clicks recheck the real time after dispatch. A mock frame
                 ' must be newer than the handoff without being in the future.
                 If Not Threading.SpinWait.SpinUntil(Function() Environment.TickCount64 > Clock, 1000) Then Throw New TimeoutException()
@@ -205,6 +216,7 @@ Friend Module WaypointRecoveryChecks
     End Class
 
     Friend Sub Run(check As Action(Of Boolean, String))
+        CheckRouteStatus(check)
         CheckJinaRoad(check)
         CheckMandaraRoad(check)
         CheckShambalaRoad(check)
@@ -241,7 +253,38 @@ Friend Module WaypointRecoveryChecks
         CheckInterruptions(check)
     End Sub
 
+    Private Sub CheckRouteStatus(check As Action(Of Boolean, String))
+        Using game As New Game With {.TrackCoordinates = True}
+            Dim nav = game.Nav
+            Dim label = DirectCast(GetType(MapNavigator).GetField("_notice", Members).GetValue(nav), Label)
+            game.State.AwaitOrdinaryRespawn(CharacterName, game.Clock)
+            game.Observe(Spawn)
+            check(label.Text.Contains("spawn") AndAlso label.Text.Contains("1/2") AndAlso label.Text = nav.RecoveryNotice,
+                  "The route and account show the first spawn confirmation while movement is held")
+            game.Observe(Spawn)
+            check(label.Text.Contains("Waypoint 1/3") AndAlso label.Text.Contains("110 / 100") AndAlso label.Text.Contains("camera"),
+                  "Automatic playback identifies the first pending turn and camera setup")
+            game.Observe(Nothing)
+            check(label.Text.Contains("Cannot read X/Y") AndAlso label.Text.Contains("Waypoint 1/3") AndAlso label.Text = nav.RecoveryNotice,
+                  "Covered X/Y identifies the unreadable map area without losing the current waypoint")
+            GetType(MapNavigator).GetField("_statusSince", Members).SetValue(nav, Environment.TickCount64 - 7000)
+            game.Observe(Nothing)
+            check(label.Text.Contains("7s") AndAlso label.Text = nav.RecoveryNotice AndAlso nav.BlocksCombat AndAlso game.Clicks = 0,
+                  "An ongoing coordinate hold reports elapsed time without renewing motion or combat")
+            game.Observe(Spawn)
+            check(label.Text.Contains("Rechecking") AndAlso label.Text.Contains("1/2") AndAlso Not label.Text.Contains("7s"),
+                  "Fresh X/Y replaces the outage timer with the new confirmation count")
+            game.Observe(Spawn, age:=2000)
+            check(label.Text.Contains("stale") AndAlso label.Text.Contains("Waypoint 1/3") AndAlso nav.BlocksCombat,
+                  "A stale capture is distinguished from a covered readout")
+            game.Observe(Spawn, character:="AnotherPlayer")
+            check(label.Text.Contains("AnotherPlayer") AndAlso label.Text = nav.RecoveryNotice AndAlso game.State.Phase = RespawnPhase.Paused,
+                  "A changed character leaves its stop reason on the route page and account")
+        End Using
+    End Sub
+
     Friend Sub CheckFarmArrival(check As Action(Of Boolean, String))
+        CheckLowHpArrival(check)
         For Each path In {MandaraRoute.Create(), JinaRoute.Create(), ShambalaRoute.Create()}
             Dim center = path.Route.Last()
             check(path.AtFarm(center + New Size(0, 7)) AndAlso path.AtFarm(center - New Size(7, 0)) AndAlso
@@ -269,7 +312,7 @@ Friend Module WaypointRecoveryChecks
             game.Observe(edge, hp:=90)
             game.Observe(Farm - New Size(8, 0), hp:=90)
             check(game.State.Phase = RespawnPhase.Paused AndAlso game.Nav.BlocksCombat,
-                  "Walking back outside the farm during the health check cannot resume combat")
+                  "Walking back outside the farm during arrival confirmation cannot resume combat")
         End Using
         Using game As New Game()
             Dim path = JinaRoute.Create(), legs = path.WalkingWaypoints()
@@ -288,6 +331,71 @@ Friend Module WaypointRecoveryChecks
             check(game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Clicks = 0 AndAlso game.Remaining.Length = 0,
                   "Rejoining Jina inside the farm at its last bend completes the walk without an extra click")
         End Using
+    End Sub
+
+    Private Sub CheckLowHpArrival(check As Action(Of Boolean, String))
+        Const jina As String = RespawnPlan.JinaMap
+        Dim inside As New Point(196, 819), center As New Point(193, 819)
+        For Each scenario In {"low HP", "zero HP", "unreadable HP", "outside the farm"}
+            Using game As New Game(slotNumber:=7)
+                Dim path = JinaRoute.Create()
+                path.FarmRadius = 7
+                path.ResumeHp = 50
+                game.Plan.OtherMaps(jina) = path
+                Dim successes As New List(Of String), reached = 0, failures = 0
+                AddHandler game.Nav.ReturnSucceeded, Sub(name) successes.Add(name)
+                AddHandler game.Nav.FarmingAreaReached, Sub() reached += 1
+                AddHandler game.Nav.ReturnFailed, Sub(reason) failures += 1
+                game.Restore(center, map:=jina)
+                DirectCast(GetType(MapNavigator).GetField("_timer", Members).GetValue(game.Nav), Timer).Stop()
+                game.Observe(inside, hp:=4, map:=jina)
+                game.Observe(inside, hp:=4, map:=jina)
+                check(game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat AndAlso
+                      game.Remaining.Length = 0 AndAlso game.Clicks = 0,
+                      $"Game 7 stops at 196/819 inside the Jina farm ({scenario})")
+                game.ObserveArrival(inside, 4, jina, elapsedMs:=61000)
+                check(game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat AndAlso
+                      game.Nav.RecoveryNotice.Contains("1/2") AndAlso Not game.Nav.RecoveryNotice.Contains("50%") AndAlso failures = 0,
+                      $"A fresh 4% HP frame after a minute counts toward arrival ({scenario})")
+                Select Case scenario
+                    Case "low HP"
+                        game.ObserveArrival(inside, 4, jina, elapsedMs:=0)
+                        check(game.Nav.BlocksCombat AndAlso successes.Count = 0 AndAlso reached = 0,
+                              "A duplicate low-HP frame cannot release combat or signal arrival")
+                        game.ObserveArrival(inside, 1, jina)
+                        check(game.State.Phase = RespawnPhase.Monitoring AndAlso Not game.Nav.BlocksCombat AndAlso
+                              successes.SequenceEqual({jina}) AndAlso reached = 1 AndAlso failures = 0,
+                              "Two fresh positive HP readings release combat at 196/819 despite the old 50% setting")
+                        game.ObserveArrival(inside, 1, jina)
+                        check(successes.Count = 1 AndAlso reached = 1 AndAlso failures = 0 AndAlso
+                              game.Clicks = 0 AndAlso game.CameraDrags = 0 AndAlso game.MapDrags = 0,
+                              "Game 7 reports Jina arrival once without further movement or camera input")
+                        Dim refresh = GetType(MapNavigator).GetMethod("UpdateReading", Members)
+                        Dim reading = DirectCast(GetType(MapNavigator).GetField("_reading", Members).GetValue(game.Nav), Label)
+                        refresh.Invoke(game.Nav, Nothing)
+                        check(reading.Text.Contains("Current 196 / 819") AndAlso reading.Text.Contains("Destination 193 / 819") AndAlso
+                              reading.Text.Contains($"Distance {3.0:0.0}"), $"The completed Jina return still displays the farm and actual distance ({reading.Text})")
+                        For Each field In {"_displayPosition", "_position", "_currentMap"}
+                            GetType(MapNavigator).GetField(field, Members).SetValue(game.Nav, If(field = "_currentMap", "", Nothing))
+                        Next
+                        refresh.Invoke(game.Nav, Nothing)
+                        Dim notice = DirectCast(GetType(MapNavigator).GetField("_notice", Members).GetValue(game.Nav), Label).Text
+                        check(reading.Text.Contains("Destination 193 / 819") AndAlso Not reading.Text.Contains("Waiting") AndAlso
+                              notice.Contains("196 / 819") AndAlso notice.Contains("Combat resumed"), "Closing the farm map keeps the arrival result visible without a false wait")
+                        GetType(MapNavigator).GetMethod("SetDestination", Members).Invoke(game.Nav, {New Point(15, 20)})
+                        check(reading.Text.Contains("Destination 15 / 20"), "Editing X/Y after arrival shows the new manual target")
+                    Case Else
+                        Dim position = If(scenario = "outside the farm", center + New Size(8, 0), inside)
+                        Dim hp As Integer? = If(scenario = "outside the farm", 4, 0)
+                        If scenario = "unreadable HP" Then hp = Nothing
+                        game.ObserveArrival(position, hp, jina)
+                        game.ObserveArrival(position, hp, jina)
+                        game.ObserveArrival(inside, 4, jina)
+                        check(game.Nav.BlocksCombat AndAlso successes.Count = 0 AndAlso reached = 0 AndAlso game.Clicks = 0,
+                              $"A reading with {scenario} breaks arrival confirmation and cannot release combat")
+                End Select
+            End Using
+        Next
     End Sub
 
     Private Sub CheckShambalaReturn(check As Action(Of Boolean, String), character As String, slotNumber As Integer)
@@ -318,23 +426,33 @@ Friend Module WaypointRecoveryChecks
                   "Town movement uses background clicks and keeps the exact 78/513 portal pending")
 
             game.ObserveShambala(gate)
+            check(game.Nav.RecoveryNotice.Contains("Ciudad Anu to open") AndAlso game.Nav.RecoveryNotice.Contains("retry in"),
+                  "The portal pad explains the missing menu and counts down to a new approach")
             game.ObserveShambala(New Point(79, 513))
             check(game.Clicks = before AndAlso game.Remaining.SequenceEqual(route.Skip(route.IndexOf(gate))),
                   "Drifting off the pad before selection requeues the portal approach and preserves the river route")
 
             ' The cursor passes over a paid row before the free destination in the recording.
             game.ObserveShambala(gate, PortalView.Blocked)
+            check(game.Nav.RecoveryNotice.Contains("Cannot verify the free Entrada a Shambala row"),
+                  "A blocked menu explains why the portal was not clicked")
             game.ObserveShambala(gate, PortalView.Destination)
             game.ObserveShambala(gate, PortalView.Blocked)
             game.ObserveShambala(gate, PortalView.Destination)
             game.ObserveShambala(gate, PortalView.Destination, capturedAt:=game.Clock)
             check(game.Clicks = before AndAlso game.Nav.BlocksCombat,
                   "An obscured portal resets selection and a duplicate frame cannot confirm the free row")
+            check(game.Nav.RecoveryNotice.Contains("0 oro") AndAlso game.Nav.RecoveryNotice.Contains("1/2"),
+                  "A duplicate frame still shows the first of two required portal readings")
             game.ObserveShambala(gate, PortalView.Destination)
             check(game.Clicks = before + 1 AndAlso game.GroundClicks.LastOrDefault() = ShambalaPortalReader.Target,
                   "Two fresh matching destination readings select only the first row")
+            check(game.Nav.RecoveryNotice.Contains("Clicked Entrada a Shambala") AndAlso game.Nav.RecoveryNotice.Contains("171 / 369"),
+                  "The portal click reports the destination and expected landing")
             game.ObserveShambala(gate, PortalView.Destination)
             game.ObserveShambala(gate, PortalView.Destination)
+            check(game.Nav.RecoveryNotice.Contains("Ciudad Anu to close") AndAlso game.Nav.RecoveryNotice.Contains("No further portal clicks"),
+                  "An open menu after selection explains why the bot is not clicking again")
             game.ObserveShambala(gate)
             game.ObserveShambala(New Point(79, 513))
             check(game.GroundClicks.Skip(before).SequenceEqual({ShambalaPortalReader.Target}) AndAlso game.Nav.BlocksCombat AndAlso
@@ -344,6 +462,8 @@ Friend Module WaypointRecoveryChecks
             game.ObserveShambala(landing, capturedAt:=game.Clock)
             check(game.Clicks = before + 1 AndAlso game.Nav.BlocksCombat AndAlso game.Remaining.Contains(landing),
                   "A repeated 171/369 capture cannot clear the landing or start movement")
+            check(game.Nav.RecoveryNotice.Contains("landing at 171 / 369") AndAlso game.Nav.RecoveryNotice.Contains("1/2"),
+                  "A duplicate landing indicates that the second fresh X/Y is still missing")
             game.ObserveShambala(landing)
             check(game.Clicks = before + 1 AndAlso game.Remaining.SequenceEqual(secondWalk) AndAlso
                   game.State.Phase = RespawnPhase.Walking AndAlso game.Nav.BlocksCombat,
@@ -360,10 +480,9 @@ Friend Module WaypointRecoveryChecks
             Dim inside = ShambalaRoute.Farm + New Size(6, 0)
             game.ObserveShambala(inside)
             game.ObserveShambala(inside, hp:=40)
-            game.ObserveShambala(inside)
             check(game.Remaining.Length = 0 AndAlso game.Clicks = arrived AndAlso game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat,
-                  "Shambala stops at 138/325 before the last bend and still requires two healthy farm readings")
-            game.ObserveShambala(inside)
+                  "Shambala stops at 138/325 before the last bend and waits for a second living character reading")
+            game.ObserveShambala(inside, hp:=12)
             check(Not game.Nav.BlocksCombat AndAlso game.Clicks = arrived AndAlso
                   game.GroundClicks.Where(Function(p) p = ShambalaPortalReader.Target).Count() = 1,
                   $"{character} in Game {slotNumber} resumes combat at the farm after exactly one portal click")
@@ -524,6 +643,8 @@ Friend Module WaypointRecoveryChecks
                     hidden()
                     check(game.MapDrags = 1 AndAlso game.Clicks = before AndAlso game.MapPanel.X = 510,
                           "Ignored drag does not spam input, assume coordinates or select a destination")
+                    check(game.Nav.RecoveryNotice.Contains("Retrying the drag in"),
+                          "A missed map drag reports the retry delay while X/Y remains hidden")
                     game.IgnoreMapDrag = False
                     Threading.Thread.Sleep(1600)
                     hidden()
@@ -551,6 +672,9 @@ Friend Module WaypointRecoveryChecks
                 Dim edge = ShambalaRoute.Landing + New Size(20, 0)
                 game.ObserveShambala(outside)
                 game.ObserveShambala(outside)
+                check(game.Nav.RecoveryNotice.Contains("Outside the Shambala landing area") AndAlso
+                      game.Nav.RecoveryNotice.Contains($"{ShambalaRoute.LandingRadius} units"),
+                      "An out-of-range jump explains the required landing radius")
                 game.ObserveShambala(edge)
                 game.ObserveShambala(edge, capturedAt:=game.Clock)
                 check(game.Remaining.FirstOrDefault() = ShambalaRoute.Landing AndAlso game.Clicks = before + 1,
@@ -609,6 +733,8 @@ Friend Module WaypointRecoveryChecks
                 If scenario = "clear" Then
                     check(game.Clicks = before AndAlso game.Remaining.SequenceEqual(remaining),
                           "A single unobstructed menu frame cannot authorize a click while X/Y is hidden")
+                    check(game.Nav.RecoveryNotice.Contains("Map hidden") AndAlso game.Nav.RecoveryNotice.Contains("1/2"),
+                          "With X/Y hidden the portal reports the second menu reading it needs")
                 End If
                 Select Case scenario
                     Case "disappeared"
@@ -680,16 +806,17 @@ Friend Module WaypointRecoveryChecks
                 If position = farm OrElse game.Clicks = before Then Exit For
             Next
             check(RespawnPlan.Distance(position, farm) <= game.Plan.FarmRadius AndAlso game.Remaining.Length = 0 AndAlso game.State.Phase = RespawnPhase.AwaitArrival,
-                  $"Mandara stops inside its configured farm area and waits for healthy readings (last {position})")
-            game.Observe(position)
-            game.Observe(position)
+                  $"Mandara stops inside its configured farm area and waits for two positive HP readings (last {position})")
+            game.Observe(position, hp:=1)
+            game.Observe(position, hp:=1)
             check(game.State.Phase = RespawnPhase.Monitoring AndAlso Not game.Nav.BlocksCombat,
-                  "Healthy Mandara arrival releases combat")
+                  "Mandara releases combat after two fresh 1% HP readings")
         End Using
     End Sub
 
     Friend Sub CheckJinaRoad(check As Action(Of Boolean, String))
         CheckCompactJinaRoad(check)
+        CheckJinaOffRoadRecovery(check)
         CheckSharedSpawn(check, ShambalaCharacter, ShambalaSlot, RespawnPlan.JinaMap, New Point(335, 819), New Point(193, 819), 55)
         CheckSharedSpawn(check, ShambalaCharacter, ShambalaSlot, RespawnPlan.JinaMap, New Point(334, 820), New Point(193, 819), 0, closerView:=True)
         Using game As New Game()
@@ -705,6 +832,8 @@ Friend Module WaypointRecoveryChecks
             Next
             check(game.State.Phase = RespawnPhase.Walking AndAlso game.GroundClicks.Distinct().Count() = 3,
                   "Jina tries fresh ground after two blocked clicks with background WASD selected")
+            check(game.Nav.RecoveryNotice.Contains("No movement (retry 2)") AndAlso game.Nav.RecoveryNotice.Contains("311 / 820"),
+                  "A stuck Jina return reports the actual retry count and the waypoint it is trying to reach")
             ' Feed back the actual displacement of each click in the rotated
             ' camera. A fixed trace would report west even for a sideways click.
             Dim position = start
@@ -724,11 +853,10 @@ Friend Module WaypointRecoveryChecks
             If game.State.Phase <> RespawnPhase.AwaitArrival Then Return
             Dim count = game.Clicks
             game.Observe(position, hp:=40, map:=jina)
-            game.Observe(position, map:=jina)
-            check(game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat, "Arrival still needs two healthy farm readings")
-            game.Observe(position, map:=jina)
+            check(game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Nav.BlocksCombat, "Arrival still needs a second living character reading")
+            game.Observe(position, hp:=1, map:=jina)
             check(game.State.Phase = RespawnPhase.Monitoring AndAlso Not game.Nav.BlocksCombat AndAlso count = game.Clicks,
-                  "Two healthy readings inside the Jina farm release combat without another click")
+                  "Two positive HP readings inside the Jina farm release combat without another click")
 
             Dim offRoad As New Point(325, 828), nextPoint As New Point(311, 820)
             check(game.Restore(nextPoint, map:=jina, origin:=offRoad), "The original xBLASTx town stall has a recoverable waypoint")
@@ -771,6 +899,115 @@ Friend Module WaypointRecoveryChecks
             check(game.State.Phase = RespawnPhase.Paused AndAlso game.Clicks = count AndAlso game.Nav.BlocksCombat,
                   "A character change cancels Jina retries even if the previous name reappears")
         End Using
+    End Sub
+
+    Private Sub StartJinaDetour(game As Game)
+        Const jina As String = RespawnPlan.JinaMap
+        game.Plan.OtherMaps(jina) = JinaRoute.Create()
+        game.State.AwaitOrdinaryRespawn(CharacterName, game.Clock)
+        ' Confirm spawn and set the camera before a series of slides away
+        ' from the first leg. No single step is a teleport from the spawn.
+        For frame = 1 To 4
+            game.Observe(New Point(335, 821), map:=jina)
+        Next
+        game.Observe(New Point(338, 831), map:=jina)
+        game.Observe(New Point(340, 840), map:=jina)
+    End Sub
+
+    Private Sub CheckJinaOffRoadRecovery(check As Action(Of Boolean, String))
+        Const jina As String = RespawnPlan.JinaMap
+        Dim stuck As New Point(340, 843), turn As New Point(311, 820)
+        Using game As New Game()
+            game.Plan.OtherMaps(jina) = JinaRoute.Create()
+            check(game.Restore(turn, map:=jina, origin:=stuck), "Jina accepts a verified interrupted walk near its first leg")
+            DirectCast(GetType(MapNavigator).GetField("_timer", Members).GetValue(game.Nav), Timer).Stop()
+            game.Observe(stuck, map:=jina)
+            game.Observe(stuck, map:=jina, capturedAt:=game.Clock)
+            check(game.Nav.WaitingForWaypoint AndAlso game.Clicks = 0, "An off-road restart requires two distinct readings at the saved position")
+            For frame = 1 To 3
+                game.Observe(stuck, map:=jina)
+            Next
+            check(game.Nav.ReturningToFarm AndAlso game.Remaining.FirstOrDefault() = turn AndAlso game.Clicks = 1 AndAlso
+                  game.Nav.RecoveryNotice.Contains("335 / 821"), $"An interrupted return at 340/843 heads back to the saved road without skipping 311/820 ({game.Clicks} clicks, {game.Nav.RecoveryNotice})")
+        End Using
+        Using game As New Game()
+            Dim far As New Point(313, 850)
+            game.Plan.OtherMaps(jina) = JinaRoute.Create()
+            game.Restore(turn, map:=jina, origin:=far)
+            DirectCast(GetType(MapNavigator).GetField("_timer", Members).GetValue(game.Nav), Timer).Stop()
+            For frame = 1 To 4
+                game.Observe(far, map:=jina)
+            Next
+            check(game.Nav.WaitingForWaypoint AndAlso game.Clicks = 0, "Distant restart coordinates cannot authorize road recovery")
+        End Using
+        Using game As New Game With {.TrackCoordinates = True}
+            StartJinaDetour(game)
+            Dim pending = game.Remaining, before = game.Clicks
+            game.Observe(stuck, map:=jina)
+            Dim status = game.Nav.RecoveryNotice
+            check(before > 0 AndAlso game.Clicks = before + 1 AndAlso game.Nav.BlocksCombat AndAlso
+                  pending.FirstOrDefault() = turn AndAlso game.Remaining.SequenceEqual(pending) AndAlso
+                  status.Contains("Off road", StringComparison.OrdinalIgnoreCase) AndAlso status.Contains("returning", StringComparison.OrdinalIgnoreCase) AndAlso
+                  status.Contains("340 / 843") AndAlso status.Contains("311 / 820"),
+                  "Jina at 340/843 reports its recovery and keeps 311/820 pending while steering back")
+
+            Dim held = game.Clicks
+            game.Observe(stuck, map:=jina, age:=2000)
+            game.Observe(stuck, map:=jina)
+            game.Observe(stuck, map:=jina, capturedAt:=game.Clock)
+            check(game.Clicks = held AndAlso game.Nav.BlocksCombat AndAlso game.Remaining.SequenceEqual(pending),
+                  "Stale and duplicate off-road frames cannot authorize another recovery click")
+
+            ' Block more than a full sweep. Use the simulated camera to test
+            ' actual headings and then let a correction toward the road through.
+            Dim landing = stuck, backedUp = False, reportedRetry = False
+            For attempt = 1 To 24
+                Dim count = game.Clicks
+                game.Observe(stuck, map:=jina)
+                If game.Clicks = count Then Continue For
+                landing = JinaCameraChecks.Landing(stuck, game.GroundClicks.Last(), 0)
+                If landing.X > stuck.X Then backedUp = True
+                If game.Nav.RecoveryNotice.Contains("retry", StringComparison.OrdinalIgnoreCase) Then reportedRetry = True
+                If game.Clicks - before >= 14 AndAlso landing.Y < stuck.Y Then Exit For
+            Next
+            Dim retries = game.GroundClicks.Skip(before).ToArray()
+            Dim client As New Rectangle(Point.Empty, MapNavigator.GameSize)
+            check(game.State.Phase = RespawnPhase.Walking AndAlso game.Nav.BlocksCombat AndAlso game.Remaining.SequenceEqual(pending) AndAlso
+                  backedUp AndAlso reportedRetry AndAlso retries.Length >= 14 AndAlso
+                  retries.Distinct().Count() >= 4 AndAlso retries.Skip(10).Distinct().Count() >= 2 AndAlso
+                  retries.All(Function(p) client.Contains(p) AndAlso Not game.MapPanel.Contains(p)),
+                  "Repeated blocks at 340/843 try exposed angles and a backstep without surrendering the first waypoint")
+            If landing.Y < stuck.Y Then
+                For stepNumber = 1 To 30
+                    Dim count = game.Clicks
+                    game.Observe(landing, map:=jina)
+                    If game.Remaining.FirstOrDefault() <> turn OrElse game.Clicks = count Then Exit For
+                    landing = JinaCameraChecks.Landing(landing, game.GroundClicks.Last(), 0)
+                Next
+            End If
+            check(game.State.Phase = RespawnPhase.Walking AndAlso game.Nav.BlocksCombat AndAlso game.CameraDrags = 1 AndAlso
+                  game.Remaining.SequenceEqual(pending.Skip(1)) AndAlso game.Clicks > before + retries.Length,
+                  $"Jina rejoins the road and continues past 311/820 without restarting the walk (last {landing})")
+        End Using
+
+        For Each interruption In {"character change", "map change", "distant jump"}
+            Using game As New Game With {.TrackCoordinates = True}
+                StartJinaDetour(game)
+                game.Observe(stuck, map:=jina)
+                Dim count = game.Clicks
+                Select Case interruption
+                    Case "character change"
+                        game.Observe(stuck, character:="AnotherPlayer", map:=jina)
+                    Case "map change"
+                        game.Observe(stuck, map:=MapName)
+                    Case "distant jump"
+                        game.Observe(New Point(455, 950), map:=jina)
+                End Select
+                game.Observe(stuck, map:=jina)
+                check(game.Clicks = count AndAlso game.State.Phase = RespawnPhase.Paused AndAlso game.Nav.BlocksCombat,
+                      $"Jina off-road recovery cannot continue after a {interruption}")
+            End Using
+        Next
     End Sub
 
     Private Sub CheckCompactJinaRoad(check As Action(Of Boolean, String))
@@ -870,7 +1107,7 @@ Friend Module WaypointRecoveryChecks
                 game.Observe(current, character:=character, map:=routeName)
                 game.Observe(current, character:=character, map:=routeName)
                 check(Not game.Nav.BlocksCombat AndAlso game.State.Phase = RespawnPhase.Monitoring,
-                      $"{scenario} resumes combat after healthy readings at the farm")
+                      $"{scenario} resumes combat after positive HP readings at the farm")
                 check(Not game.Nav.RestoreInterruptedWaypoint("OtherPlayer", routeName, goal),
                       $"{scenario} rejects a shared road handoff for another character")
             End Using
@@ -932,14 +1169,15 @@ Friend Module WaypointRecoveryChecks
                   "One restart reading at the farm radius edge keeps the handoff pending")
             game.Observe(edge)
             check(game.State.Phase = RespawnPhase.AwaitArrival AndAlso game.Remaining.Length = 0 AndAlso nav.BlocksCombat AndAlso game.Clicks = 0,
-                  "Two matching readings exactly seven units from the farm end movement and keep combat paused for HP checks")
+                  "Two matching readings exactly seven units from the farm end movement and keep combat paused for arrival confirmation")
             game.Observe(edge, hp:=64)
-            game.Observe(edge, hp:=90)
-            game.Observe(edge, hp:=90, age:=100)
-            check(nav.BlocksCombat, "A low-HP farm sample followed by one healthy capture and its duplicate keeps combat held")
-            game.Observe(edge, hp:=90)
+            check(nav.RecoveryNotice.Contains("1/2") AndAlso Not nav.RecoveryNotice.Contains("65% required"),
+                  "The first positive HP reading at the edge counts even below the old threshold")
+            game.Observe(edge, hp:=64, age:=100)
+            check(nav.BlocksCombat, "A duplicate positive HP capture cannot complete the farm handoff")
+            game.Observe(edge, hp:=2)
             check(Not nav.BlocksCombat AndAlso game.State.Phase = RespawnPhase.Monitoring,
-                  "Two fresh healthy readings at the farm radius edge release combat without reaching the center")
+                  "Two fresh positive HP readings at the farm radius edge release combat without reaching the center")
         End Using
         For Each cause In {"missing checkpoint", "duplicate checkpoint", "unknown map", "wrong character"}
             Using game As New Game()

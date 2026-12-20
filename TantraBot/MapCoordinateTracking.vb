@@ -48,7 +48,10 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         If _resizePhase = ResizePhase.Closing Then
             ' A delayed or ignored M must not cause a second toggle on the same image.
-            If now - _mapRequestedAt.GetValueOrDefault() < MapTransitionRetryMs Then Return True
+            If now - _mapRequestedAt.GetValueOrDefault() < MapTransitionRetryMs Then
+                RouteStatus("Sent M. Waiting for the large map to close before reopening above chat.")
+                Return True
+            End If
             _resizePhase = ResizePhase.Reopening
         End If
         If _resizePhase = ResizePhase.Finished OrElse Not ClearExpandedPanel(sample) OrElse
@@ -77,7 +80,10 @@ Partial Friend NotInheritable Class MapNavigator
         _resizeCandidate = sample
         If previous Is Nothing OrElse previous.MapPanel <> sample.MapPanel OrElse previous.Character <> sample.Character OrElse
             previous.Position.HasValue <> sample.Position.HasValue OrElse sample.CapturedAt <= previous.CapturedAt OrElse
-            sample.CapturedAt - previous.CapturedAt > FreshFarmSampleMs Then Return True
+            sample.CapturedAt - previous.CapturedAt > FreshFarmSampleMs Then
+            RouteStatus("Checking the map position above chat (1/2) before resizing.")
+            Return True
+        End If
 
         _resizeCandidate = Nothing
         If _resizePhase = ResizePhase.Reopening Then
@@ -87,12 +93,15 @@ Partial Friend NotInheritable Class MapNavigator
             sample.MoveMapOffChat = True
             Return True
         End If
-        If Not CanDragMap() OrElse Not SendGameMapRequest() Then Return True
+        If Not CanDragMap() OrElse Not SendGameMapRequest() Then
+            RouteStatus("Cannot resize the map with M. " & RouteInputWait(sample))
+            Return True
+        End If
         _resizePhase = ResizePhase.Closing
         _mapRequestedAt = now
         _sentFromLayout = GameMapLayout.Expanded
         _mapPressesWithoutChange = 1
-        TransitNotice("Resizing the map with M to read coordinates above chat.")
+        RouteStatus("Resizing the map with M to read coordinates above chat.")
         Return True
     End Function
 
@@ -104,8 +113,11 @@ Partial Friend NotInheritable Class MapNavigator
             Not sample.CoordinateStrip.IntersectsWith(ChatArea) OrElse
             sample.HudPanel.Contains(grip) OrElse PanelCoversGround(sample, grip) OrElse
             sample.HudPanel.IntersectsWith(dock) OrElse sample.Inventory.Contains(finish) OrElse
-            Environment.TickCount64 - sample.CapturedAt > FreshFarmSampleMs OrElse Not CanDragMap() Then Return
-        TransitNotice("Moving the map away from chat to verify X/Y.")
+            Environment.TickCount64 - sample.CapturedAt > FreshFarmSampleMs OrElse Not CanDragMap() Then
+            RouteStatus("Cannot move the map safely. Move the X/Y readout away from chat and other panels.")
+            Return
+        End If
+        RouteStatus("Moving the map away from chat to verify X/Y.")
         Await DragMapHeader(grip, finish)
     End Function
 

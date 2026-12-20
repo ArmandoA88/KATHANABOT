@@ -28,6 +28,7 @@ Friend NotInheritable Class ShambalaSteering
         Dim index = _checkpoints.IndexOf(target)
         If index <= 0 OrElse _checkpoints(index - 1) <> origin OrElse target = ShambalaRoute.Landing Then index = 0
         If index = _leg Then Return
+        MyBase.SetLeg(origin, target)
         ResetLegProgress(resetCamera:=(index = 0 OrElse origin = ShambalaRoute.Landing))
         _leg = index
         _crossingFrom = Nothing
@@ -60,6 +61,12 @@ Friend NotInheritable Class ShambalaSteering
         If _leg = 1 Then limit = Math.Max(limit, _spawnRadius + 8)
         If _checkpoints(_leg - 1) = ShambalaRoute.Landing Then limit = ShambalaRoute.LandingRadius + 8
         Return DistanceToLeg(p) <= limit
+    End Function
+
+    Protected Overrides Function RejoinLimit() As Integer
+        ' A portal gap or out-of-order checkpoint is never a walking leg.
+        If _leg = 0 Then Return 0
+        Return 18
     End Function
 
     Friend Overrides Function InTownApproach(p As MapPoint) As Boolean
@@ -109,6 +116,12 @@ Friend NotInheritable Class ShambalaSteering
     End Function
 
     Friend Overrides Sub Observe(previous As MapPoint, current As MapPoint, Optional moving As Boolean = False)
+        If ReturningToRoad Then
+            _crossingFrom = Nothing
+            _townDetourY = Nothing
+            MyBase.Observe(previous, current, moving)
+            Return
+        End If
         If Not NearRoute(previous) OrElse Not NearRoute(current) Then Return
         _crossingFrom = previous
         If (_leg = 1 OrElse _leg = 2) AndAlso CameraMeasured AndAlso previous = current AndAlso current.X > _checkpoints(_leg).X Then
@@ -118,64 +131,64 @@ Friend NotInheritable Class ShambalaSteering
         MyBase.Observe(previous, current, moving)
     End Sub
 
-    Protected Overrides Function GroundChoices(current As MapPoint, mapPanel As Rectangle, hud As Rectangle) As List(Of MapPoint)
+    Protected Overrides Function GroundChoices(current As MapPoint, mapPanel As Rectangle, hud As Rectangle) As List(Of (Click As MapPoint, Action As String))
         If current = _checkpoints(_leg) Then Return Nothing
-        Dim choices As New List(Of MapPoint)
+        Dim choices As New List(Of (Click As MapPoint, Action As String))
         If Not CameraMeasured Then
             ' A short fresh probe after each spawn or teleport. If it hits a
             ' wall, try a different bearing without assuming the camera yaw.
             For i = 0 To 7
                 Dim angle = (i - 1) * Math.PI / 4 + _round * Math.PI / 12
-                choices.Add(Ground(CInt(4 * Math.Cos(angle)), CInt(4 * Math.Sin(angle))))
+                choices.Add((Ground(CInt(4 * Math.Cos(angle)), CInt(4 * Math.Sin(angle))), CameraProbe))
             Next
             Return choices
         End If
 
         Dim origin = _checkpoints(_leg - 1), target = _checkpoints(_leg)
-        Dim stepToPoint As Action(Of MapPoint, Double) =
-            Sub(p, limit)
+        Dim stepToPoint As Action(Of MapPoint, Double, String) =
+            Sub(p, limit, purpose)
                 Dim distance = RespawnPlan.Distance(current, p)
                 If distance = 0 Then Return
                 Dim fraction = Math.Min(1.0, limit / distance)
-                choices.Add(Ground(CInt((current.X - p.X) * fraction), CInt((p.Y - current.Y) * fraction)))
+                choices.Add((Ground(CInt((current.X - p.X) * fraction), CInt((p.Y - current.Y) * fraction)), purpose))
             End Sub
 
         If _townDetourY.HasValue Then
             Dim lane = _townDetourY.Value
             Dim joinX = target.X - 2
             If current.X < target.X Then
-                stepToPoint(New MapPoint(joinX, target.Y), 7)
+                stepToPoint(New MapPoint(joinX, target.Y), 7, "Rejoining the town road")
             Else
                 If Math.Abs(current.Y - lane) > 1 Then
-                    stepToPoint(New MapPoint(current.X, lane), 5)
-                    stepToPoint(New MapPoint(current.X + 3, lane), 5)
-                    stepToPoint(New MapPoint(current.X - 3, lane), 5)
+                    stepToPoint(New MapPoint(current.X, lane), 5, "Stepping aside in town")
+                    stepToPoint(New MapPoint(current.X + 3, lane), 5, "Backing up in town")
+                    stepToPoint(New MapPoint(current.X - 3, lane), 5, "Trying a diagonal step")
                 End If
-                stepToPoint(New MapPoint(joinX, lane), 8)
-                stepToPoint(New MapPoint(joinX, lane), 4)
+                stepToPoint(New MapPoint(joinX, lane), 8, "Following the town detour")
+                stepToPoint(New MapPoint(joinX, lane), 4, "Shortening the detour step")
             End If
         End If
 
         ' Join the start of the recorded road from the far side of the
         ' spawn area. The spawn tile itself can be occupied.
-        If _leg = 1 AndAlso current.X >= Spawn.X + 3 Then stepToPoint(Spawn, 7)
+        If _leg = 1 AndAlso current.X >= Spawn.X + 3 Then stepToPoint(Spawn, 7, "Joining the road at spawn")
 
         ' Keep the aim on this segment. A blocked endpoint first gets a
         ' shorter stride, then approaches from both sides of the same road.
-        stepToPoint(target, 8)
-        stepToPoint(target, 3)
+        stepToPoint(target, 8, If(target = Farm, "Approaching the farm", "Walking to the waypoint"))
+        stepToPoint(target, 3, "Trying a shorter step")
         Dim length = RespawnPlan.Distance(origin, target)
         Dim ux = (target.X - origin.X) / length, uy = (target.Y - origin.Y) / length
         Dim side = If((current.Y - origin.Y) * ux - (current.X - origin.X) * uy >= 0, 1, -1)
         If _round Mod 2 = 1 Then side = -side
         If _stalls >= 6 Then
-            stepToPoint(_lastClear.GetValueOrDefault(origin), 5)
-            stepToPoint(origin, 5)
+            stepToPoint(_lastClear.GetValueOrDefault(origin), 5, "Returning to clear ground")
+            stepToPoint(origin, 5, "Retracing the last leg")
         End If
         For Each center In {current, target, origin}
             For Each offset In {side * 4, -side * 4}
                 Dim shoulder As New MapPoint(center.X - CInt(uy * offset), center.Y + CInt(ux * offset))
-                If DistanceToLeg(shoulder) <= 6 Then stepToPoint(shoulder, 8)
+                If DistanceToLeg(shoulder) <= 6 Then stepToPoint(shoulder, 8, "Trying a sidestep")
             Next
         Next
         Return choices

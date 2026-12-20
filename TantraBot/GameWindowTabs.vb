@@ -309,7 +309,11 @@ Partial Public Class SimpleKeyPresserForm
         Dim previousText = If(copyText, ReadTextControls(), Nothing)
         Dim previousMobs = If(copyMobFilter, ReadMobFilterControls(), Nothing)
         Dim previousRefill = If(selected.HasFlag(RecoveryRules.Mana), _settings.ManaRefillSnapshot(), Nothing)
+        ' HP refill follows only the potion rule selected on the source tab.
+        Dim sourceHpRule = If(source._settings.HpRefillUseHealth, RecoveryRules.Health, RecoveryRules.Critical)
+        Dim previousHpRefill = If(selected.HasFlag(sourceHpRule), _settings.HpRefillSnapshot(), Nothing)
         If previousRefill IsNot Nothing Then _settings.CopyManaRefillFrom(source._settings)
+        If previousHpRefill IsNot Nothing Then _settings.CopyHpRefillFrom(source._settings)
         If copyMobFilter Then LoadMobFilterControls(source.ReadMobFilterControls())
         If copyText Then LoadTextControls(incomingText)
         If selected.HasFlag(RecoveryRules.Experience) Then _expWatch.AlertMinutes.Value = source._expWatch.AlertMinutes.Value
@@ -320,6 +324,7 @@ Partial Public Class SimpleKeyPresserForm
         SetRepeatRows(repeats)
         If Not SaveSettings() Then
             If previousRefill IsNot Nothing Then _settings.CopyManaRefillFrom(previousRefill)
+            If previousHpRefill IsNot Nothing Then _settings.CopyHpRefillFrom(previousHpRefill)
             If copyMobFilter Then LoadMobFilterControls(previousMobs)
             If copyText Then LoadTextControls(previousText)
             _expWatch.AlertMinutes.Value = previousMinutes
@@ -336,6 +341,7 @@ Partial Public Class SimpleKeyPresserForm
             _nextPixelCaptureAt = 0
             _manaPending = False
             If selected.HasFlag(RecoveryRules.Health) Then _healthPercent = Nothing
+            If selected.HasFlag(If(_settings.HpRefillUseHealth, RecoveryRules.Health, RecoveryRules.Critical)) Then ResetHpRefill()
             If selected.HasFlag(RecoveryRules.Mana) Then
                 _manaPercent = Nothing
                 ResetManaRefill()

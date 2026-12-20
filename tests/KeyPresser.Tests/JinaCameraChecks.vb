@@ -13,6 +13,60 @@ Friend Module JinaCameraChecks
             Walk(check, New Point(334, 820), angle, True)
         Next
         CheckWallRecovery(check)
+        CheckOffRoadRecovery(check)
+    End Sub
+
+    Private Sub CheckOffRoadRecovery(check As Action(Of Boolean, String))
+        Dim path = JinaRoute.Create(), start As New Point(340, 843), turn As New Point(311, 820)
+        Dim hud As New Rectangle(419, 638, 170, 76)
+        Dim otherLeg = FarmRoadSteering.ForRoute("ScoutOne", RespawnPlan.JinaMap, path)
+        otherLeg.SetLeg(New Point(288, 818), New Point(264, 818))
+        check(Not otherLeg.Choose(start, Panel, canExpose:=True).HasValue,
+              "A nearby spawn cannot pull a later Jina leg back to town")
+        Dim overshot As New Point(285, 819)
+        otherLeg.SetLeg(path.Route.First(), turn)
+        Dim retrace = otherLeg.Choose(overshot, Panel, canExpose:=True)
+        check(Not otherLeg.Passed(overshot, turn) AndAlso retrace.HasValue AndAlso Landing(overshot, retrace.Value, 0).X > overshot.X,
+              "An overshoot beyond the crossing limit steps back toward the pending bend instead of walking farther west")
+        Dim reverse = FarmRoadSteering.ForRoute("ScoutOne", RespawnPlan.JinaMap, path)
+        reverse.SetLeg(path.Route.First(), turn)
+        Dim probe = reverse.Choose(start, Panel, hud, canExpose:=True)
+        If Not probe.HasValue Then
+            check(False, "Expected a short Jina recovery probe")
+            Return
+        End If
+        Dim wrongWay = Landing(start, probe.Value, Math.PI)
+        reverse.Observe(start, wrongWay)
+        Dim back = reverse.Choose(wrongWay, Panel, hud, canExpose:=True)
+        check(back.HasValue AndAlso Landing(wrongWay, back.Value, Math.PI) = start AndAlso
+              reverse.StepStatus.Contains("reversing"), "A reversed camera gets a backstep after the first probe leads away from the road")
+        Dim covered As New Rectangle(Point.Empty, MapNavigator.GameSize)
+        check(Not reverse.Choose(wrongWay, Panel, covered, canExpose:=True).HasValue AndAlso
+              Not reverse.Choose(wrongWay, Panel, notices:={covered}, canExpose:=True).HasValue,
+              "Neither a backstep nor a diagonal retry can click through a HUD or a notice")
+        For Each scale In {0.75, 1.0, 1.3}
+            For degrees = 0 To 355 Step 5
+                For Each blocks In {0, 3, 15}
+                    Dim steering = FarmRoadSteering.ForRoute("ScoutOne", RespawnPlan.JinaMap, path)
+                    Dim current = start, clicks = 0
+                    For frame = 1 To 45
+                        steering.SetLeg(path.Route.First(), turn)
+                        Dim click = steering.Choose(current, Panel, hud, canExpose:=True)
+                        If Not click.HasValue Then Continue For
+                        clicks += 1
+                        Dim p = If(clicks <= blocks, current, Landing(current, click.Value, degrees * Math.PI / 180, scale))
+                        steering.Observe(current, p)
+                        current = p
+                        If steering.Passed(current, turn) OrElse current = turn Then Exit For
+                    Next
+                    If current <> turn AndAlso Not steering.Passed(current, turn) Then
+                        check(False, $"Jina from 340/843 failed to rejoin at {degrees} degrees, scale {scale}, {blocks} blocks, last {current}. {steering.StepStatus}")
+                        Return
+                    End If
+                Next
+            Next
+        Next
+        check(True, "Jina at 340/843 rejoins and reaches 311/820 across 72 camera angles, three travel scales and 0, 3 or 15 blocked steps")
     End Sub
 
     Private Function NewSteering() As FarmRoadSteering

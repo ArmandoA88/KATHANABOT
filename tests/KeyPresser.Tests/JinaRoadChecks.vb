@@ -52,13 +52,17 @@ Friend Module JinaRoadChecks
         Dim first = steering.Choose(current, panel)
         check(first.HasValue AndAlso first.Value.X < 510 AndAlso Not panel.Contains(first.Value),
               "A new Jina walk measures the camera with a short exposed click")
+        check(steering.StepStatus.Contains("camera"), "Jina reports its initial camera measurement")
         steering.Observe(current, current)
         Dim retry = steering.Choose(current, panel)
         check(retry.HasValue AndAlso retry.Value <> first.Value AndAlso Not panel.Contains(retry.Value),
               "A blocked step chooses exposed ground away from the obstacle")
+        check(steering.StepStatus.Contains("No movement") AndAlso steering.StepStatus.Contains("retry 1"),
+              "A stationary character gets a reason and a retry count")
         Dim aside As New Point(317, 820)
         steering.Observe(current, aside)
         check(steering.Choose(aside, panel).HasValue, "A successful detour continues toward the farm")
+        check(Not steering.StepStatus.Contains("retry"), "Progress clears the previous retry status")
         Dim beyond As New Point(313, 820)
         steering.Observe(aside, beyond)
         check(steering.Passed(beyond, road.Route(1)) AndAlso Not steering.Passed(current, road.Route(1)) AndAlso
@@ -77,6 +81,18 @@ Friend Module JinaRoadChecks
         check(attempts.Count >= 28 AndAlso attempts.All(Function(p) Not panel.Contains(p)) AndAlso
               attempts.Skip(20).Distinct().Count() >= 5 AndAlso attempts.Any(Function(p) p.Y < 350),
               "Persistent obstructions get new sweeps, including backward steps, without touching the map")
+        check(stuck.Choose(current, panel, canExpose:=True).HasValue AndAlso stuck.StepStatus.Contains($"retry {attempts.Count})"),
+              "The status counts unsuccessful steps across changes of direction")
+        Dim away As New Point(323, 818)
+        stuck.Observe(current, away)
+        check(stuck.Choose(away, panel, canExpose:=True).HasValue AndAlso stuck.StepStatus.Contains("Moved without progress"),
+              "A detour away from the road goal is distinguished from staying still")
+
+        Dim cover As New Rectangle(Point.Empty, MapNavigator.GameSize)
+        check(Not stuck.Choose(away, cover).HasValue AndAlso stuck.StepStatus.Contains("map") AndAlso
+              Not stuck.Choose(away, panel, cover).HasValue AndAlso stuck.StepStatus.Contains("HUD") AndAlso
+              Not stuck.Choose(away, panel, notices:={cover}).HasValue AndAlso stuck.StepStatus.Contains("notice"),
+              "Unusable ground names the panel blocking the available clicks")
 
         Dim hud As New Rectangle(510, 532, 170, 76)
         Dim clear = steering.Choose(current, panel, hud)

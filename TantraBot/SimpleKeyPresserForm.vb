@@ -411,13 +411,13 @@ Partial Public Class SimpleKeyPresserForm
             End Sub
         pixelScroll.Controls.Add(pixelLayout)
         pixelTab.Controls.Add(pixelScroll)
-        Dim toolbar As New FlowLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .WrapContents = False,
+        Dim toolbar As New FlowLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .WrapContents = True,
             .Padding = New Padding(8, 2, 8, 0)}
         Dim recoveryMatch As New ModernButton With {.Text = "Match to tabs…", .AutoSize = True, .Tag = "primary",
             .AccessibleName = "Match heal and mana to tabs"}
         AddHandler recoveryMatch.Click, Sub() ShowRecoveryMatch()
         AddHandler _findBars.Click, AddressOf FindHudBars
-        toolbar.Controls.AddRange({recoveryMatch, _findBars, BuildManaRefillButton()})
+        toolbar.Controls.AddRange({recoveryMatch, _findBars, BuildManaRefillButton(), BuildHpRefillButton()})
         If _boundLauncher IsNot Nothing Then
             toolbar.Controls.Add(_followHud)
             AddHandler _followHud.CheckedChanged, Sub()
@@ -513,6 +513,7 @@ Partial Public Class SimpleKeyPresserForm
                 _settings.HealthPixel = PixelTriggerRule.HealthDefault()
                 _settings.ManaPixel = PixelTriggerRule.ManaDefault()
                 _settings.CopyManaRefillFrom(New KeyPresserSettings())
+                _settings.CopyHpRefillFrom(New KeyPresserSettings())
                 _settings.CriticalPixel = PixelTriggerRule.CriticalDefault()
                 _settings.BuffPixel = New KeyPresserSettings().BuffPixel
                 _settings.AdditionalBuffs = New KeyPresserSettings().AdditionalBuffs
@@ -685,7 +686,7 @@ Partial Public Class SimpleKeyPresserForm
                 End If
                 ' A verified launcher with an unresponsive first window can
                 ' be checked for a freeze, but must not receive dialog input.
-                If game Is Nothing OrElse game._manaDragActive Then Continue For
+                If game Is Nothing OrElse game._potionDragActive Then Continue For
                 Dim reportDeath As Action = If(watchDeath, New Action(AddressOf game.ReportCharacterDeath), Nothing)
                 Dim reportDeathCleared As Action = If(watchDeath, New Action(AddressOf game.ReportDeathPromptCleared), Nothing)
                 Dim autoRespawn = watchDeath AndAlso game._settings.AutoRespawn AndAlso Not If(game._map?.OwnsRespawnClick, False)
@@ -1037,6 +1038,7 @@ Partial Public Class SimpleKeyPresserForm
     Private Function BuildWidgetInfo() As WidgetInfo
         Dim selected = If(_running, _target, TryCast(_targets.SelectedItem, WindowChoice))
         Dim keys As New HashSet(Of String)(_settings.EffectiveRepeatRules().Where(Function(rule) rule.Enabled).Select(Function(rule) rule.Key))
+        If _settings.MobFilter.LootOnDeath Then keys.Add("F")
         If _settings.CriticalPixel.Enabled Then keys.Add(_settings.CriticalPixel.Key)
         If _settings.HealthPixel.Enabled Then keys.Add(_settings.HealthPixel.Key)
         If _settings.ManaPixel.Enabled Then keys.Add(_settings.ManaPixel.Key)
@@ -1287,7 +1289,7 @@ Partial Public Class SimpleKeyPresserForm
             Return
         End If
         Dim textEnabled = Enumerable.Range(0, 4).Any(AddressOf _settings.TextWatch.Active)
-        If Not (_boundLauncher IsNot Nothing AndAlso _settings.AutoRespawn) AndAlso Not OroRecoveryEnabled AndAlso Not textEnabled AndAlso
+        If Not (_boundLauncher IsNot Nothing AndAlso _settings.AutoRespawn) AndAlso Not _settings.MobFilter.LootOnDeath AndAlso Not OroRecoveryEnabled AndAlso Not textEnabled AndAlso
             Not _settings.Rules.Any(Function(rule) rule.Enabled) AndAlso Not PixelRules().Any(Function(rule) rule.NeedsSample()) Then
             _status.Text = "Enable an action or mark a bar area to monitor."
             Return
@@ -1344,7 +1346,7 @@ Partial Public Class SimpleKeyPresserForm
         _sentRepeat = False
         _healthState = New PixelTriggerState(_settings.HealthPixel)
         _manaState = New PixelTriggerState(_settings.ManaPixel)
-        ResetManaRefill()
+        ResetPotionRefills()
         _criticalState = New PixelTriggerState(_settings.CriticalPixel)
         _manaPending = False
         _healthPercent = Nothing
@@ -1391,7 +1393,7 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Private Sub StopPressing(message As String)
-        ResetManaRefill()
+        ResetPotionRefills()
         If _boundLauncher IsNot Nothing Then _workspace._recoveries.GetValueOrDefault(_boundLauncher.Number)?.ResetRespawn()
         _entryWaitingForCharacter = False
         If LoginPending Then _workspace._loginCancellation.GetValueOrDefault(_boundLauncher.Number)?.Cancel()
@@ -1432,6 +1434,7 @@ Partial Public Class SimpleKeyPresserForm
     Private Sub SetEditingEnabled(enabled As Boolean)
         _findBars.Enabled = enabled
         _manaRefillButton.Enabled = enabled
+        _hpRefillButton.Enabled = enabled
         _followHud.Enabled = enabled
         _markText.Enabled = enabled
         _testText.Enabled = enabled
@@ -1526,7 +1529,7 @@ Partial Public Class SimpleKeyPresserForm
         End If
         CheckPixelTriggers(now)
         If Not _running OrElse Not _wasReady OrElse (_map IsNot Nothing AndAlso _map.BlocksCombat) Then Return
-        If CheckManaRefill() Then Return
+        If CheckPotionRefill() Then Return
         If now < _deferUntil Then Return
         If _manaPending Then
             _manaPending = False
@@ -1536,7 +1539,8 @@ Partial Public Class SimpleKeyPresserForm
         If Not _pauseBuffs AndAlso Not SendDueBuff(now) Then Return
         Dim targetUpdated = PollMobTarget()
         If Not CheckTextTriggers(now) Then Return
-        If Not ManaInventoryBusy Then CheckMissingOro(Environment.TickCount64)
+        If targetUpdated AndAlso MobLootActive AndAlso Not CheckMobLoot() Then Return
+        If _potionCheck Is Nothing Then CheckMissingOro(Environment.TickCount64)
         If _pauseRepeats Then Return
         Dim paused = ReservedKeys(now)
         If Not PrepareMobRepeats(now, paused, targetUpdated) Then Return
@@ -1569,7 +1573,7 @@ Partial Public Class SimpleKeyPresserForm
         End If
         _rows(key).PressCount += 1
         _rows(key).CountLabel.Text = _rows(key).PressCount.ToString()
-        If key = "E" AndAlso MobFilterActive Then MobSelectionChanged(Environment.TickCount64)
+        If key = "E" AndAlso (MobFilterActive OrElse MobLootActive) Then MobSelectionChanged(Environment.TickCount64)
         Return True
     End Function
 
@@ -1801,6 +1805,7 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Function SendRecovery(rule As PixelTriggerRule, heal As Boolean) As Boolean
         If Not SendConfiguredKey(rule.Key) Then Return False
+        NotePotionAttempt(rule, heal)
         If rule Is _settings.CriticalPixel Then RecordSessionEvent(SessionEvent.Potion, "Critical health · " & rule.Key)
         Dim watch = If(heal, If(rule Is _settings.CriticalPixel, _criticalWatch, _healthWatch), _manaWatch)
         watch.SetRuntimeStatus(watch.RuntimeStatus & $" · queued {rule.Key}")
@@ -1818,7 +1823,6 @@ Partial Public Class SimpleKeyPresserForm
         If _settings.ManaPixel.Key = rule.Key Then
             _manaState.RecordSent(sentAt)
             _manaPending = False
-            If Not heal Then NoteManaAttempt()
         End If
         If _settings.CriticalPixel.Key = rule.Key Then _criticalState.RecordSent(sentAt)
         Return True
@@ -2058,7 +2062,7 @@ Partial Public Class SimpleKeyPresserForm
 
     Protected Overrides Sub Dispose(disposing As Boolean)
         If disposing Then
-            ResetManaRefill()
+            ResetPotionRefills()
             DisposeMiniPanel()
             ClearGameFlash()
             StopLauncherWatch()

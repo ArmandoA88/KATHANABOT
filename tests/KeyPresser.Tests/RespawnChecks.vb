@@ -24,6 +24,7 @@ Friend Module RespawnChecks
         Dim plan As New RespawnPlan With {.Route = New List(Of Drawing.Point) From {spawn, New Drawing.Point(106, 202), farm}}
         CheckOrdinaryIdentity(check, plan, spawn)
         CheckPlaybackReadLoss(check, plan)
+        CheckLivingArrival(check)
         Dim state As New RespawnState
         Dim dead As Action = Sub()
             state.Observe(plan, 1000, "Test", 82, False, farm)
@@ -43,11 +44,10 @@ Friend Module RespawnChecks
         walk()
         check(state.Observe(plan, 4800, "Test", 40, False, spawn) = RespawnAction.AdvanceRoute, "Healthy matching character may take one return step")
         state.Arrived(5000)
-        state.Observe(plan, 5400, "Test", 49, False, farm)
-        state.Observe(plan, 5800, "Test", 60, False, farm)
-        check(state.Phase = RespawnPhase.AwaitArrival, "Low HP cannot count as the first healthy arrival")
-        state.Observe(plan, 6200, "Test", 60, False, farm)
-        check(state.Phase = RespawnPhase.Monitoring, "Two healthy readings inside the farming area restore combat")
+        state.Observe(plan, 5400, "Test", 1, False, farm)
+        check(state.Phase = RespawnPhase.AwaitArrival, "One living farm reading still needs confirmation")
+        state.Observe(plan, 5800, "Test", 1, False, farm)
+        check(state.Phase = RespawnPhase.Monitoring, "Two fresh readings at 1% HP restore combat after an automatic return")
         state = New RespawnState()
         walk()
         state.Observe(plan, 5000, "Test", 0, False, spawn)
@@ -175,17 +175,64 @@ Friend Module RespawnChecks
         state.Arrived(721000)
         state.Observe(plan, 721400, "Test", 75, False, farm)
         state.Observe(plan, 721800, "Test", 75, False, Nothing, "")
-        state.Observe(plan, 820000, "Test", 75, False, farm)
+        state.Observe(plan, 820000, "Test", 1, False, farm)
         check(state.Phase = RespawnPhase.AwaitArrival, "A missing map at the endpoint keeps combat suspended during reacquisition")
-        state.Observe(plan, 820400, "Test", 75, False, farm)
-        state.Observe(plan, 820800, "Test", 75, False, farm)
-        check(state.Phase = RespawnPhase.Monitoring, "The same farm and healthy HUD complete the return after a long read outage")
+        state.Observe(plan, 820400, "Test", 1, False, farm)
+        check(state.Phase = RespawnPhase.Monitoring, "Two fresh living farm readings complete the return after a long read outage")
         For Each change In {"character", "map", "death"}
             state = startReturn()
             state.Observe(plan, 2200, "Test", 75, False, Nothing, "")
             state.Observe(plan, 770000, If(change = "character", "Other", "Test"), If(change = "death", 0, 75),
                           change = "death", middle, If(change = "map", "Other map", RespawnPlan.BuiltInMap))
             check(state.Phase = RespawnPhase.Paused, $"A confirmed {change} during a long coordinate outage still stops recovery")
+        Next
+    End Sub
+
+    Private Sub CheckLivingArrival(check As Action(Of Boolean, String))
+        Const map As String = RespawnPlan.JinaMap
+        Dim plan As New RespawnPlan With {.ResumeHp = 50}
+        Dim path = JinaRoute.Create()
+        path.ResumeHp = 100
+        plan.OtherMaps.Add(map, path)
+        Dim nearby As New Point(196, 819)
+        Dim atFarm As Func(Of RespawnState) =
+            Function()
+                Dim result As New RespawnState()
+                result.RestoreRouteIdentity("Test", map, path)
+                result.Arrived(1000)
+                Return result
+            End Function
+
+        Dim state = atFarm()
+        state.Observe(plan, 1400, "Test", 1, False, nearby, map)
+        state.Observe(plan, 1600, "Test", 1, False, nearby, map, capturedAt:=1400)
+        check(state.Phase = RespawnPhase.AwaitArrival, "A repeated frame at 196/819 cannot confirm the Jina farm")
+        state.Observe(plan, 3500, "Test", 1, False, nearby, map, capturedAt:=1800)
+        check(state.Phase = RespawnPhase.AwaitArrival, "A stale living frame cannot release combat")
+        state.Observe(plan, 65000, "Test", 1, False, nearby, map)
+        check(state.Phase = RespawnPhase.AwaitArrival, "Arrival still accepts a fresh pair after the former 60-second timeout")
+        state.Observe(plan, 65400, "Test", 1, False, nearby, map)
+        check(state.Phase = RespawnPhase.Monitoring, "Jina resumes at 196/819 with 1% HP despite legacy account and map thresholds")
+
+        For Each missing In {"HP", "character", "map", "coordinates", "prompt"}
+            state = atFarm()
+            state.Observe(plan, 1400, "Test", 1, False, nearby, map)
+            state.Observe(plan, 1800, If(missing = "character", "", "Test"), If(missing = "HP", CType(Nothing, Integer?), 1),
+                          If(missing = "prompt", CType(Nothing, Boolean?), False), If(missing = "coordinates", CType(Nothing, Point?), nearby),
+                          If(missing = "map", "", map))
+            state.Observe(plan, 2200, "Test", 1, False, nearby, map)
+            check(state.Phase = RespawnPhase.AwaitArrival, $"An unreadable {missing} breaks the arrival confirmation pair")
+            state.Observe(plan, 2600, "Test", 1, False, nearby, map)
+            check(state.Phase = RespawnPhase.Monitoring, $"Two fresh living readings resume combat once {missing} is readable")
+        Next
+
+        For Each change In {"zero HP", "death prompt", "character", "map", "outside farm"}
+            state = atFarm()
+            state.Observe(plan, 1400, "Test", 1, False, nearby, map)
+            state.Observe(plan, 1800, If(change = "character", "Other", "Test"), If(change = "zero HP", 0, 1),
+                          change = "death prompt", If(change = "outside farm", New Point(201, 819), nearby),
+                          If(change = "map", RespawnPlan.BuiltInMap, map))
+            check(state.Phase = RespawnPhase.Paused, $"A confirmed change at arrival still pauses the return ({change})")
         Next
     End Sub
 

@@ -8,8 +8,8 @@ Friend NotInheritable Class SessionPage
     Private ReadOnly _filter As New ModernComboBox With {.DropDownStyle = ComboBoxStyle.DropDownList, .Width = 212,
         .AccessibleName = "Filter session by character", .Anchor = AnchorStyles.Right}
     Private ReadOnly _historyTitle As New Label With {.AutoSize = True, .Tag = "accent", .Margin = New Padding(3, 10, 3, 4)}
-    Private ReadOnly _totals As New SessionGrid("Character statistics")
-    Private ReadOnly _history As New SessionGrid("Session event history")
+    Private ReadOnly _totals As New SessionGrid(Of SessionStatistics.Totals)("Character statistics")
+    Private ReadOnly _history As New SessionGrid(Of SessionStatistics.HistoryEntry)("Session event history")
     Private _updating As Boolean
     Private _characterVersion As Long = -1
     Private _shownVersion As Long = -1
@@ -28,21 +28,29 @@ Friend NotInheritable Class SessionPage
         header.Controls.Add(_filter, 1, 0)
         header.Controls.Add(reset, 2, 0)
 
-        _totals.AddField("Character", 142)
-        _totals.AddField("Farming", 75, "Time actively farming")
-        _totals.AddField("Recovery", 83, "Time recovering instead of farming")
-        _totals.AddField("EXP gain", 72, "Confirmed percentage points gained, including level changes")
-        _totals.AddField("Oro earned", 90, "Sum of positive balance changes during each connection")
-        _totals.AddField("Potions", 66, "Successful critical health key sends")
-        _totals.AddField("Deaths", 58)
-        _totals.AddField("Returns", 72, "Completed returns / started returns")
-        _totals.AddField("Failed", 55, "Failed returns")
-        _totals.AddField("Disconnects", 96)
-        _totals.AddField("Crashes", 68)
-        _history.AddField("Local time", 132)
-        _history.AddField("Character", 160)
-        _history.AddField("Event", 146)
-        _history.AddField("Details", 220, weight:=450)
+        _totals.AddField("Character", 142, Function(row) row.Name, "Sort by character name", comparer:=StringComparer.CurrentCultureIgnoreCase)
+        _totals.AddField("Farming", 75, Function(row) row.FarmingMs, "Time actively farming")
+        _totals.AddField("Recovery", 83, Function(row) row.RecoveringMs, "Time recovering instead of farming")
+        _totals.AddField("EXP gain", 72, Function(row) row.Experience, "Confirmed percentage points gained, including level changes",
+                         missing:=Function(row) Not row.Experience.HasValue)
+        _totals.AddField("Oro earned", 90, Function(row) row.OroEarned, "Sum of positive balance changes during each connection",
+                         missing:=Function(row) Not row.OroEarned.HasValue)
+        _totals.AddField("Potions", 66, Function(row) row.Potions, "Successful critical health key sends")
+        _totals.AddField("Deaths", 58, Function(row) row.Deaths)
+        _totals.AddField("Returns", 72, Function(row) (row.ReturnsCompleted, row.ReturnsStarted), "Sort by completed returns, then started returns")
+        _totals.AddField("Failed", 55, Function(row) row.ReturnsFailed, "Failed returns")
+        _totals.AddField("Disconnects", 96, Function(row) row.Disconnects)
+        _totals.AddField("Crashes", 68, Function(row) row.Crashes)
+        _history.AddField("Local time", 132, Function(entry) entry.At)
+        _history.AddField("Character", 160, Function(entry) entry.Character.Name, comparer:=StringComparer.CurrentCultureIgnoreCase)
+        _history.AddField("Event", 146, Function(entry) EventText(entry.Kind), comparer:=StringComparer.CurrentCultureIgnoreCase)
+        _history.AddField("Details", 220, Function(entry) entry.Detail, weight:=450, comparer:=StringComparer.CurrentCultureIgnoreCase)
+        _history.SetSort(0, SortOrder.Descending)
+        AddHandler _totals.SortChanged, AddressOf RefreshStatistics
+        AddHandler _history.SortChanged, Sub()
+            _shownVersion = -1
+            RefreshStatistics()
+        End Sub
 
         Dim body As New TableLayoutPanel With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5}
         body.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
@@ -85,9 +93,8 @@ Friend NotInheritable Class SessionPage
                     Function(row) row.Slot = keep.Slot AndAlso row.Name = keep.Name))
             End If
             Dim selected = TryCast(_filter.SelectedItem, SessionStatistics.Totals)
-            Dim rows = If(selected Is Nothing, all, New SessionStatistics.Totals() {selected})
+            Dim rows = _totals.SetRows(If(selected Is Nothing, all, New SessionStatistics.Totals() {selected}))
             _heading.Text = If(all.Length = 0, "Waiting for character activity", $"Session since {_tracker.StartedAt:g}")
-            _totals.RowCount = rows.Length
             For i = 0 To rows.Length - 1
                 Dim item = rows(i)
                 Dim cells = {item.ToString(), Duration(item.FarmingMs), Duration(item.RecoveringMs),
@@ -101,19 +108,14 @@ Friend NotInheritable Class SessionPage
             If _shownVersion = _tracker.HistoryVersion AndAlso _selected Is selected Then Return
             _selected = selected
             _shownVersion = _tracker.HistoryVersion
-            Dim events = _tracker.History.Where(Function(entry) selected Is Nothing OrElse entry.Character Is selected).ToArray()
+            Dim events = _history.SetRows(_tracker.History.Where(Function(entry) selected Is Nothing OrElse entry.Character Is selected))
             _historyTitle.Text = If(events.Length = 0, "Activity history  ·  No events yet", $"Activity history  ·  {events.Length} most recent")
-            Dim top = _history.FirstDisplayedScrollingRowIndex
-            Dim anchor = If(top > 0, _history.Rows(top).Tag, Nothing)
-            _history.RowCount = events.Length
             For i = 0 To events.Length - 1
                 Dim entry = events(i)
-                _history.Rows(i).Tag = entry
                 Dim label = EventText(entry.Kind)
                 If entry.Count > 1 Then label &= $" ×{entry.Count}"
                 _history.UpdateValues(i, {entry.At.ToString("MMM d  HH:mm:ss"), entry.Character.ToString(), label, entry.Detail})
                 _history.Rows(i).Cells(2).Style.ForeColor = EventColor(entry.Kind)
-                If anchor Is entry AndAlso _history.DisplayedRowCount(False) > 0 Then _history.FirstDisplayedScrollingRowIndex = i
             Next
         Finally
             _updating = False
@@ -161,8 +163,13 @@ Friend NotInheritable Class SessionPage
         End Select
     End Function
 
-    Private NotInheritable Class SessionGrid
+    Private NotInheritable Class SessionGrid(Of T As Class)
         Inherits DataGridView
+
+        Friend Event SortChanged()
+        Private ReadOnly _fields As New List(Of (First As SortOrder, Order As Func(Of IEnumerable(Of T), Boolean, IEnumerable(Of T))))
+        Private _sortIndex As Integer = -1
+        Private _sortChanged As Boolean
 
         Friend Sub New(label As String)
             AccessibleName = label
@@ -191,11 +198,81 @@ Friend NotInheritable Class SessionPage
             RowTemplate.Height = LogicalToDeviceUnits(28)
         End Sub
 
-        Friend Sub AddField(title As String, minimum As Integer, Optional hint As String = "", Optional weight As Integer = 0)
+        Friend Sub AddField(Of TKey)(title As String, minimum As Integer, key As Func(Of T, TKey),
+                                    Optional hint As String = "", Optional weight As Integer = 0,
+                                    Optional comparer As IComparer(Of TKey) = Nothing, Optional missing As Func(Of T, Boolean) = Nothing)
             Columns.Add(New DataGridViewTextBoxColumn With {.HeaderText = title, .ToolTipText = hint,
                 .MinimumWidth = LogicalToDeviceUnits(minimum), .FillWeight = If(weight > 0, weight, minimum),
-                .SortMode = DataGridViewColumnSortMode.NotSortable})
+                .SortMode = DataGridViewColumnSortMode.Programmatic})
+            ' Stable ordering keeps ties in the tracker's original slot or event order.
+            Dim order As Func(Of IEnumerable(Of T), Boolean, IEnumerable(Of T)) =
+                Function(source, descending)
+                    If missing Is Nothing Then Return If(descending, source.OrderByDescending(key, comparer), source.OrderBy(key, comparer))
+                    Dim presentFirst = source.OrderBy(missing)
+                    Return If(descending, presentFirst.ThenByDescending(key, comparer), presentFirst.ThenBy(key, comparer))
+                End Function
+            _fields.Add((If(GetType(TKey) Is GetType(String), SortOrder.Ascending, SortOrder.Descending), order))
         End Sub
+
+        Friend Sub SetSort(index As Integer, direction As SortOrder)
+            If _sortIndex >= 0 Then Columns(_sortIndex).HeaderCell.SortGlyphDirection = SortOrder.None
+            _sortIndex = index
+            Columns(index).HeaderCell.SortGlyphDirection = direction
+            _sortChanged = True
+            RaiseEvent SortChanged()
+        End Sub
+
+        Protected Overrides Sub OnColumnHeaderMouseClick(e As DataGridViewCellMouseEventArgs)
+            MyBase.OnColumnHeaderMouseClick(e)
+            If e.Button <> MouseButtons.Left OrElse e.ColumnIndex < 0 Then Return
+            Dim direction = _fields(e.ColumnIndex).First
+            If e.ColumnIndex = _sortIndex Then
+                direction = If(Columns(_sortIndex).HeaderCell.SortGlyphDirection = SortOrder.Ascending, SortOrder.Descending, SortOrder.Ascending)
+            End If
+            SetSort(e.ColumnIndex, direction)
+        End Sub
+
+        Protected Overrides Sub OnCellPainting(e As DataGridViewCellPaintingEventArgs)
+            MyBase.OnCellPainting(e)
+            If e.Handled OrElse e.RowIndex <> -1 OrElse _sortIndex < 0 OrElse e.ColumnIndex <> _sortIndex Then Return
+            ' The default header omits its arrow on narrow columns such as Deaths and Failed.
+            e.PaintBackground(e.ClipBounds, False)
+            Dim bounds = e.CellBounds, pad = LogicalToDeviceUnits(4)
+            Dim x = bounds.Right - 2 * pad, y = bounds.Top + bounds.Height \ 2
+            Dim textBox As New Rectangle(bounds.Left + pad, bounds.Top, bounds.Width - 4 * pad, bounds.Height)
+            TextRenderer.DrawText(e.Graphics, CStr(e.FormattedValue), e.CellStyle.Font, textBox, UiTheme.AccentInk,
+                                  TextFormatFlags.NoPadding Or TextFormatFlags.VerticalCenter Or TextFormatFlags.SingleLine Or TextFormatFlags.EndEllipsis)
+            Dim tip = If(Columns(_sortIndex).HeaderCell.SortGlyphDirection = SortOrder.Ascending, -1, 1) * (pad \ 2)
+            Using ink As New SolidBrush(UiTheme.AccentInk)
+                e.Graphics.FillPolygon(ink, {New Drawing.Point(x - pad, y - tip), New Drawing.Point(x + pad, y - tip), New Drawing.Point(x, y + tip)})
+            End Using
+            e.Handled = True
+        End Sub
+
+        Friend Function SetRows(source As IEnumerable(Of T)) As T()
+            If _sortIndex >= 0 Then
+                source = _fields(_sortIndex).Order(source, Columns(_sortIndex).HeaderCell.SortGlyphDirection = SortOrder.Descending)
+            End If
+            Dim items = source.ToArray()
+            ' Keep the highlighted record and the user's place as live counters or new events move rows.
+            Dim current = TryCast(CurrentRow?.Tag, T)
+            Dim top = FirstDisplayedScrollingRowIndex, horizontal = HorizontalScrollingOffset
+            Dim anchor = If(Not _sortChanged AndAlso top > 0, TryCast(Rows(top).Tag, T), Nothing)
+            RowCount = items.Length
+            For i = 0 To items.Length - 1
+                Rows(i).Tag = items(i)
+                If items(i) Is current AndAlso CurrentCell IsNot Nothing AndAlso CurrentCell.RowIndex <> i Then
+                    CurrentCell = Rows(i).Cells(CurrentCell.ColumnIndex)
+                End If
+            Next
+            If items.Length > 0 AndAlso DisplayedRowCount(False) > 0 Then
+                Dim first = If(anchor Is Nothing, 0, Array.IndexOf(items, anchor))
+                If first >= 0 AndAlso FirstDisplayedScrollingRowIndex <> first Then FirstDisplayedScrollingRowIndex = first
+                If HorizontalScrollingOffset <> horizontal Then HorizontalScrollingOffset = horizontal
+            End If
+            _sortChanged = False
+            Return items
+        End Function
 
         Friend Sub UpdateValues(index As Integer, values As String())
             Dim row = Rows(index)

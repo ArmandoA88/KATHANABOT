@@ -103,7 +103,15 @@ Friend Module BackgroundMovementChecks
                 Dim typing = MovementInput.PulseAsync(first.Handle, pid, Keys.W, 120, CancellationToken.None, Function() True)
                 check(chat.Focused AndAlso UntilTrue(Function() typing.IsCompleted) AndAlso typing.Result.Status <> MovementPulseStatus.Sent AndAlso
                       chat.Text = "" AndAlso first.Presses.Count = 3, "A focused child text field cannot receive WASD movement as typed text")
+                check(typing.IsCompleted AndAlso typing.Result.Message.Contains("keyboard focus") AndAlso typing.Result.Message.Contains("chat"),
+                      "The movement hold explains which control needs to release keyboard focus")
             End Using
+            Dim interrupted = MovementInput.PulseAsync(second.Handle, pid, Keys.A, 1500, CancellationToken.None, Function() True)
+            started = UntilTrue(Function() second.Presses.Contains(Keys.A))
+            second.Hide()
+            check(started AndAlso UntilTrue(Function() interrupted.IsCompleted AndAlso second.Releases.Contains(Keys.A)) AndAlso
+                  interrupted.Result.Status = MovementPulseStatus.Retry AndAlso interrupted.Result.Message.Contains("visible"),
+                  "A game hidden mid-step releases its held key and explains the wait for visibility")
         End Using
     End Sub
 End Module

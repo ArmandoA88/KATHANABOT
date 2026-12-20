@@ -24,21 +24,21 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Function CameraReady(sample As NavigationReading, current As MapPoint, generation As Integer) As Boolean
-        Return generation = _generation AndAlso ReadyForRouteDrag(sample, current, _playbackOwner) AndAlso
+        If generation <> _generation Then Return False
+        If ReadyForRouteDrag(sample, current, _playbackOwner) AndAlso
             sample.MapPanelVisible AndAlso Not sample.OtherPanelOpen AndAlso sample.Portal = PortalView.None AndAlso
-            NativeMethods.IsWindowEnabled(_window.Handle) AndAlso Not NativeMethods.IsHungAppWindow(_window.Handle)
+            NativeMethods.IsWindowEnabled(_window.Handle) AndAlso Not NativeMethods.IsHungAppWindow(_window.Handle) Then Return True
+        RouteStatus(If(_routeCameraPending, "Camera tilt paused. ", "Camera zoom paused. ") & RouteInputWait(sample))
+        Return False
     End Function
 
     Private Async Function TiltRouteCamera(sample As NavigationReading, current As MapPoint) As Task
         Dim generation = _generation
         Dim ready As Func(Of Boolean) = Function() _routeCameraPending AndAlso CameraReady(sample, current, generation)
-        If Not ready() Then
-            TransitNotice("Waiting for a clear game view before adjusting the camera.")
-            Return
-        End If
+        If Not ready() Then Return
         Dim x = CameraColumn(sample)
         If Not x.HasValue Then
-            TransitNotice("Move the panels to leave room for a downward camera drag.")
+            RouteStatus("Camera blocked. Move the panels to leave room for a downward drag.")
             Return
         End If
 
@@ -46,7 +46,7 @@ Partial Friend NotInheritable Class MapNavigator
         ' A fixed X changes pitch without turning the character's view.
         Const travelMs As Integer = 450
         Dim point As New MapPoint(x.Value, CameraStartY)
-        TransitNotice("Tilting the camera to the overhead view.")
+        RouteStatus("Tilting the camera to the overhead view.")
         Using drag As New PreviewInput(_window)
             _cameraDrag = drag
             Try
@@ -85,9 +85,9 @@ Partial Friend NotInheritable Class MapNavigator
                 _routeCameraPending = False
                 If _walkingFarm IsNot Nothing Then
                     _zoomNotchesRemaining = ZoomInNotches + ZoomOutNotches
-                    TransitNotice("Setting the farm camera to five notches out.")
+                    RouteStatus("Camera tilted. Waiting for fresh X/Y before zooming.")
                 Else
-                    TransitNotice($"Following the route on {sample.MapName}.")
+                    RouteStatus("Camera tilted. Waiting for fresh X/Y before walking.")
                 End If
             Finally
                 ' Dispose releases any interrupted drag at its last posted point.
@@ -101,7 +101,7 @@ Partial Friend NotInheritable Class MapNavigator
         If Not CameraReady(sample, current, generation) Then Return
         Dim x = CameraColumn(sample)
         If Not x.HasValue Then
-            TransitNotice("Waiting for clear ground to adjust the farm camera zoom.")
+            RouteStatus("Camera zoom blocked. Move panels away from the center of the game.")
             Return
         End If
         Dim point As New MapPoint(x.Value, CameraStartY + CameraTravel)
@@ -112,6 +112,10 @@ Partial Friend NotInheritable Class MapNavigator
             For notch = 1 To 16
                 If Not CameraReady(sample, current, generation) Then Return
                 Dim inward = _zoomNotchesRemaining > ZoomOutNotches
+                If notch = 1 OrElse _zoomNotchesRemaining = ZoomOutNotches Then
+                    RouteStatus(If(inward, $"Zooming in. {_zoomNotchesRemaining - ZoomOutNotches} notches left.",
+                                   $"Zooming back out. {_zoomNotchesRemaining} notches left."))
+                End If
                 Dim delta = If(inward, 120, -120)
                 If Not wheel.Pointer(PreviewInput.Wheel, New IntPtr(delta << 16), point) Then
                     Halt("The game window changed while setting the camera zoom.")
@@ -120,11 +124,12 @@ Partial Friend NotInheritable Class MapNavigator
                 _zoomNotchesRemaining -= 1
                 _cameraReleasedAt = Environment.TickCount64
                 If _zoomNotchesRemaining = 0 Then
-                    TransitNotice($"Following the route on {sample.MapName}.")
+                    RouteStatus("Camera ready. Waiting for fresh X/Y before walking.")
                     Return
                 End If
                 Await Task.Delay(If(inward, 30, 70))
             Next
         End Using
+        If generation = _generation Then RouteStatus($"Rechecking X/Y before continuing the zoom ({_zoomNotchesRemaining} notches left).")
     End Function
 End Class

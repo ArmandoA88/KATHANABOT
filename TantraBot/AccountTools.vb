@@ -429,11 +429,6 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Private Function FarmReturnReminder() As String
-        If If(_map?.WaitingForWaypoint, False) Then Return _map.RecoveryNotice
-        If If(_map?.ReturningToFarm, False) Then Return "Returning to the farming site. " & _map.FarmDestinationNotice
-        If If(_map?.WaitingForSavedSpawn, False) Then Return _map.RecoveryNotice
-        If If(_map?.CheckingSpawn, False) Then Return $"{BotName} is checking the respawn location before starting the return route to the farming site."
-        If If(_map?.RecordingRespawnRoute, False) Then Return _map.RespawnRecordingNotice
         If _map IsNot Nothing AndAlso _map.BlocksCombat AndAlso _map.RecoveryNotice <> "" Then Return _map.RecoveryNotice
         Return "Move back to the farming site."
     End Function
@@ -933,8 +928,8 @@ Partial Public Class SimpleKeyPresserForm
                 If game._experience.StallAlertVisible AndAlso status = "Running" Then status = "No EXP"
             End If
             Dim notes = If(game?.DashboardTextNotice(), "")
-            If game IsNot Nothing AndAlso game._manaRefillNotice <> "" Then
-                notes = String.Join(" · ", {game._manaRefillNotice, notes}.Where(Function(part) part <> ""))
+            If game IsNot Nothing AndAlso (game._hpRefill.Notice <> "" OrElse game._manaRefill.Notice <> "") Then
+                notes = String.Join(" · ", {game._hpRefill.Notice, game._manaRefill.Notice, notes}.Where(Function(part) part <> ""))
             End If
             If game Is Nothing Then
                 notes = MissingStatus(slot, dashboardNow)
@@ -1032,7 +1027,8 @@ Partial Public Class SimpleKeyPresserForm
             row.SubItems(7).ForeColor = If(hasBalance, UiTheme.Warning, UiTheme.Muted)
             row.SubItems(8).ForeColor = If(hourly = "—", UiTheme.Muted, UiTheme.Warning)
             row.SubItems(10).ForeColor = UiTheme.Warning
-            row.ToolTipText = If(notes.Length > 0, notes, routeProgress)
+            row.ToolTipText = If(routeProgress <> "" AndAlso Not notes.Contains(routeProgress),
+                                 String.Join(" · ", {routeProgress, notes}.Where(Function(part) part <> "")), notes)
             If row.ToolTipText.Length = 0 AndAlso (row.SubItems(2).Text = "Mark bar" OrElse row.SubItems(3).Text = "Mark bar") Then
                 row.ToolTipText = "In Auto heal / mana, choose Mark bar area…, drag across the whole bar and click its filled color."
             End If

@@ -203,11 +203,11 @@ Partial Friend NotInheritable Class MapNavigator
         If Not PanelCoversGround(sample, click) Then Return False
         If sample.CompactMapVisible Then
             _lastRouteFix = Nothing
+            RouteStatus("A panel covers the next ground click. Waiting for the full map to recheck the step.")
             Return True
         End If
         If WaitForGround(sample, current, click, now) IsNot Nothing Then
-            _returnState.Notice = $"Clear the game panel covering the ground and keep {sample.Character} at {current.X} / {current.Y}."
-            _notice.Text = _returnState.Notice
+            RouteStatus($"Clear the panel covering the next click and keep {sample.Character} still.")
         End If
         Return True
     End Function
@@ -260,7 +260,10 @@ Partial Friend NotInheritable Class MapNavigator
         If destination.IsEmpty Then Return False
         Dim landmark = RouteLandmarkArea(sample.MapName, _returnPlan, destination)
         Dim footer As New Rectangle(destination.X + 6, destination.Y + 503, 80, 13)
-        If PreferCompactBeforeDrag(sample, footer) Then Return True
+        If PreferCompactBeforeDrag(sample, footer) Then
+            RouteStatus("Moving the map would put X/Y over chat. Checking whether to use the small map.")
+            Return True
+        End If
         For Each evidence In {landmark, footer}
             Dim overlap = Rectangle.Intersect(sample.Inventory, evidence)
             If overlap.Width > 0 AndAlso overlap.Height > 0 Then Return HoldForInventory(sample, now, overlap.Location)
@@ -289,10 +292,10 @@ Partial Friend NotInheritable Class MapNavigator
         pending.DraggedFrom = panel
         pending.DraggedAt = now
         Dim generation = _generation
+        RouteStatus("Moving the map to uncover the next ground click.")
         Await DragMapHeader(grip, destination.Location + New Size(92, 7))
         If generation = _generation Then
-            _returnState.Notice = "Checking the expanded map and exposed ground before walking."
-            _notice.Text = _returnState.Notice
+            RouteStatus("Checking the new map position and exposed ground before walking.")
         End If
         Return True
     End Function
@@ -341,21 +344,23 @@ Partial Friend NotInheritable Class MapNavigator
             _coveredStep = Nothing
             Return False
         End If
-        If sample.CapturedAt <= pending.LastSample Then Return True
+        If sample.CapturedAt <= pending.LastSample Then
+            RouteStatus("Waiting for a fresh view of the ground. " & If(sample.CapturedAt <= 0, RouteReadingWait(sample, now), "The frame has not changed."))
+            Return True
+        End If
         pending.LastSample = sample.CapturedAt
         Dim reason As String = Nothing
         If sample.CapturedAt > now OrElse now - sample.CapturedAt > 1500 OrElse Not sample.InventoryInspected Then
-            reason = "Waiting for a fresh game frame"
+            reason = "Waiting for a fresh game frame to check for panels."
         ElseIf Not LivingGroundSample(sample) OrElse sample.Character <> pending.Character Then
-            reason = "Waiting for the living character HUD"
+            reason = $"Uncover {pending.Character}'s name and HP to verify the next ground click."
         ElseIf sample.MapName <> pending.Map OrElse Not sample.Position.HasValue OrElse sample.MapPanel.IsEmpty OrElse sample.CompactMapVisible Then
-            reason = "Waiting for the expanded map name and coordinates"
+            reason = RouteReadingWait(sample, now)
         ElseIf PanelCoversGround(sample, pending.Click) Then
-            reason = "A game panel is covering the next ground step"
+            reason = "Move the game panel covering the next ground click."
         End If
         If reason IsNot Nothing Then
-            _returnState.Notice = $"{reason} on {pending.Map} for {pending.Character}."
-            _notice.Text = _returnState.Notice
+            RouteStatus(reason)
             pending.ClearSamples = 0
             pending.MovedPosition = Nothing
             Return True
@@ -366,6 +371,7 @@ Partial Friend NotInheritable Class MapNavigator
             pending.ClearSamples = 0
             If Not pending.MovedPosition.HasValue OrElse pending.MovedPosition.Value <> sample.Position.Value Then
                 pending.MovedPosition = sample.Position
+                RouteStatus("X/Y changed while waiting for clear ground. Confirming the new position (1/2).")
                 Return True
             End If
             CancelCoveredGroundStep()
@@ -373,23 +379,27 @@ Partial Friend NotInheritable Class MapNavigator
             If Distance(sample.Position.Value, pending.Origin) > 20 Then
                 HoldBlockedWaypoint("The character moved away from the pending ground step. Check the saved waypoint.", now)
             Else
-                _returnState.Notice = $"Continuing from {sample.Position.Value.X} / {sample.Position.Value.Y} on {pending.Map}."
-                _notice.Text = _returnState.Notice
+                RouteStatus("New position confirmed. Recalculating the ground click.")
             End If
             Return True
         End If
         pending.MovedPosition = Nothing
         ' A client can ignore a background drag. Fall back to visible ground using its actual panel bounds.
-        If sample.MapPanel = pending.DraggedFrom AndAlso now - pending.DraggedAt < 1600 Then Return True
+        If sample.MapPanel = pending.DraggedFrom AndAlso now - pending.DraggedAt < 1600 Then
+            RouteStatus("Map has not moved yet. Waiting briefly before trying another direction.")
+            Return True
+        End If
         If sample.MapPanel <> pending.LastBounds Then pending.ClearSamples = 0
         pending.LastBounds = sample.MapPanel
         pending.ClearSamples += 1
-        If pending.ClearSamples < 2 Then Return True
+        If pending.ClearSamples < 2 Then
+            RouteStatus("Checking for a stable map and clear ground (1/2).")
+            Return True
+        End If
         _coveredStep = Nothing
         If pending.ExecuteClick AndAlso Not sample.MapPanel.Contains(pending.Click) Then _groundAfterDrag = pending
         _returnState.RenewWalkAfterPanel(now)
-        _returnState.Notice = "Following coordinates on " & pending.Map
-        _notice.Text = _returnState.Notice
+        RouteStatus("Map position confirmed. Choosing the next clear step.")
         Return False
     End Function
 End Class

@@ -2,6 +2,7 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _mobMode As New ModernComboBox With {.DropDownStyle = ComboBoxStyle.DropDownList, .Width = 235, .AccessibleName = "Mob target mode"}
     Private ReadOnly _useBlockList As New CheckBox With {.Text = "Use block list", .AutoSize = True}
     Private ReadOnly _lockRetarget As New CheckBox With {.Text = "Lock E retargeting", .AutoSize = True, .Anchor = AnchorStyles.Left}
+    Private ReadOnly _lootOnDeath As New CheckBox With {.Text = "Press F when a mob dies (overrides timed F)", .AutoSize = True, .Anchor = AnchorStyles.Left}
     Private ReadOnly _blockedMobs As TextBox = MobNameEditor("Blocked mob names")
     Private ReadOnly _allowedMobs As TextBox = MobNameEditor("Allowed mob names")
     Private ReadOnly _mobTarget As New Label With {.AutoSize = True, .Text = "Current target: —", .AccessibleName = "Current mob target"}
@@ -32,6 +33,8 @@ Partial Public Class SimpleKeyPresserForm
         modes.Controls.Add(New Label With {.AutoSize = True, .Text = "Target mode", .Anchor = AnchorStyles.Left})
         modes.Controls.Add(_mobMode)
         modes.Controls.Add(_lockRetarget)
+        modes.Controls.Add(_lootOnDeath)
+        _optionTips.SetToolTip(_lootOnDeath, "Loot once when the targeted mob's lower HP bar reaches zero. Turn this off to restore timed F repeats.")
         layout.Controls.Add(modes, 0, 0)
         layout.SetColumnSpan(modes, 2)
         Dim help As New Label With {.AutoSize = True, .Text = "Enable E under Repeat keys to skip blocked mobs before attacking. Enter one mob name per line.", .Tag = "muted"}
@@ -54,6 +57,7 @@ Partial Public Class SimpleKeyPresserForm
         AddHandler _mobMode.SelectedIndexChanged, AddressOf MobFilterEdited
         AddHandler _useBlockList.CheckedChanged, AddressOf MobFilterEdited
         AddHandler _lockRetarget.CheckedChanged, AddressOf MobFilterEdited
+        AddHandler _lootOnDeath.CheckedChanged, AddressOf MobFilterEdited
         AddHandler _blockedMobs.TextChanged, AddressOf MobFilterEdited
         AddHandler _allowedMobs.TextChanged, AddressOf MobFilterEdited
         AddHandler _blockTarget.Click, Sub() AddCurrentMob(_blockedMobs)
@@ -62,14 +66,18 @@ Partial Public Class SimpleKeyPresserForm
     End Function
 
     Private Sub MobFilterEdited(sender As Object, e As EventArgs)
+        ' Matching another tab also changes this option without recording a local edit.
+        If _running AndAlso sender Is _lootOnDeath Then ResetMobEvidence()
         If _loadingUi OrElse _loadingMobFilter Then Return
         _settings.MobFilter = ReadMobFilterControls()
+        If _running AndAlso sender Is _lootOnDeath Then _schedule.UpdateRules(_settings.EffectiveRepeatRules(), _clock.ElapsedMilliseconds)
         If _running AndAlso (sender Is _useBlockList OrElse sender Is _lockRetarget) Then ResetMobEvidence()
         QueueSettingsSave()
     End Sub
 
     Private Function ReadMobFilterControls() As MobTargetFilter
-        Return New MobTargetFilter With {.UseBlockList = _useBlockList.Checked, .LockRetarget = _lockRetarget.Checked, .WhitelistOnly = _mobMode.SelectedIndex = 1,
+        Return New MobTargetFilter With {.UseBlockList = _useBlockList.Checked, .LockRetarget = _lockRetarget.Checked,
+            .LootOnDeath = _lootOnDeath.Checked, .WhitelistOnly = _mobMode.SelectedIndex = 1,
             .BlockedNames = _blockedMobs.Lines, .AllowedNames = _allowedMobs.Lines}
     End Function
 
@@ -78,6 +86,7 @@ Partial Public Class SimpleKeyPresserForm
         Try
             _useBlockList.Checked = filter.UseBlockList
             _lockRetarget.Checked = filter.LockRetarget
+            _lootOnDeath.Checked = filter.LootOnDeath
             _mobMode.SelectedIndex = If(filter.WhitelistOnly, 1, 0)
             _blockedMobs.Lines = filter.BlockedNames
             _allowedMobs.Lines = filter.AllowedNames

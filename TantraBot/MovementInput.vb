@@ -31,19 +31,29 @@ Friend NotInheritable Class MovementInput
     Private Shared Function GetAncestor(hwnd As IntPtr, flags As UInteger) As IntPtr
     End Function
 
-    Private Shared Function CanMove(hwnd As IntPtr, pid As Integer) As Boolean
-        If Not NativeMethods.IsWindowVisible(hwnd) OrElse NativeMethods.IsIconic(hwnd) OrElse
-            Not NativeMethods.IsWindowEnabled(hwnd) OrElse NativeMethods.IsHungAppWindow(hwnd) Then Return False
+    Private Shared Function MovementWait(hwnd As IntPtr, pid As Integer) As String
+        If Not NativeMethods.IsWindowVisible(hwnd) Then Return "Waiting for the game window to become visible."
+        If NativeMethods.IsIconic(hwnd) Then Return "Waiting for the minimized game to be restored."
+        If Not NativeMethods.IsWindowEnabled(hwnd) Then Return "The game window is disabled. Close any open dialog."
+        If NativeMethods.IsHungAppWindow(hwnd) Then Return "Waiting for the game window to respond."
         Dim owner As UInteger
         Dim thread = NativeMethods.GetWindowThreadProcessId(hwnd, owner)
         Dim info As New NativeMethods.GUITHREADINFO With {.cbSize = CUInt(Marshal.SizeOf(Of NativeMethods.GUITHREADINFO)())}
         Const moveOrMenu As UInteger = &H1EUI
         Const rootOwner As UInteger = 3
         ' An inactive game can have no active/focused HWND. Reject dialogs and child editors.
-        Return thread <> 0 AndAlso owner = pid AndAlso NativeMethods.GetGUIThreadInfo(thread, info) AndAlso
-            (info.flags And moveOrMenu) = 0 AndAlso
-            (info.hwndActive = IntPtr.Zero OrElse info.hwndActive = hwnd OrElse GetAncestor(info.hwndActive, rootOwner) <> hwnd) AndAlso
-            (info.hwndFocus = IntPtr.Zero OrElse info.hwndFocus = hwnd OrElse Not NativeMethods.IsChild(hwnd, info.hwndFocus))
+        If thread = 0 OrElse owner <> pid Then Return "The game window closed or changed."
+        If Not NativeMethods.GetGUIThreadInfo(thread, info) Then Return "Waiting for Windows to confirm keyboard focus."
+        If (info.flags And moveOrMenu) <> 0 Then
+            Return If(info.hwndMoveSize <> IntPtr.Zero, "Finish moving or resizing the window to continue.", "Close the active window menu to continue.")
+        End If
+        If info.hwndActive <> IntPtr.Zero AndAlso info.hwndActive <> hwnd AndAlso GetAncestor(info.hwndActive, rootOwner) = hwnd Then
+            Return "Close the active game dialog to continue."
+        End If
+        If info.hwndFocus <> IntPtr.Zero AndAlso info.hwndFocus <> hwnd AndAlso NativeMethods.IsChild(hwnd, info.hwndFocus) Then
+            Return "A game control has keyboard focus. Leave chat or click the game world."
+        End If
+        Return ""
     End Function
 
     Friend Shared Async Function PulseAsync(hwnd As IntPtr, pid As Integer, key As Keys, holdMs As Integer,
@@ -55,10 +65,11 @@ Friend NotInheritable Class MovementInput
         If Not KeyPresserInput.IsValidTarget(hwnd, pid) Then Return New MovementPulseResult(MovementPulseStatus.Failed, "The game window closed or changed.")
         If Not canStart() Then Return New MovementPulseResult(MovementPulseStatus.Retry, "Waiting for fresh character and route coordinates.")
         If NativeMethods.IsIconic(hwnd) Then
-            RestoreForReading(hwnd, pid)
-            Return New MovementPulseResult(MovementPulseStatus.Retry, "Restoring the game to verify its map.")
+            Return New MovementPulseResult(MovementPulseStatus.Retry,
+                If(RestoreForReading(hwnd, pid), "Restoring the game to verify its map.", "Could not restore the game. Restore the window to continue."))
         End If
-        If Not CanMove(hwnd, pid) Then Return New MovementPulseResult(MovementPulseStatus.Retry, "Waiting for the game world to accept movement.")
+        Dim waitReason = MovementWait(hwnd, pid)
+        If waitReason <> "" Then Return New MovementPulseResult(MovementPulseStatus.Retry, waitReason)
 
         Dim receiver, upParam As IntPtr
         Dim reason As String = ""
@@ -76,7 +87,6 @@ Friend NotInheritable Class MovementInput
                     If Not released Then released = KeyPresserInput.TryPostBackgroundUp(hwnd, pid, CUInt(key), receiver, upParam, reason)
                 End SyncLock
             End Sub
-        Dim interrupted As Boolean
         Using registration = token.Register(release)
             Try
                 Dim endsAt = Environment.TickCount64 + holdMs
@@ -84,15 +94,15 @@ Friend NotInheritable Class MovementInput
                     Dim remaining = endsAt - Environment.TickCount64
                     If remaining <= 0 Then Exit Do
                     Await Task.Delay(CInt(Math.Min(40, remaining)), token).ConfigureAwait(False)
-                    interrupted = Not CanMove(hwnd, pid)
-                Loop Until interrupted
+                    waitReason = MovementWait(hwnd, pid)
+                Loop Until waitReason <> ""
             Finally
                 release()
             End Try
         End Using
         token.ThrowIfCancellationRequested()
         If Not released Then Return New MovementPulseResult(MovementPulseStatus.Failed, reason)
-        If interrupted Then Return New MovementPulseResult(MovementPulseStatus.Retry, "Movement interrupted. Rechecking the game window and coordinates.")
+        If waitReason <> "" Then Return New MovementPulseResult(MovementPulseStatus.Retry, "Movement interrupted. " & waitReason)
         Return New MovementPulseResult(MovementPulseStatus.Sent)
     End Function
 End Class

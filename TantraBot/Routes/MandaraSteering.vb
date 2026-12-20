@@ -4,11 +4,9 @@ Friend NotInheritable Class MandaraSteering
     Inherits WestboundSteering
 
     Private Shared ReadOnly Maiden As New MapPoint(494, 190)
-    Private ReadOnly _route As MapPoint()
 
     Private Sub New(character As String, path As ReturnMap)
         MyBase.New(character, RespawnPlan.BuiltInMap, path, townTolerance:=20, lateralLimit:=6)
-        _route = path.Route.ToArray()
         ConfigureScale(minimumScale:=1.0, probeLength:=4.0, probeTravel:=2.5)
     End Sub
 
@@ -43,8 +41,8 @@ Friend NotInheritable Class MandaraSteering
         ' Keep every recorded sample through the bends, even when several
         ' of them have been collapsed into a single navigation waypoint.
         If x >= Spawn.X Then Return Spawn.Y
-        For i = 1 To _route.Length - 1
-            Dim a = _route(i - 1), b = _route(i)
+        For i = 1 To Road.Length - 1
+            Dim a = Road(i - 1), b = Road(i)
             If x >= b.X Then Return CInt(a.Y + (b.Y - a.Y) * (a.X - x) / (a.X - b.X))
         Next
         Return Farm.Y

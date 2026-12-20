@@ -1,4 +1,5 @@
 Imports System.Diagnostics
+Imports System.Drawing
 Imports System.Reflection
 Imports System.Windows.Forms
 Imports TantraBot
@@ -24,7 +25,7 @@ Friend Module MobFilterCombatChecks
         Private ReadOnly _dir As IO.DirectoryInfo = IO.Directory.CreateTempSubdirectory("NeoBot-mob-combat-")
         Private ReadOnly _type As Type = GetType(SimpleKeyPresserForm)
 
-        Public Sub New()
+        Public Sub New(Optional owner As String = "Hero")
             _type.GetField("_settingsPath", Members).SetValue(Root, IO.Path.Combine(_dir.FullName, "settings.json"))
             _type.GetMethod("InitializeGameTabs", Members).Invoke(Root, Nothing)
             Using process = Diagnostics.Process.GetCurrentProcess()
@@ -37,7 +38,7 @@ Friend Module MobFilterCombatChecks
             For Each token In {"E", "R", "1", "F3", "F"}
                 grid.Controls.OfType(Of CheckBox).Single(Function(box) box.AccessibleName = "Enable " & token).Checked = True
             Next
-            SetField("_confirmedWindowName", "Hero")
+            SetField("_confirmedWindowName", owner)
             CallMethod("StartPressing")
             DirectCast(_type.GetField("_timer", Members).GetValue(Account), System.Windows.Forms.Timer).Stop()
             Rules = DirectCast(_type.GetField("_settings", Members).GetValue(Account), KeyPresserSettings)
@@ -83,6 +84,14 @@ Friend Module MobFilterCombatChecks
                         Optional generation As Long = -1)
             Dim reading As New MobTargetReading With {.State = If(name Is Nothing, MobTargetState.Unreadable, If(name = "", MobTargetState.Blank, MobTargetState.Named)),
                 .Character = owner, .Name = If(name, ""), .HasHealthBar = hpBar, .CapturedAt = Environment.TickCount64 - age}
+            QueueReading(reading, generation)
+        End Sub
+        Friend Function FeedHud(frame As GameTextReading, age As Long) As MobTargetReading
+            Dim reading = MobTargetReader.Read(frame, HudBarProposal.Find(frame), Environment.TickCount64 - age)
+            QueueReading(reading, -1)
+            Return reading
+        End Function
+        Private Sub QueueReading(reading As MobTargetReading, generation As Long)
             SetField("_mobTask", Task.FromResult(reading))
             SetField("_mobTaskGeneration", If(generation < 0, CLng(Field("_mobGeneration")), generation))
             Tick()
@@ -96,6 +105,7 @@ Friend Module MobFilterCombatChecks
     End Class
 
     Friend Sub Run(check As Action(Of Boolean, String))
+        CheckLootOnDeath(check)
         CheckRetargetLock(check)
         CheckBlockedSkills(check)
         Using s As New Session()
@@ -176,6 +186,174 @@ Friend Module MobFilterCombatChecks
             s.Feed("Aran", 5)
             check(received.Count = 0, "An existing return hold continues to suppress both attacks and acquisition")
         End Using
+    End Sub
+
+    Private Function TargetHud(sheet As Bitmap, sample As Integer, Optional fillWidth As Integer = -1) As GameTextReading
+        Const width = 170, height = 76
+        Dim frame As New GameTextReading With {.ClientSize = New Size(1024, 768), .CapturedArea = New Rectangle(419, 636, width, height),
+            .Pixels = New Integer(width * height - 1) {}}
+        For y = 0 To height - 1
+            For x = 0 To width - 1
+                ' The Fabric HUD supplies the native empty lower bar. Keep the
+                ' selected mob's name, the character's HP and the frame intact.
+                Dim source = If(fillWidth >= 0 AndAlso y >= 65 AndAlso y <= 73 AndAlso
+                    (x < 3 OrElse (x >= 3 + fillWidth AndAlso x <= 167)), 2, sample)
+                frame.Pixels(y * width + x) = sheet.GetPixel(x, source * height + y).ToArgb()
+            Next
+        Next
+        Return frame
+    End Function
+
+    Private Sub CheckLootOnDeath(check As Action(Of Boolean, String))
+        Using stream = GetType(MobFilterCombatChecks).Assembly.GetManifestResourceStream("MobTargetHudSamples.png"),
+              sheet As New Bitmap(stream), s As New Session("xBLASTx")
+            Dim live = TargetHud(sheet, 0), dead = TargetHud(sheet, 0, 0), blank = TargetHud(sheet, 1, 0)
+            Dim nextLive = TargetHud(sheet, 7), nextDead = TargetHud(sheet, 7, 0)
+            Dim target = MobTargetReader.Read(dead, HudBarProposal.Find(dead))
+            check(target.State = MobTargetState.Named AndAlso target.Character = "xBLASTx" AndAlso
+                  target.Name = "Zaku Gosu" AndAlso Not target.HasHealthBar AndAlso target.HealthPixels.Equals(0),
+                  "The empty lower HP bar keeps the same readable player and selected mob")
+            Dim sliver = TargetHud(sheet, 0, 1)
+            check(MobTargetReader.Read(sliver, HudBarProposal.Find(sliver)).HealthPixels.Equals(1),
+                  "Even one red pixel of target HP is still a living mob")
+            Dim obscured = TargetHud(sheet, 0, 0)
+            obscured.Pixels(70 * 170 + 20) = live.Pixels(70 * 170 + 20)
+            check(Not MobTargetReader.Read(obscured, HudBarProposal.Find(obscured)).HealthPixels.HasValue,
+                  "A remnant of red above the exposed frame invalidates an apparent zero")
+
+            Dim loot = DirectCast(s.Field("_lootOnDeath"), CheckBox), received = s.Game.Received
+            For Each rule In s.Rules.Rules
+                rule.Enabled = False
+            Next
+            s.Due()
+            s.FeedHud(live, 210)
+            s.FeedHud(live, 110)
+            s.FeedHud(dead, 5)
+            check(loot.Enabled AndAlso Not loot.Checked AndAlso Not s.Rules.MobFilter.LootOnDeath AndAlso received.Count = 0,
+                  "Loot on death starts disabled and sends no F for a dying target")
+
+            loot.Checked = True
+            s.FeedHud(dead, 220)
+            check(s.Rules.MobFilter.LootOnDeath AndAlso received.Count = 0, "Enabling loot on a target already at zero cannot send F")
+            s.FeedHud(live, 190)
+            s.FeedHud(live, 160)
+            check(received.Count = 0, "A living selected mob does not send F")
+            s.FeedHud(dead, 135)
+            check(received.SequenceEqual({Keys.F}), "The first named zero after live Zaku Gosu sends F with timed repeats off")
+            s.FeedHud(dead, 115)
+            s.Tick()
+            check(received.SequenceEqual({Keys.F}), "Repeated zero readings and idle timer ticks do not loot the same death twice")
+            s.FeedHud(nextLive, 85)
+            s.FeedHud(nextLive, 55)
+            s.FeedHud(nextDead, 45)
+            check(received.SequenceEqual({Keys.F, Keys.F}), "A second living mob can trigger one more F on its own death")
+            received.Clear()
+            s.FeedHud(blank, 35)
+            s.FeedHud(nextLive, 20)
+            s.FeedHud(nextDead, 5)
+            check(received.SequenceEqual({Keys.F}), "A fresh mob of the same species can trigger the next pickup")
+            received.Clear()
+
+            For Each interruption In {"changed target", "lost target", "stale frame", "changed character", "new selection", "covered bar"}
+                s.CallMethod("ResetMobEvidence")
+                s.FeedHud(live, 210)
+                s.FeedHud(live, 120)
+                Select Case interruption
+                    Case "changed target"
+                        s.FeedHud(nextDead, 70)
+                        s.FeedHud(nextDead, 5)
+                    Case "lost target"
+                        s.FeedHud(blank, 70)
+                        s.FeedHud(dead, 5)
+                    Case "stale frame"
+                        s.FeedHud(dead, 1300)
+                    Case "changed character"
+                        s.SetField("_confirmedWindowName", "AnotherPlayer")
+                        s.FeedHud(dead, 5)
+                        s.SetField("_confirmedWindowName", "xBLASTx")
+                    Case "new selection"
+                        s.CallMethod("MobSelectionChanged", Environment.TickCount64)
+                        s.FeedHud(dead, 5)
+                    Case "covered bar"
+                        Dim covered = TargetHud(sheet, 0, 0)
+                        covered.Pixels(73 * 170 + 85) = covered.Pixels(85) Xor &HFFFFFF
+                        check(Not s.FeedHud(covered, 5).HealthPixels.HasValue, "A covered HP border is unreadable even with a clear name")
+                End Select
+                check(received.Count = 0, $"A {interruption} cannot confirm a selected mob death")
+                received.Clear()
+            Next
+
+            DirectCast(s.Field("_useBlockList"), CheckBox).Checked = False
+            CheckDisappearingMob(check, s, sheet, blank, dead)
+            s.FeedHud(live, 350)
+            s.FeedHud(sliver, 220)
+            s.SetField("_pauseRepeats", True)
+            s.FeedHud(dead, 120)
+            s.SetField("_pauseRepeats", False)
+            s.FeedHud(dead, 5)
+            check(received.Count = 0, "A pause prevents pickup and cannot leave a pending F on resume")
+            s.CallMethod("ResetMobEvidence")
+            s.Rules.Rules.Single(Function(rule) rule.Key = "F").Enabled = True
+            s.Due()
+            s.FeedHud(live, 200)
+            s.FeedHud(live, 120)
+            check(received.Count = 0, "Loot on death suppresses a due F repeat while the block list is off")
+            s.FeedHud(dead, 60)
+            s.Due()
+            s.FeedHud(dead, 5)
+            check(received.SequenceEqual({Keys.F}), "With the block list off, a death and a due F repeat still send just one F")
+            received.Clear()
+            loot.Checked = False
+            s.Due()
+            s.Tick()
+            check(received.SequenceEqual({Keys.F}), "Disabling loot on death restores the configured F repeat")
+        End Using
+    End Sub
+
+    Private Sub CheckDisappearingMob(check As Action(Of Boolean, String), s As Session, sheet As Bitmap,
+                                     blank As GameTextReading, dead As GameTextReading)
+        Dim received = s.Game.Received
+        ' These captures lost both the name and bar before a named zero was
+        ' visible. The second target briefly regained two pixels before death.
+        For Each trace In {(Sample:=0, First:=135, Last:=64), (Sample:=7, First:=23, Last:=25)}
+            s.CallMethod("ResetMobEvidence")
+            Dim first = s.FeedHud(TargetHud(sheet, trace.Sample, trace.First), 410)
+            Dim last = s.FeedHud(TargetHud(sheet, trace.Sample, trace.Last), 210)
+            check(first.HealthPixels.Equals(trace.First) AndAlso last.HealthPixels.Equals(trace.Last) AndAlso received.Count = 0,
+                  $"Live target HP changing from {trace.First} to {trace.Last} pixels cannot trigger F")
+            Dim cleared = s.FeedHud(blank, 35)
+            s.FeedHud(blank, 5)
+            check(cleared.State = MobTargetState.Blank AndAlso cleared.HealthPixels.Equals(0) AndAlso received.SequenceEqual({Keys.F}),
+                  $"Target HP {trace.First} to {trace.Last} to a clear blank loots exactly once")
+            received.Clear()
+        Next
+
+        s.CallMethod("ResetMobEvidence")
+        s.FeedHud(TargetHud(sheet, 0, 8), 210)
+        s.FeedHud(dead, 145)
+        check(received.SequenceEqual({Keys.F}), "One live 8-pixel bar followed by a named zero sends F immediately")
+        s.FeedHud(TargetHud(sheet, 0, 2), 80)
+        s.FeedHud(TargetHud(sheet, 0, 5), 40)
+        s.FeedHud(blank, 5)
+        check(received.SequenceEqual({Keys.F}), "A few pixels of regeneration after zero cannot loot the same kill again when it disappears")
+        received.Clear()
+
+        Dim retarget = s.Rules.Rules.Single(Function(rule) rule.Key = "E")
+        For Each ending In {blank, dead}
+            s.CallMethod("ResetMobEvidence")
+            s.FeedHud(TargetHud(sheet, 0, 135), 410)
+            s.FeedHud(TargetHud(sheet, 0, 64), 210)
+            retarget.Enabled = True
+            s.Due()
+            s.Tick()
+            retarget.Enabled = False
+            s.Due()
+            s.FeedHud(ending, 0)
+            check(received.SequenceEqual({Keys.E}),
+                  $"Without a name filter, E clears the last target before a {If(ending Is blank, "blank", "same-name zero")} frame")
+            received.Clear()
+        Next
+        s.CallMethod("ResetMobEvidence")
     End Sub
 
     Private Sub CheckBlockedSkills(check As Action(Of Boolean, String))

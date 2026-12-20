@@ -8,11 +8,14 @@ Friend Enum MobTargetState
 End Enum
 
 Friend NotInheritable Class MobTargetReading
+    Friend Const LifetimeMs As Long = 650
     Friend Property State As MobTargetState
     Friend Property Name As String = ""
     Friend Property Character As String = ""
     Friend Property CapturedAt As Long
     Friend Property HasHealthBar As Boolean
+    ' Nothing means that the lower bar is covered or inconsistent. Zero requires its exposed frame.
+    Friend Property HealthPixels As Integer?
     Friend ReadOnly Property IsCombatTarget As Boolean
         Get
             Return State = MobTargetState.Named AndAlso HasHealthBar AndAlso
@@ -26,6 +29,7 @@ Friend Module MobTargetReader
     Private Const TextTop As Integer = 54
     Private Const TextLeft As Integer = 4
     Private Const TextRight As Integer = 165
+    Friend Const HealthWidth As Integer = 165
     ' Both rails of the target label stay opaque even when another panel is behind it.
     Private ReadOnly Rails As (Y As Integer, Color As Integer)() = {
         (52, &HA18B86), (55, &HA58F8A), (58, &HA08A85), (62, &H978581), (64, &HA2928D)}
@@ -90,7 +94,32 @@ Friend Module MobTargetReader
         ElseIf Not result.HasHealthBar Then
             result.State = MobTargetState.Blank
         End If
+        result.HealthPixels = ReadHealthPixels(px, w, i, result.HasHealthBar)
         Return result
+    End Function
+
+    Private Function ReadHealthPixels(px As Integer(), stride As Integer, origin As Integer, hasBar As Boolean) As Integer?
+        ' The native red strip paints over the bottom border from x=3 to x=167.
+        ' Its uncovered portion exactly repeats the top border, independent of the scenery.
+        ' Use rows below the name shadows and require a single contiguous fill.
+        Dim bottom = origin + 73 * stride, fill = 0
+        If (px(bottom) And &HFFFFFF) <> (px(origin) And &HFFFFFF) Then Return Nothing
+        For x = 3 To 2 + HealthWidth
+            Dim edge = px(bottom + x) And &HFFFFFF
+            Dim body = px(bottom - 3 * stride + x) And &HFFFFFF
+            Dim red = (body >> 16) >= 220 AndAlso ((body >> 8) And 255) <= 25 AndAlso (body And 255) <= 20
+            If edge = (px(origin + x) And &HFFFFFF) Then
+                ' A partial overlay can uncover the border without clearing the red meter above it.
+                If red OrElse (px(bottom - 8 * stride + x) And &HFFFFFF) = &H500000 Then Return Nothing
+            ElseIf red AndAlso x = 3 + fill AndAlso (edge >> 16) >= 180 AndAlso
+                ((edge >> 8) And 255) <= 30 AndAlso (edge And 255) <= 30 Then
+                fill += 1
+            Else
+                Return Nothing
+            End If
+        Next
+        If hasBar <> (fill > 0) Then Return Nothing
+        Return fill
     End Function
 
     Private Function DecodeTarget(px As Integer(), w As Integer, top As Integer) As String

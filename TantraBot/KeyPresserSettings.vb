@@ -10,9 +10,9 @@ Public Class KeyPresserRule
 End Class
 
 Public Class KeyPresserSettings
-    Friend Const MinManaRefillSeconds As Integer = 5
-    Friend Const MaxManaRefillSeconds As Integer = 3600
-    Friend Const MaxManaRefillAttempts As Integer = 10
+    Friend Const MinRefillSeconds As Integer = 5
+    Friend Const MaxRefillSeconds As Integer = 3600
+    Friend Const MaxRefillAttempts As Integer = 10
     Friend Shared ReadOnly NumberKeys As IReadOnlyList(Of String) =
         Array.AsReadOnly({"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"})
     Friend Shared ReadOnly LetterKeys As IReadOnlyList(Of String) = Array.AsReadOnly({"E", "R", "F"})
@@ -63,6 +63,12 @@ Public Class KeyPresserSettings
     Public Property ManaRefillMaxAttempts As Integer = 3
     Public Property ManaRefillOpenInventory As Boolean = True
     Public Property ManaRefillRestoreInventory As Boolean = True
+    Public Property AutoRefillHpSlot As Boolean
+    Public Property HpRefillUseHealth As Boolean
+    Public Property HpRefillIntervalSeconds As Integer = 10
+    Public Property HpRefillMaxAttempts As Integer = 3
+    Public Property HpRefillOpenInventory As Boolean = True
+    Public Property HpRefillRestoreInventory As Boolean = True
     Public Property ExpPixel As New PixelTriggerRule()
     Public Property BuffPixel As New PixelTriggerRule With {.Key = "F", .CooldownSeconds = 5D}
     Public Property AdditionalBuffs As PixelTriggerRule() = Enumerable.Range(1, BuffIcon.MaxBuffs - 1).Select(AddressOf DefaultBuff).ToArray()
@@ -85,6 +91,28 @@ Public Class KeyPresserSettings
         Return snapshot
     End Function
 
+    ' Number-row 0 is reserved for mana. Never interpret a function key as a slot.
+    Friend Shared Function HpRefillSlot(rule As PixelTriggerRule) As Integer
+        If rule Is Nothing OrElse Not rule.Enabled OrElse String.IsNullOrEmpty(rule.Key) OrElse rule.Key.Length <> 1 Then Return -1
+        Dim slot = AscW(rule.Key(0)) - AscW("0"c)
+        Return If(slot >= 1 AndAlso slot <= 9, slot, -1)
+    End Function
+
+    Friend Sub CopyHpRefillFrom(source As KeyPresserSettings)
+        AutoRefillHpSlot = source.AutoRefillHpSlot
+        HpRefillUseHealth = source.HpRefillUseHealth
+        HpRefillIntervalSeconds = source.HpRefillIntervalSeconds
+        HpRefillMaxAttempts = source.HpRefillMaxAttempts
+        HpRefillOpenInventory = source.HpRefillOpenInventory
+        HpRefillRestoreInventory = source.HpRefillRestoreInventory
+    End Sub
+
+    Friend Function HpRefillSnapshot() As KeyPresserSettings
+        Dim snapshot As New KeyPresserSettings
+        snapshot.CopyHpRefillFrom(Me)
+        Return snapshot
+    End Function
+
     Public Function BuffRules() As PixelTriggerRule()
         Return {BuffPixel}.Concat(AdditionalBuffs).ToArray()
     End Function
@@ -103,6 +131,7 @@ Public Class KeyPresserSettings
 
     Public Function EffectiveRepeatRules() As IEnumerable(Of KeyPresserRule)
         Dim automaticKeys As New HashSet(Of String)(StringComparer.Ordinal)
+        If MobFilter IsNot Nothing AndAlso MobFilter.LootOnDeath Then automaticKeys.Add("F")
         If CriticalPixel.Enabled Then automaticKeys.Add(CriticalPixel.Key)
         If HealthPixel.Enabled Then automaticKeys.Add(HealthPixel.Key)
         If ManaPixel.Enabled Then automaticKeys.Add(ManaPixel.Key)
@@ -142,8 +171,10 @@ Public Class KeyPresserSettings
         If ManaPixel Is Nothing Then ManaPixel = PixelTriggerRule.ManaDefault()
         HealthPixel.Normalize(PixelTriggerRule.HealthDefault())
         ManaPixel.Normalize(PixelTriggerRule.ManaDefault())
-        ManaRefillIntervalSeconds = Math.Clamp(ManaRefillIntervalSeconds, MinManaRefillSeconds, MaxManaRefillSeconds)
-        ManaRefillMaxAttempts = Math.Clamp(ManaRefillMaxAttempts, 1, MaxManaRefillAttempts)
+        ManaRefillIntervalSeconds = Math.Clamp(ManaRefillIntervalSeconds, MinRefillSeconds, MaxRefillSeconds)
+        ManaRefillMaxAttempts = Math.Clamp(ManaRefillMaxAttempts, 1, MaxRefillAttempts)
+        HpRefillIntervalSeconds = Math.Clamp(HpRefillIntervalSeconds, MinRefillSeconds, MaxRefillSeconds)
+        HpRefillMaxAttempts = Math.Clamp(HpRefillMaxAttempts, 1, MaxRefillAttempts)
         If ExpPixel Is Nothing Then ExpPixel = New PixelTriggerRule()
         ExpPixel.Normalize(New PixelTriggerRule())
         ExpPixel.Enabled = False

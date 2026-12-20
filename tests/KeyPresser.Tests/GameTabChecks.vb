@@ -312,6 +312,22 @@ Friend Module GameTabChecks
                             IO.Directory.CreateDirectory(layoutFolder)
                             screenshot.Save(Path.Combine(layoutFolder, "numbered-game-tab.png"), Drawing.Imaging.ImageFormat.Png)
                         End Using
+                        Dim hpButton = DirectCast(formType.GetField("_hpRefillButton", Members).GetValue(game2), Button)
+                        Dim toolbar = hpButton.Parent
+                        Dim recovery = DirectCast(toolbar.Parent, TabPage)
+                        Dim features = DirectCast(recovery.Parent, TabControl)
+                        Dim originalTab = features.SelectedTab
+                        features.SelectedTab = recovery
+                        For Each width In {744, 960}
+                            host.Width = width
+                            host.PerformLayout()
+                            recovery.PerformLayout()
+                            toolbar.PerformLayout()
+                            check(toolbar.Visible AndAlso toolbar.Controls.Count = 5 AndAlso
+                                  toolbar.Controls.Cast(Of Control)().All(Function(c) c.Visible AndAlso toolbar.ClientRectangle.Contains(c.Bounds)),
+                                  $"Numbered game toolbar fits both potion buttons and the HUD checkbox at width {width}")
+                        Next
+                        features.SelectedTab = originalTab
                         root.Controls.Add(tabs)
                     End Using
                 End If

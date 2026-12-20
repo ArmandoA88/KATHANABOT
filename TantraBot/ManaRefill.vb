@@ -9,6 +9,18 @@ Friend NotInheritable Class ManaRefillCheck
     Friend ReadOnly Property Adjusting As Boolean
     Friend ReadOnly Property Attempts As Integer
     Friend ReadOnly Property OpenedInventory As Boolean
+    Friend ReadOnly Property HpSlot As Integer
+    Friend ReadOnly Property OutOfStock As Boolean
+    Friend ReadOnly Property Potion As String
+    Private ReadOnly _slot As Integer
+
+    ' Key 0 is mana on shortcut 10. HP uses the selected health rule's number key.
+    Friend Sub New(Optional hpSlot As Integer = 0)
+        If hpSlot < 0 OrElse hpSlot > 9 Then Throw New ArgumentOutOfRangeException(NameOf(hpSlot))
+        Me.HpSlot = hpSlot
+        Potion = If(hpSlot = 0, "Mana", "HP")
+        _slot = If(hpSlot = 0, 10, hpSlot)
+    End Sub
 
     Private Shared Function SameGrid(a As ManaSlotReading, b As ManaSlotReading) As Boolean
         Return a.Inventory = b.Inventory AndAlso a.ExtraInventory = b.ExtraInventory
@@ -18,6 +30,10 @@ Friend NotInheritable Class ManaRefillCheck
                                    read As Func(Of Task(Of ManaSlotReading)), toggle As Func(Of Boolean),
                                    drag As Func(Of SlotPoint, Task(Of Boolean))) As Task(Of String)
         _Attempts = previousAttempts
+        Dim hp = HpSlot <> 0
+        Dim maxAttempts = If(hp, settings.HpRefillMaxAttempts, settings.ManaRefillMaxAttempts)
+        Dim canOpen = If(hp, settings.HpRefillOpenInventory, settings.ManaRefillOpenInventory)
+        Dim restore = If(hp, settings.HpRefillRestoreInventory, settings.ManaRefillRestoreInventory)
         Dim opened As ManaSlotReading = Nothing
         Dim previous As ManaSlotReading = Nothing
         Dim emptyCount = 0, waitingForOpen = 0
@@ -29,7 +45,7 @@ Friend NotInheritable Class ManaRefillCheck
             If waitingForOpen > 0 Then
                 If sample.Inventory.IsEmpty Then
                     waitingForOpen -= 1
-                    If waitingForOpen = 0 Then Return "Mana refill could not confirm inventory opening."
+                    If waitingForOpen = 0 Then Return $"{Potion} refill could not confirm inventory opening."
                     Continue Do
                 End If
                 opened = sample
@@ -41,25 +57,26 @@ Friend NotInheritable Class ManaRefillCheck
                 Exit Do
             End If
             If sample.Slot <> ManaSlotState.Empty Then
-                message = Occupied
+                message = If(hp, $"HP slot {_slot} is occupied or unclear. Left unchanged.", Occupied)
                 Exit Do
             End If
             If previous IsNot Nothing AndAlso Not SameGrid(previous, sample) Then Return Nothing
             emptyCount += 1
-            Dim stableBottle = previous IsNot Nothing AndAlso previous.Bottle.Equals(sample.Bottle)
+            Dim stableBottle = previous IsNot Nothing AndAlso previous.Bottle.Equals(sample.Bottle) AndAlso
+                previous.BottleKind = sample.BottleKind
             previous = sample
             If emptyCount < 3 OrElse Not stableBottle Then
-                If emptyCount >= 5 Then Return "Mana refill waiting for a stable inventory."
+                If emptyCount >= 5 Then Return $"{Potion} refill waiting for a stable inventory."
                 Continue Do
             End If
-            If _Attempts >= settings.ManaRefillMaxAttempts Then
-                message = Failed
+            If _Attempts >= maxAttempts Then
+                message = If(hp, $"HP refill failed. Check slot {_slot} and restart this bot to retry.", Failed)
                 Exit Do
             End If
             _Adjusting = True
             If sample.Inventory.IsEmpty Then
-                If Not settings.ManaRefillOpenInventory Then Return "Open inventory to refill mana slot 10."
-                If Not toggle() Then Return "Mana refill could not open inventory."
+                If Not canOpen Then Return $"Open inventory to refill {Potion} slot {_slot}."
+                If Not toggle() Then Return $"{Potion} refill could not open inventory."
                 _OpenedInventory = True
                 waitingForOpen = 5
                 previous = Nothing
@@ -67,66 +84,96 @@ Friend NotInheritable Class ManaRefillCheck
                 Continue Do
             End If
             If Not sample.Bottle.HasValue Then
-                message = NoStock
+                _OutOfStock = True
+                message = If(hp, $"No matching red HP potions in visible inventory for slot {_slot}.", NoStock)
                 Exit Do
             End If
 
             _Attempts += 1
-            If Not Await drag(sample.Bottle.Value) Then Return "Mana refill interrupted. Check slot 10."
+            If Not Await drag(sample.Bottle.Value) Then Return $"{Potion} refill interrupted. Check slot {_slot}."
             ' Confirm the result on a new frame. Another attempt requires
             ' three fresh empty readings on the same inventory layout.
             emptyCount = 0
         Loop
-        If opened IsNot Nothing AndAlso settings.ManaRefillRestoreInventory AndAlso Not toggle() Then
+        If opened IsNot Nothing AndAlso restore AndAlso Not toggle() Then
             message = (message & " Could not restore inventory visibility.").Trim()
         End If
         Return message
     End Function
 End Class
 
-Partial Public Class SimpleKeyPresserForm
-    Private _manaCheck As ManaRefillCheck
-    Private _manaDragActive As Boolean
-    Private _manaRefillNotice As String = ""
-    Private _nextManaSlotAt, _manaSlotCooldown As Long
-    Private _failedManaDrags, _recentManaKeys As Integer
-    Private _lastManaAttempt As Long
-    Private _lastManaLevel As Integer?
+' HP and mana share the inventory and pointer, but a failure or depleted
+' supply of one potion must never put the other one on cooldown.
+Friend NotInheritable Class PotionRefillSchedule
+    Friend Notice As String = ""
+    Friend NextCheckAt, CooldownUntil As Long
+    Friend FailedDrags As Integer
+    Private _recentKeys As Integer
+    Private _lastAttempt As Long
+    Private _lastLevel As Integer?
 
-    Private Sub ResetManaRefill()
-        _manaCheck = Nothing
-        _manaRefillNotice = ""
-        _nextManaSlotAt = 0
-        _manaSlotCooldown = 0
-        _failedManaDrags = 0
-        _recentManaKeys = 0
-        _lastManaLevel = Nothing
-    End Sub
+    Friend Function Due(now As Long) As Boolean
+        Return now >= NextCheckAt AndAlso now >= CooldownUntil
+    End Function
 
-    Private Sub NoteManaAttempt()
-        If Not _settings.AutoRefillManaSlot Then Return
-        Dim now = Environment.TickCount64
-        If now - _lastManaAttempt > 30000 OrElse (_lastManaLevel.HasValue AndAlso _manaPercent.HasValue AndAlso
-            _manaPercent.Value > _lastManaLevel.Value) Then _recentManaKeys = 0
-        _lastManaAttempt = now
-        _lastManaLevel = _manaPercent
-        _recentManaKeys += 1
-        If _recentManaKeys >= 2 Then
-            _recentManaKeys = 0
-            _nextManaSlotAt = now
+    Friend Sub NoteAttempt(now As Long, level As Integer?)
+        If now - _lastAttempt > 30000 OrElse (_lastLevel.HasValue AndAlso level.HasValue AndAlso
+            level.Value > _lastLevel.Value) Then _recentKeys = 0
+        _lastAttempt = now
+        _lastLevel = level
+        _recentKeys += 1
+        If _recentKeys >= 2 Then
+            _recentKeys = 0
+            NextCheckAt = now
         End If
     End Sub
+End Class
 
-    Private ReadOnly Property ManaInventoryBusy As Boolean
+Partial Public Class SimpleKeyPresserForm
+    Private _manaRefill As New PotionRefillSchedule()
+    Private _hpRefill As New PotionRefillSchedule()
+    Private _potionCheck As ManaRefillCheck
+    Private _potionDragActive As Boolean
+
+    Private Sub ResetManaRefill()
+        If _potionCheck?.HpSlot = 0 Then _potionCheck = Nothing
+        _manaRefill = New PotionRefillSchedule()
+    End Sub
+
+    Private Sub ResetHpRefill()
+        If _potionCheck?.HpSlot > 0 Then _potionCheck = Nothing
+        _hpRefill = New PotionRefillSchedule()
+    End Sub
+
+    Private Sub ResetPotionRefills()
+        ResetManaRefill()
+        ResetHpRefill()
+    End Sub
+
+    Private ReadOnly Property HpRefillRule As PixelTriggerRule
         Get
-            Return _manaCheck IsNot Nothing
+            Return If(_settings.HpRefillUseHealth, _settings.HealthPixel, _settings.CriticalPixel)
         End Get
     End Property
 
-    Private Function CanRefillMana(owner As String) As Boolean
+    Private Sub NotePotionAttempt(rule As PixelTriggerRule, heal As Boolean)
+        If heal Then
+            If _settings.AutoRefillHpSlot AndAlso rule.Key = HpRefillRule.Key Then
+                _hpRefill.NoteAttempt(Environment.TickCount64, _healthPercent)
+            End If
+        ElseIf _settings.AutoRefillManaSlot Then
+            _manaRefill.NoteAttempt(Environment.TickCount64, _manaPercent)
+        End If
+    End Sub
+
+    Private Function CanRefillPotion(owner As String, hpSlot As Integer) As Boolean
+        If hpSlot = 0 Then
+            If Not _settings.AutoRefillManaSlot OrElse Not _settings.ManaPixel.Enabled OrElse _settings.ManaPixel.Key <> "0" Then Return False
+        ElseIf hpSlot < 1 OrElse Not _settings.AutoRefillHpSlot OrElse KeyPresserSettings.HpRefillSlot(HpRefillRule) <> hpSlot Then
+            Return False
+        End If
         If Not _running OrElse Not _wasReady OrElse _boundLauncher Is Nothing OrElse _target Is Nothing OrElse
-            IsDisposed OrElse Disposing OrElse Not _settings.AutoRefillManaSlot OrElse Not _settings.ManaPixel.Enabled OrElse
-            _settings.ManaPixel.Key <> "0" OrElse _target.Handle <> _boundLauncher.Handle OrElse _target.ProcessId <> _boundLauncher.Pid OrElse
+            IsDisposed OrElse Disposing OrElse _target.Handle <> _boundLauncher.Handle OrElse _target.ProcessId <> _boundLauncher.Pid OrElse
             _workspace._sessions.GetValueOrDefault(_boundLauncher.Number) IsNot Me OrElse
             Not KeyPresserSettings.IsCharacterName(owner) OrElse _confirmedWindowName <> owner OrElse
             (_settings.ExpectedCharacterName <> "" AndAlso _settings.ExpectedCharacterName <> owner) OrElse
@@ -138,28 +185,48 @@ Partial Public Class SimpleKeyPresserForm
             KeyPresserInput.BackgroundReceiver(_target.Handle, _target.ProcessId) = _target.Handle
     End Function
 
-    Private Function CheckManaRefill() As Boolean
-        If _manaDragActive Then Return True
-        If _manaCheck IsNot Nothing Then Return _manaCheck.Adjusting
-        If _boundLauncher Is Nothing OrElse Not _settings.AutoRefillManaSlot Then Return False
+    Private Function DuePotionSlot(now As Long) As Integer
+        Dim manaDue = _settings.AutoRefillManaSlot AndAlso _settings.ManaPixel.Enabled AndAlso
+            _settings.ManaPixel.Key = "0" AndAlso _manaRefill.Due(now)
+        If _settings.AutoRefillHpSlot AndAlso _hpRefill.Due(now) Then
+            Dim slot = KeyPresserSettings.HpRefillSlot(HpRefillRule)
+            If slot < 1 Then
+                Dim rule = If(_settings.HpRefillUseHealth, "Health", "Critical health")
+                _hpRefill.Notice = $"HP refill paused. Enable {rule} with a number key from 1 to 9."
+                _hpRefill.CooldownUntil = now + 1000
+            ElseIf Not manaDue OrElse _hpRefill.NextCheckAt <= _manaRefill.NextCheckAt Then
+                Return slot
+            End If
+        End If
+        Return If(manaDue, 0, -1)
+    End Function
+
+    Private Function CheckPotionRefill() As Boolean
+        If _potionDragActive Then Return True
+        If _potionCheck IsNot Nothing Then Return _potionCheck.Adjusting
+        If Not _running OrElse Not _wasReady OrElse _boundLauncher Is Nothing Then Return False
         Dim now = Environment.TickCount64
-        If now < _nextManaSlotAt OrElse now < _manaSlotCooldown Then Return False
-        _manaSlotCooldown = now + 1000
+        Dim slot = DuePotionSlot(now)
+        If slot < 0 Then Return False
+        Dim schedule = If(slot = 0, _manaRefill, _hpRefill)
+        schedule.CooldownUntil = now + 1000
         Dim owner = _confirmedWindowName
-        If Not CanRefillMana(owner) OrElse NativeMethods.IsIconic(_target.Handle) Then Return False
-        _nextManaSlotAt = now + _settings.ManaRefillIntervalSeconds * 1000L
-        _manaSlotCooldown = now + 2500
-        _manaCheck = New ManaRefillCheck()
-        InspectManaSlot(_manaCheck, owner)
+        If Not CanRefillPotion(owner, slot) OrElse NativeMethods.IsIconic(_target.Handle) Then Return False
+        schedule.NextCheckAt = now + If(slot = 0, _settings.ManaRefillIntervalSeconds, _settings.HpRefillIntervalSeconds) * 1000L
+        schedule.CooldownUntil = now + 2500
+        _potionCheck = New ManaRefillCheck(slot)
+        InspectPotionSlot(_potionCheck, schedule, owner)
         Return False
     End Function
 
-    Private Async Sub InspectManaSlot(check As ManaRefillCheck, owner As String)
+    Private Async Sub InspectPotionSlot(check As ManaRefillCheck, schedule As PotionRefillSchedule, owner As String)
         Dim window = _boundLauncher
         Try
             Dim plan = _map.DisplayPlan()
+            Dim destination = ManaSlotReader.DestinationFor(check.HpSlot)
+            If destination.IsEmpty Then Return
             Using input As New PreviewInput(window), capture As New BackgroundPixelCapture(window.Handle, window.Pid)
-                Dim ready As Func(Of Boolean) = Function() _manaCheck Is check AndAlso CanRefillMana(owner) AndAlso input.Ready(MapNavigator.GameSize)
+                Dim ready As Func(Of Boolean) = Function() _potionCheck Is check AndAlso CanRefillPotion(owner, check.HpSlot) AndAlso input.Ready(MapNavigator.GameSize)
                 Dim first = True
                 Dim read As Func(Of Task(Of ManaSlotReading)) =
                     Async Function()
@@ -169,7 +236,7 @@ Partial Public Class SimpleKeyPresserForm
                         Dim started = Environment.TickCount64
                         Dim sample = Await Task.Run(Function()
                             Dim frame = CharacterNameReader.CaptureRegion(capture, New Rectangle(SlotPoint.Empty, MapNavigator.GameSize), MapNavigator.GameSize)
-                            Return ManaSlotReader.Inspect(frame, owner, plan)
+                            Return ManaSlotReader.Inspect(frame, owner, plan, check.HpSlot)
                         End Function)
                         If Not ready() OrElse Environment.TickCount64 - started > 1200 Then Return Nothing
                         Return sample
@@ -184,24 +251,24 @@ Partial Public Class SimpleKeyPresserForm
                     End Function
                 Dim drag As Func(Of SlotPoint, Task(Of Boolean)) =
                     Async Function(source)
-                        _manaDragActive = True
+                        _potionDragActive = True
                         Try
-                            Return Await ManaSlotDrag.TryDragAsync(window, source, ManaSlotReader.Destination, ready)
+                            Return Await ManaSlotDrag.TryDragAsync(window, source, destination, ready)
                         Finally
-                            _manaDragActive = False
+                            _potionDragActive = False
                         End Try
                     End Function
-                Dim notice = Await check.RunAsync(_settings, _failedManaDrags, read, toggle, drag)
-                If _manaCheck IsNot check Then Return
-                If notice IsNot Nothing Then _manaRefillNotice = notice
-                If notice = ManaRefillCheck.NoStock AndAlso check.OpenedInventory Then _manaSlotCooldown = Environment.TickCount64 + 60000
+                Dim notice = Await check.RunAsync(_settings, schedule.FailedDrags, read, toggle, drag)
+                If _potionCheck IsNot check Then Return
+                If notice IsNot Nothing Then schedule.Notice = notice
+                If check.OutOfStock AndAlso check.OpenedInventory Then schedule.CooldownUntil = Environment.TickCount64 + 60000
             End Using
         Catch ex As Exception
-            If _manaCheck Is check Then _manaRefillNotice = "Mana refill unavailable. " & ex.Message
+            If _potionCheck Is check Then schedule.Notice = check.Potion & " refill unavailable. " & ex.Message
         Finally
-            If _manaCheck Is check Then
-                _failedManaDrags = check.Attempts
-                _manaCheck = Nothing
+            If _potionCheck Is check Then
+                schedule.FailedDrags = check.Attempts
+                _potionCheck = Nothing
             End If
         End Try
     End Sub

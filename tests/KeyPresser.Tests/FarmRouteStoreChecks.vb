@@ -193,17 +193,21 @@ Friend Module FarmRouteStoreChecks
               "The 51-point Mandara road overrides the old recording while retaining its file, local HP and unrelated maps")
 
         Dim points As New List(Of Point) From {New Point(100, 200), New Point(115, 201), New Point(130, 202)}
+        Dim secondStore As New FarmRouteStore(secondFile)
+        Dim oldPreferences = secondStore.Load(sharedRoutes)
+        oldPreferences.ForMap(Mandara).ResumeHp = 47
+        oldPreferences.ForMap(Mandara).UseWasd = True
+        secondStore.SavePreferences(oldPreferences, Mandara)
         Using first As New MapNavigator(New LauncherWindowNumbering.NumberedLauncher With {.Number = 1},
                                        Path.Combine(folder, "map-1.json"), Function() True, sharedRoutes:=sharedRoutes),
               second As New MapNavigator(New LauncherWindowNumbering.NumberedLauncher With {.Number = 2},
                                         Path.Combine(folder, "map-2.json"), Function() True, sharedRoutes:=sharedRoutes)
-            Dim firstHp = EditorField(Of NumericUpDown)(first, "_resumeHp")
-            Dim secondHp = EditorField(Of NumericUpDown)(second, "_resumeHp")
+            Dim firstMovement = EditorField(Of CheckBox)(first, "_useKeys")
+            Dim secondMovement = EditorField(Of CheckBox)(second, "_useKeys")
             Dim unchanged = Untouched({files(0)})
-            firstHp.Value = 83
-            secondHp.Value = 47
-            check(unchanged() AndAlso firstHp.Value = 83 AndAlso secondHp.Value = 47,
-                  "Changing a tab's HP threshold leaves the shared Mandara file and the other tab's threshold alone")
+            firstMovement.Checked = False
+            check(unchanged() AndAlso Not firstMovement.Checked AndAlso secondMovement.Checked,
+                  "Changing movement leaves the shared Mandara file and the other tab's movement preference alone")
             Dim prior = EditorField(Of RespawnPlan)(second, "_returnPlan").ForMap(Mandara)
             EditorField(Of NumericUpDown)(first, "_spawnRadius").Value = 8
             EditorField(Of NumericUpDown)(first, "_farmRadius").Value = 5
@@ -211,8 +215,8 @@ Friend Module FarmRouteStoreChecks
             check(EditorField(Of NumericUpDown)(second, "_spawnRadius").Value = 8 AndAlso
                   EditorField(Of NumericUpDown)(second, "_farmRadius").Value = 5 AndAlso
                   live.SpawnRadius = 8 AndAlso live.FarmRadius = 5 AndAlso live.ForMap(Mandara).ResumeHp.Equals(47) AndAlso
-                  firstHp.Value = 83 AndAlso secondHp.Value = 47,
-                  "A live Mandara tab receives both radius changes and keeps its own HP threshold")
+                  Not firstMovement.Checked AndAlso secondMovement.Checked,
+                  "A live Mandara tab receives both radius changes and keeps its own movement and legacy preferences")
             check(prior.SpawnRadius = expected(0).SpawnRadius AndAlso prior.FarmRadius = expected(0).FarmRadius,
                   "A shared edit leaves the route captured by an earlier walk unchanged")
             Dim saved = first.SaveRecordedFarmRoute(newMap, points)
@@ -227,9 +231,10 @@ Friend Module FarmRouteStoreChecks
         Dim one = New FarmRouteStore(firstFile).Load(reopened), two = New FarmRouteStore(secondFile).Load(reopened)
         Dim fresh = New FarmRouteStore(Path.Combine(folder, "return-3.json")).Load(reopened)
         check({one, two, fresh}.All(Function(p) p.SpawnRadius = 8 AndAlso p.FarmRadius = 5 AndAlso p.Route.Count = 51) AndAlso
-              one.ForMap(Mandara).ResumeHp.Equals(83) AndAlso two.ForMap(Mandara).ResumeHp.Equals(47) AndAlso
+              one.ForMap(Mandara).ResumeHp.Equals(63) AndAlso two.ForMap(Mandara).ResumeHp.Equals(47) AndAlso
+              one.ForMap(Mandara).UseWasd.Equals(False) AndAlso two.ForMap(Mandara).UseWasd.Equals(True) AndAlso
               untouchedSiblings() AndAlso preserved(),
-              "Shared radii and per-tab HP survive restart without rewriting Jina, Shambala or the original private route")
+              "Shared radii and per-tab preferences survive restart without rewriting Jina, Shambala or the original private route")
         Dim added = fresh.ForMap(newMap)
         check(added IsNot Nothing AndAlso added.Route.SequenceEqual(points) AndAlso added.HasRoute() AndAlso
               SamePattern(added.Landmark, old.ForMap(newMap).Landmark) AndAlso File.Exists(Path.Combine(sharedFolder, $"route-{newMap}.json")),
@@ -419,6 +424,7 @@ Friend Module FarmRouteStoreChecks
     Private Sub CheckEditor(check As Action(Of Boolean, String), folder As String)
         Dim legacy = Path.Combine(folder, "return-12.json")
         Dim plan = LegacyPlan()
+        plan.ForMap(Jina).ResumeHp = 82
         plan.SetMap("New label", New ReturnMap With {.Landmark = Pattern(310)})
         File.WriteAllText(legacy, JsonSerializer.Serialize(plan))
         Dim store As New FarmRouteStore(legacy)
@@ -436,20 +442,20 @@ Friend Module FarmRouteStoreChecks
         Using nav As New MapNavigator(New LauncherWindowNumbering.NumberedLauncher With {.Number = 12}, Path.Combine(folder, "map-12.json"), Function() True)
             Dim getField As Func(Of String, Object) = Function(key) GetType(MapNavigator).GetField(key, flags).GetValue(nav)
             Dim choice = DirectCast(getField("_mapChoice"), System.Windows.Forms.ComboBox)
-            Dim hp = DirectCast(getField("_resumeHp"), System.Windows.Forms.NumericUpDown)
+            Dim radius = DirectCast(getField("_farmRadius"), System.Windows.Forms.NumericUpDown)
             Dim movement = DirectCast(getField("_useKeys"), System.Windows.Forms.CheckBox)
             Dim selectedPath = Function() DirectCast(getField("_saved"), MapNavigator.SavedRoute)
             choice.SelectedItem = Jina
-            hp.Value = 82
+            radius.Value = 7
             check(File.ReadAllText(store.RoutePath(Jina) & ".bak") = previous, "Replacing Jina retains its exact previous file")
             movement.Checked = False
             check(selectedPath().Waypoints.SequenceEqual(plan.ForMap(Jina).Route) AndAlso selectedPath().Spot.Equals(plan.ForMap(Jina).Route.First()),
                   "Switching maps loads the matching manual path and saved spot")
             choice.SelectedItem = Mandara
-            check(hp.Value = 63 AndAlso movement.Checked AndAlso selectedPath().Waypoints.SequenceEqual(plan.Route) AndAlso
-                  selectedPath().Spot.Equals(plan.Route.First()), "The editor restores Mandara HP, movement, manual path and spot together")
+            check(radius.Value = 3 AndAlso movement.Checked AndAlso selectedPath().Waypoints.SequenceEqual(plan.Route) AndAlso
+                  selectedPath().Spot.Equals(plan.Route.First()), "The editor restores Mandara radius, movement, manual path and spot together")
             choice.SelectedItem = Jina
-            check(hp.Value = 82 AndAlso Not movement.Checked AndAlso siblingFiles(), "Jina controls cannot change another saved route or account settings")
+            check(radius.Value = 7 AndAlso Not movement.Checked AndAlso siblingFiles(), "Jina controls cannot change another saved route or account settings")
             Dim loaded = store.Load()
             Dim state As New RespawnState()
             state.AwaitOrdinaryRespawn("xBLASTx", 100)
@@ -457,18 +463,17 @@ Friend Module FarmRouteStoreChecks
             state.Observe(loaded, 200, "xBLASTx", 70, False, spawn, Jina)
             state.Observe(loaded, 300, "xBLASTx", 70, False, spawn, Jina)
             state.Arrived(400)
-            For i = 5 To 6
-                state.Observe(loaded, i * 100, "xBLASTx", 75, False, farm, Jina)
-            Next
-            check(state.Phase = RespawnPhase.AwaitArrival, "An active return waits for its own 82% HP despite a lower account default")
-            state.Observe(loaded, 700, "xBLASTx", 82, False, farm, Jina)
-            state.Observe(loaded, 800, "xBLASTx", 82, False, farm, Jina)
-            check(state.Phase = RespawnPhase.Monitoring, "Two healthy readings release combat at the saved map threshold")
+            Dim near = farm + New Size(3, 0)
+            state.Observe(loaded, 500, "xBLASTx", 12, False, near, Jina)
+            check(state.Phase = RespawnPhase.AwaitArrival, "The saved route requires a second fresh arrival reading")
+            state.Observe(loaded, 600, "xBLASTx", 12, False, near, Jina)
+            check(state.Phase = RespawnPhase.Monitoring, "Arrival inside the edited radius releases combat despite both legacy HP settings")
             Using locked As New FileStream(store.RoutePath(Jina), FileMode.Open, FileAccess.Read, FileShare.Read)
-                hp.Value = 90
-                check(hp.Value = 82 AndAlso siblingFiles(), "A failed atomic replace rolls back the editor and leaves sibling files intact")
+                radius.Value = 9
+                check(radius.Value = 7 AndAlso siblingFiles(), "A failed atomic replace rolls back the editor and leaves sibling files intact")
             End Using
-            check(store.Load().ForMap(Jina).ResumeHp.Equals(82), "A locked route keeps its previous settings on disk")
+            Dim saved = store.Load().ForMap(Jina)
+            check(saved.FarmRadius = 7 AndAlso saved.ResumeHp.Equals(82), "A locked route keeps its radius and legacy settings on disk")
         End Using
         File.WriteAllText(store.ManualPath(Jina), "{")
         File.Copy(store.RoutePath(Jina), store.RoutePath(ForestMap), overwrite:=True)

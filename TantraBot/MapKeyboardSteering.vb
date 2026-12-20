@@ -4,6 +4,8 @@
 ' in that coordinate system. A forward step after each turn measures the new angle.
 Friend NotInheritable Class MapKeyboardSteering
     Private Const TurnDegreesPerSecond As Double = 195
+    Private Const StationaryLimit As Integer = 2
+    Private Const NoProgressLimit As Integer = 4
     Private _heading As Double?
     Private _waypoint As MapPoint?
     Private _bestDistance As Double
@@ -22,7 +24,7 @@ Friend NotInheritable Class MapKeyboardSteering
             _bestDistance = distance
             _withoutProgress = 0
         End If
-        If _stationary >= 2 OrElse _withoutProgress >= 4 Then Return Keys.None
+        If _stationary >= StationaryLimit OrElse _withoutProgress >= NoProgressLimit Then Return Keys.None
         _lastKey = Keys.W
         HoldMilliseconds = 440
         If distance <= 9 Then
@@ -47,6 +49,24 @@ Friend NotInheritable Class MapKeyboardSteering
     Public ReadOnly Property TurnInPlace As Boolean
         Get
             Return _lastKey = Keys.A OrElse _lastKey = Keys.D
+        End Get
+    End Property
+
+    Friend ReadOnly Property StepStatus As String
+        Get
+            If _stationary >= StationaryLimit Then Return $"No movement after {_stationary} steps"
+            If _withoutProgress >= NoProgressLimit Then Return $"{_withoutProgress} steps without getting closer"
+            Dim action As String
+            If TurnInPlace Then
+                action = "Turning toward the waypoint"
+            ElseIf _lastKey = Keys.S Then
+                action = "Backing up to the waypoint"
+            Else
+                action = If(_heading.HasValue, "Walking forward", "Checking facing direction")
+            End If
+            If _stationary > 0 Then Return $"No movement (retry {_stationary}). {action}"
+            If _withoutProgress > 0 Then Return $"No progress (retry {_withoutProgress}). {action}"
+            Return action
         End Get
     End Property
 

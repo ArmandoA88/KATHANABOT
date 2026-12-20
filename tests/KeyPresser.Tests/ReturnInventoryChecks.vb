@@ -82,8 +82,11 @@ Friend Module ReturnInventoryChecks
                 check(Not inspect(Nothing) AndAlso game.InventoryKeys = 4, "A different character cannot close inventory to uncover a saved landmark")
                 setValue("Character", "xHOMEROx")
                 check(inspect(Nothing) AndAlso game.InventoryKeys = 4, "An already parked full map with readable X/Y needs a second matching inventory obstruction")
+                check(nav.RecoveryNotice.Contains("map label (1/2)"), "The inventory wait identifies the covered map label and pending confirmation")
                 check(inspect(Nothing) AndAlso inspect(Nothing) AndAlso game.InventoryKeys = 6,
                       "At respawn exactly one I pair uncovers JINA TOWN when the saved route identity is still unknown")
+                check(nav.RecoveryNotice.Contains("Sent I") AndAlso nav.RecoveryNotice.Contains("4s left"),
+                      "The inventory wait counts down until the existing timeout without sending another key")
                 setValue("Inventory", Rectangle.Empty)
                 check(inspect(Nothing) AndAlso Not inspect(Nothing) AndAlso game.InventoryKeys = 6,
                       "After two empty inventory captures the original full map is ready for fresh identity and spawn verification")

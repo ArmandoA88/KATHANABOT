@@ -2,6 +2,7 @@ Imports MapPoint = System.Drawing.Point
 
 ' Each game window measures its current camera from settled coordinate changes after its own ground clicks.
 Friend NotInheritable Class MapGroundSteering
+    Private Const NoProgressLimit As Integer = 8
     ' This uncovered point produced an eleven-unit level step on the Jina camera.
     Private Shared ReadOnly FarWestGround As New MapPoint(684, 399)
     Private Shared ReadOnly WestProbe As New MapPoint(590, 298)
@@ -39,6 +40,8 @@ Friend NotInheritable Class MapGroundSteering
     Private _correctionAim As MapPoint?
     Private _bestCost As Double
     Private _withoutProgress As Integer
+    Private _lastStepMoved As Boolean
+    Private _allCovered As Boolean
     Private _lastClick As MapPoint?
     Private ReadOnly _triedWestProbes As New HashSet(Of MapPoint)
     Friend Property NeedsSecondWestProbe As Boolean
@@ -88,7 +91,7 @@ Friend NotInheritable Class MapGroundSteering
     End Function
 
     Friend Function MeasuredRoadStep(current As MapPoint, target As MapPoint, available As Func(Of MapPoint, Boolean)) As MapPoint?
-        If _measured.Count < 2 OrElse Not Tracking(target) OrElse _withoutProgress >= 8 Then Return Nothing
+        If _measured.Count < 2 OrElse Not Tracking(target) OrElse _withoutProgress >= NoProgressLimit Then Return Nothing
         Dim road = CopyForRoad(target)
         Return road.Choose(current, target, Function(p) Not _measured.ContainsKey(p) OrElse Not available(p))
     End Function
@@ -225,13 +228,15 @@ Friend NotInheritable Class MapGroundSteering
         Dim lateral = CrossTrack(current.X, current.Y)
         Dim currentCost = PathCost(distance, lateral)
         _bestCost = Math.Min(_bestCost, currentCost)
-        If _withoutProgress >= 8 Then Return Nothing
+        If _withoutProgress >= NoProgressLimit Then Return Nothing
         _visited.Add(current)
         Dim best As MapPoint? = Nothing, intermediate As MapPoint? = Nothing, probe As MapPoint? = Nothing
         Dim levelWest As MapPoint? = Nothing, levelWestCost = Double.PositiveInfinity
         Dim bestScore = Double.PositiveInfinity, intermediateScore = Double.PositiveInfinity, probeScore = Double.PositiveInfinity
+        _allCovered = True
         For Each choice In Choices
             If covered IsNot Nothing AndAlso covered(choice.Click) Then Continue For
+            _allCovered = False
             Dim stalled As MapPoint
             If _stalls.TryGetValue(choice.Click, stalled) AndAlso RespawnPlan.Distance(stalled, current) < 6 Then Continue For
             Dim delta As SizeF
@@ -296,6 +301,28 @@ Friend NotInheritable Class MapGroundSteering
         Return If(currentCost <= _bestCost + 5 OrElse lateral > 2.5, probe, Nothing)
     End Function
 
+    ' The navigator can substitute a measured step after moving a panel.
+    ' Describe that final click, not an earlier candidate.
+    Friend Function StepStatus(click As MapPoint?) As String
+        If Not click.HasValue Then
+            If _withoutProgress >= NoProgressLimit Then Return $"No progress after {_withoutProgress} ground clicks"
+            If _allCovered Then Return "The map or a panel covers all ground clicks"
+            If _withoutProgress > 0 Then Return $"No clear direction left after {_withoutProgress} unsuccessful " & If(_withoutProgress = 1, "click", "clicks")
+            Return "No clear direction toward the waypoint"
+        End If
+        Dim action As String
+        If _correctionAim.HasValue Then
+            action = "Rejoining the road"
+        ElseIf _measured.ContainsKey(click.Value) Then
+            action = "Following a measured direction"
+        Else
+            action = "Testing a new direction"
+        End If
+        If _withoutProgress = 0 Then Return action
+        Dim reason = If(_lastStepMoved, "Moved without progress", "No movement")
+        Return $"{reason} (retry {_withoutProgress}). {action}"
+    End Function
+
     ' Two calibrated diagonals can follow a narrow road even when neither first step alone improves its cost.
     Private Function FollowupCost(x As Single, y As Single, lateral As Double, covered As Func(Of MapPoint, Boolean)) As Double
         Dim best = Double.PositiveInfinity, target = _correctionAim.GetValueOrDefault(_waypoint.Value)
@@ -325,6 +352,7 @@ Friend NotInheritable Class MapGroundSteering
         Dim westTrial = click = WestProbe OrElse click = ShortWestProbe
         NeedsSecondWestProbe = westTrial AndAlso (previous.X <= current.X OrElse CrossTrack(current.X, current.Y) > Math.Max(2.5, CrossTrack(previous.X, previous.Y) + 0.5))
         Dim after = PathCost(RespawnPlan.Distance(current, target), CrossTrack(current.X, current.Y))
+        _lastStepMoved = current <> previous
         If current <> previous Then
             Dim actual As New SizeF(current.X - previous.X, current.Y - previous.Y)
             Dim prior As SizeF

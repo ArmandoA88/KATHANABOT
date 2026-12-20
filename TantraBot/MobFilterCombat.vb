@@ -1,6 +1,69 @@
 Imports System.Runtime.InteropServices
 Imports System.Text
 
+' One tracker per game. A missing capture and a verified empty bar are different observations.
+Friend NotInheritable Class MobLootTracker
+    Private Const LowHealthPixels As Integer = MobTargetReader.HealthWidth \ 5
+    Private _last As MobTargetReading
+    Private _damaged As Boolean
+    Private _looted As Boolean
+
+    Friend Sub Reset()
+        _last = Nothing
+        _damaged = False
+        _looted = False
+    End Sub
+
+    Friend Function Observe(reading As MobTargetReading) As String
+        If reading Is Nothing OrElse Not reading.HealthPixels.HasValue OrElse reading.State = MobTargetState.Unreadable Then
+            Reset()
+            Return ""
+        End If
+        Dim previous = _last
+        If previous IsNot Nothing Then
+            If reading.CapturedAt <= previous.CapturedAt Then Return ""
+            If reading.Character <> previous.Character OrElse reading.CapturedAt - previous.CapturedAt > MobTargetReading.LifetimeMs OrElse
+                (reading.State = MobTargetState.Named AndAlso previous.Name <> reading.Name) Then
+                Reset()
+                previous = Nothing
+            End If
+        End If
+        Dim hp = reading.HealthPixels.Value
+        If hp > 0 Then
+            If Not reading.IsCombatTarget Then
+                Reset()
+                Return ""
+            End If
+            ' A few pixels can briefly reappear at zero as the game rounds or regenerates HP.
+            If _looted Then
+                _last = reading
+                If hp > LowHealthPixels Then _looted = False
+                Return ""
+            End If
+            If previous IsNot Nothing AndAlso previous.IsCombatTarget Then
+                ' The game often clears the name on the very frame the HP strip empties.
+                ' Require observed damage or two readings of a critically low target for that case.
+                Dim priorHp = previous.HealthPixels.Value
+                If hp > priorHp + 3 OrElse hp = MobTargetReader.HealthWidth Then _damaged = False
+                _damaged = _damaged OrElse hp < priorHp OrElse (priorHp <= LowHealthPixels AndAlso hp <= LowHealthPixels)
+            End If
+            _last = reading
+            Return ""
+        End If
+
+        Dim namedZero = reading.State = MobTargetState.Named
+        Dim killed = Not _looted AndAlso previous IsNot Nothing AndAlso previous.IsCombatTarget AndAlso (namedZero OrElse _damaged)
+        If namedZero Then
+            _last = reading
+            _looted = _looted OrElse killed
+            _damaged = False
+        Else
+            Reset()
+        End If
+        Return If(killed, previous.Name, "")
+    End Function
+End Class
+
 Partial Public Class SimpleKeyPresserForm
     Private Enum MobDecision
         Unavailable
@@ -11,7 +74,8 @@ Partial Public Class SimpleKeyPresserForm
     End Enum
 
     Private Const MobReadIntervalMs As Long = 220
-    Private Const MobReadingLifetimeMs As Long = 650
+    Private Const MobReadingLifetimeMs As Long = MobTargetReading.LifetimeMs
+    Private Const LootReadIntervalMs As Long = 75
     Private Const MobConfirmIntervalMs As Long = 90
     Private Const BlockedRetryMs As Long = 450
     Private _mobWindow As LauncherWindowNumbering.NumberedLauncher
@@ -27,6 +91,9 @@ Partial Public Class SimpleKeyPresserForm
     Private _mobStable As Boolean
     Private _mobSessionCharacter As String
     Private _mobOwnerMismatch As Boolean
+    Private ReadOnly _lootTracker As New MobLootTracker()
+    Private _lastLoot As String = ""
+    Private _lootNoticeUntil As Long
 
     <DllImport("user32.dll", EntryPoint:="GetClassNameW", CharSet:=CharSet.Unicode)>
     Private Shared Function MobWindowClass(hwnd As IntPtr, value As StringBuilder, capacity As Integer) As Integer
@@ -51,6 +118,8 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub ResetMobEvidence()
         _mobGeneration += 1
+        _lootTracker.Reset()
+        _lootNoticeUntil = 0
         _mobReading = Nothing
         _mobStable = False
         _mobRetries = 0
@@ -77,6 +146,12 @@ Partial Public Class SimpleKeyPresserForm
         End Get
     End Property
 
+    Private ReadOnly Property MobLootActive As Boolean
+        Get
+            Return _mobWindow IsNot Nothing AndAlso _settings.MobFilter.LootOnDeath
+        End Get
+    End Property
+
     Private Function PollMobTarget() As Boolean
         If _mobWindow Is Nothing Then Return False
         Dim updated = False
@@ -94,14 +169,24 @@ Partial Public Class SimpleKeyPresserForm
             If _mobCapture Is Nothing Then _mobCapture = New BackgroundPixelCapture(window.Handle, window.Pid)
             Dim capture = _mobCapture
             Dim hud = If(_observedHud Is Nothing, Rectangle.Empty, _observedHud.Frame.CapturedArea)
-            _nextMobRead = now + MobReadIntervalMs
+            _nextMobRead = now + If(MobLootActive, LootReadIntervalMs, MobReadIntervalMs)
             _mobTaskGeneration = _mobGeneration
             _mobTask = Task.Run(Function() MobTargetReader.Capture(window, capture, hud))
         End If
         Dim status As String = Nothing
         Dim decision = CurrentMobDecision(now, status)
         Dim name = If(_mobReading IsNot Nothing AndAlso now - _mobReading.CapturedAt <= MobReadingLifetimeMs, _mobReading.Name, "")
-        UpdateMobTargetReading(name, If(MobFilterActive, status, "Target filter off"))
+        If Not MobFilterActive Then status = "Target filter off"
+        If MobLootActive Then
+            If now < _lootNoticeUntil Then
+                status &= " · " & _lastLoot
+            ElseIf _mobReading IsNot Nothing AndAlso _mobReading.IsCombatTarget AndAlso _mobReading.HealthPixels.HasValue Then
+                status &= $" · Mob HP {Math.Ceiling(_mobReading.HealthPixels.Value * 100.0 / MobTargetReader.HealthWidth)}%"
+            Else
+                status &= " · Waiting for mob HP"
+            End If
+        End If
+        UpdateMobTargetReading(name, status)
         If decision = MobDecision.Attack Then
             _mobRetries = 0
             _nextMobAcquire = 0
@@ -186,11 +271,31 @@ Partial Public Class SimpleKeyPresserForm
     Private Sub MobSelectionChanged(now As Long)
         ' A capture already in flight belongs to the previous selection, irrespective of its completion time.
         _mobGeneration += 1
+        _lootTracker.Reset()
         _mobReading = Nothing
         _mobStable = False
         _nextMobRead = now + 150
         UpdateMobTargetReading("", "Selecting the next target")
     End Sub
+
+    Private Function CheckMobLoot() As Boolean
+        Dim reading = _mobReading, now = Environment.TickCount64
+        If reading Is Nothing OrElse Not MobWindowReady() OrElse Not MobCharacterMatches(reading.Character) OrElse
+            now < reading.CapturedAt OrElse now - reading.CapturedAt > MobReadingLifetimeMs OrElse
+            _pauseRepeats OrElse GroupPaused OrElse LoginPending OrElse FreezePending OrElse _unresponsive OrElse
+            (reading.State = MobTargetState.Named AndAlso If(_workspace, Me)._sessions.Values.Any(
+                Function(game) String.Equals(game._confirmedWindowName, reading.Name, StringComparison.OrdinalIgnoreCase))) Then
+            _lootTracker.Reset()
+            Return True
+        End If
+        Dim defeated = _lootTracker.Observe(reading)
+        If defeated = "" Then Return True
+        If Not SendConfiguredKey("F") Then Return False
+        _lastLoot = $"Sent F for {defeated}"
+        _lootNoticeUntil = now + 1500
+        UpdateMobTargetReading(reading.Name, _lastLoot)
+        Return True
+    End Function
 
     Private Function TryAcquireMob(now As Long) As Boolean
         If now < _nextMobAcquire Then Return True

@@ -141,8 +141,7 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private ReadOnly _recordOnRespawn As New CheckBox With {.Text = "Record my walk after each respawn", .AutoSize = True}
-    Private ReadOnly _farmNotice As New Label With {.Text = $"Choose Record from here at spawn. {BotName} reads X/Y and drops breadcrumbs as you walk.",
-        .AutoSize = True, .MaximumSize = New Size(670, 0), .Tag = "accent"}
+    Private ReadOnly _farmNotice As Label = RouteStatusLabel("Farm recording status")
     Private _startFarm As ModernButton
     Private _saveFarm As ModernButton
     Private _cancelFarm As ModernButton
@@ -208,7 +207,7 @@ Partial Friend NotInheritable Class MapNavigator
         actions.Controls.AddRange({_startFarm, _saveFarm, _cancelFarm, _toggleGameMap})
         Dim optionsRow As New FlowLayoutPanel With {.AutoSize = True}
         optionsRow.Controls.AddRange({_enableReturn, _recordOnRespawn})
-        layout.Controls.AddRange({optionsRow, actions, _farmNotice, _farmTrail})
+        layout.Controls.AddRange({optionsRow, actions, _farmTrail})
         AddHandler _recordOnRespawn.CheckedChanged, Sub()
             If _syncingFarm Then Return
             If Not SetRecordAfterRespawn(_recordOnRespawn.Checked) Then
@@ -221,6 +220,8 @@ Partial Friend NotInheritable Class MapNavigator
     End Sub
 
     Private Sub SyncFarmRecorder()
+        _notice.Visible = Not _farmRecording
+        _farmNotice.Visible = _farmRecording
         _syncingFarm = True
         _recordOnRespawn.Checked = RecordAfterRespawn
         _syncingFarm = False
@@ -253,6 +254,9 @@ Partial Friend NotInheritable Class MapNavigator
         ResetRouteResize()
         _playbackRoute = route
         _playbackMap = mapName
+        _waypointTotal = If(_targets?.Count, 0)
+        _statusRemaining = 0
+        _lastMovement = ""
         _playbackOwner = If(KeyPresserSettings.IsCharacterName(character), character, _recordingCharacter?.Invoke())
         _traveled = New List(Of MapPoint?)
         _travelReadGap.Reset()
@@ -340,7 +344,7 @@ Partial Friend NotInheritable Class MapNavigator
     Friend Sub RecordFarmFromHere()
         If IsDisposed OrElse Disposing OrElse (_farmRecording AndAlso _farmDraft IsNot Nothing) Then Return
         If ReturnRecoveryActive AndAlso Not WaitingForSavedSpawn Then
-            _farmNotice.Text = "Wait for the current return to finish before recording another route."
+            _notice.Text = "Wait for the current return to finish before recording another route."
             Return
         End If
         ArmFarmRecording(True)
@@ -390,6 +394,7 @@ Partial Friend NotInheritable Class MapNavigator
         _farmOwner = ""
         ResetMapRequest()
         _farmNotice.Text = message
+        _notice.Text = message
         UpdateFarmTrail()
         SyncFarmRecorder()
         If Not ShouldPoll() Then
@@ -415,7 +420,7 @@ Partial Friend NotInheritable Class MapNavigator
         If _interrupted IsNot Nothing AndAlso _interrupted() Then
             _farmGap.Hold(True)
             _spawnCandidate = Nothing
-            _farmNotice.Text = "Recording is waiting for this character's game window."
+            _farmNotice.Text = "Recording paused during login, a freeze or a disconnect. Waiting for the game to recover."
             SyncFarmRecorder()
             Return
         End If
@@ -432,7 +437,7 @@ Partial Friend NotInheritable Class MapNavigator
         Dim last = _farmDraft.Last()
         If Not readable OrElse sample.MapName <> _farmMap Then
             _farmGap.Hold(fresh AndAlso RecordingNeedsConfirmation(sample, _farmMap, _farmOwner), If(fresh, sample.CapturedAt, 0L))
-            _farmNotice.Text = $"Waiting for {_farmOwner}'s coordinates on {_farmMap}. Keep walking. Last breadcrumb at {last.X}/{last.Y}."
+            _farmNotice.Text = $"{RouteReadingWait(sample, now)} Recording is still active. Last {_farmMap} breadcrumb at {last.X}/{last.Y}."
             SyncFarmRecorder()
             Return
         End If
@@ -510,6 +515,7 @@ Partial Friend NotInheritable Class MapNavigator
             If sample.OtherPanelOpen OrElse {sample.Inventory}.Concat(sample.NoticePanels).Any(
                 Function(panel) panel.IntersectsWith(toolbar) OrElse panel.IntersectsWith(footer)) Then
                 _mapRequestSampleAt = Nothing
+                sample.MapWait = "A panel covers the last map position. Move it away so the bot can check whether the map is open."
                 Return
             End If
         End If
@@ -522,6 +528,9 @@ Partial Friend NotInheritable Class MapNavigator
             _sampledMapLayout = layout
             _mapRequestSampleAt = sample.CapturedAt
             _nextIdleMapCheck = 0
+            If open AndAlso layout <> GameMapLayout.Expanded AndAlso Not sample.CompactRouteConfirmed Then
+                sample.MapWait = $"Checking the {layout.ToString().ToLowerInvariant()} map (1/2) before pressing M."
+            End If
             Return
         End If
         If sample.CapturedAt <= _mapRequestSampleAt.Value Then Return
@@ -548,32 +557,35 @@ Partial Friend NotInheritable Class MapNavigator
         _mapCleanupPending = True
         ' A pending farm return needs the map back after an exposed step.
         ' Retry only the map key, at the existing delay, on a clear living HUD.
-        If _mapPressesWithoutChange > 0 AndAlso now - _mapRequestedAt.GetValueOrDefault() < MapTransitionRetryMs Then Return
+        Dim retryMs = MapTransitionRetryMs - (now - _mapRequestedAt.GetValueOrDefault())
+        If _mapPressesWithoutChange > 0 AndAlso retryMs > 0 Then
+            sample.MapWait = $"Sent M. Map still {layout.ToString().ToLowerInvariant()}. Rechecking in {Math.Ceiling(retryMs / 1000.0)}s."
+            Return
+        End If
         If _mapPressesWithoutChange >= 2 Then
             If Not open OrElse _roadSteering Is Nothing OrElse _returnState.Phase <> RespawnPhase.Walking OrElse
                 RecordingOwner(sample) <> _roadSteering.Owner OrElse sample.Hp.GetValueOrDefault() <= 0 OrElse
-                sample.OtherPanelOpen OrElse Not sample.Inventory.IsEmpty OrElse Not CanDragMap() Then Return
+                sample.OtherPanelOpen OrElse Not sample.Inventory.IsEmpty OrElse Not CanDragMap() Then
+                sample.MapWait = "Map unchanged after two M presses. Close any panels and open the full map with M."
+                Return
+            End If
         End If
         If SendGameMapRequest() Then
+            sample.MapWait = If(layout = GameMapLayout.Hidden, "Pressed M to open the map.", "Pressed M to expand the map and verify its name.")
             _sentFromLayout = layout
             _mapRequestedAt = now
             _mapPressesWithoutChange = Math.Min(2, _mapPressesWithoutChange + 1)
             If _farmRecording AndAlso _farmDraft Is Nothing AndAlso Not _firstSpawnMapRequestAt.HasValue Then _firstSpawnMapRequestAt = now
+        ElseIf open Then
+            Dim reason = If(_modifierPressed(), ReleaseModifiers, WindowWait())
+            sample.MapWait = "Could not press M. " & If(reason <> "", reason, "Open the full map with M.")
         End If
     End Sub
 
     Private Sub ObserveFarmSpawn(sample As NavigationReading, now As Long, readable As Boolean)
         If Not readable Then
             _spawnCandidate = Nothing
-            If sample.CompactMapVisible Then
-                _farmNotice.Text = "Opening the full map with M to verify the spawn coordinates."
-            ElseIf MapPanelVisible Then
-                _farmNotice.Text = "Map detected. Uncover the map label and X/Y. For a new map, use Learn map."
-            ElseIf _sentFromLayout.HasValue Then
-                _farmNotice.Text = "Map requested. Stand still and keep the map coordinates visible."
-            Else
-                _farmNotice.Text = $"Looking for map coordinates. {BotName} opens the map with M when it sees the character."
-            End If
+            _farmNotice.Text = "Verifying spawn for recording. " & RouteReadingWait(sample, now)
             SyncFarmRecorder()
             Return
         End If
@@ -602,6 +614,8 @@ Partial Friend NotInheritable Class MapNavigator
             _farmGap.Reset()
             UpdateFarmTrail()
             _farmNotice.Text = $"Recording from {sample.MapName} {position.X}/{position.Y}. Walk to the farming area with the map open, then choose Save farming route."
+        Else
+            _farmNotice.Text = $"Checking {sample.MapName} spawn at {position.X}/{position.Y} (1/2). Stand still for a second reading."
         End If
         _spawnCandidate = position
         _farmMap = sample.MapName

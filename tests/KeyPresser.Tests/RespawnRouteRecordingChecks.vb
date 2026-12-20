@@ -538,6 +538,7 @@ Partial Friend Module RespawnRouteRecordingChecks
             GetType(MapNavigator).GetField("_farmStartedAt", Members).SetValue(nav, started)
             ObserveMap(nav, started, Nothing)
             ObserveMap(nav, started + 2100, spawn)
+            check(nav.RespawnRecordingNotice.Contains("1/2"), "The recorder explains why the character must stand still at spawn")
             ObserveMap(nav, started + 2400, spawn)
             check(trail.Recording AndAlso trail.BreadcrumbCount = 1 AndAlso trail.LastBreadcrumb.GetValueOrDefault() = spawn,
                   "The armed recorder automatically starts when its native coordinates become readable")
@@ -591,6 +592,8 @@ Partial Friend Module RespawnRouteRecordingChecks
             Dim resumed As New Point(220, 175), farther As New Point(223, 175)
             ObserveMap(nav, started + 10400, resumed, mapName:="Jina")
             ObserveMap(nav, started + 10800, resumed, mapName:="Jina")
+            check(nav.RespawnRecordingNotice.Contains("Found Jina") AndAlso nav.RespawnRecordingNotice.Contains("Mandara"),
+                  "A recording hold identifies the unexpected and required maps")
             ObserveMap(nav, started + 11200, resumed, character:="OtherCharacter")
             ObserveMap(nav, started + 11600, resumed, character:="OtherCharacter")
             check(trail.BreadcrumbCount = 2 AndAlso nav.RecordingRespawnRoute AndAlso Not nav.CanFinishRespawnRoute,
@@ -917,6 +920,8 @@ Partial Friend Module RespawnRouteRecordingChecks
         check(waiting AndAlso targets.GetValue(nav) IsNot Nothing AndAlso game.View = MapView.Expanded AndAlso
               game.MapKeyMessages.Count = openKeys AndAlso game.GroundClickCount = walkClicks,
               "More than eight seconds without X/Y keeps the manual route and large map open without another M or movement")
+        check(notice.Text.Contains("X/Y") AndAlso notice.Text.Contains("Waypoint 1/1") AndAlso notice.Text.Contains($"{spawn.X + 8} / {spawn.Y}"),
+              "A manual route with covered coordinates shows the X/Y hold and its pending destination")
         Dim reading = DirectCast(GetType(MapNavigator).GetField("_reading", Members).GetValue(nav), Label)
         check(reading.Text.Contains("Waiting for Mandara") AndAlso reading.Text.Contains($"Destination {spawn.X + 8} / {spawn.Y}"),
               "The missing-coordinate display keeps the expected map and real destination visible")

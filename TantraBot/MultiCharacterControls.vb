@@ -29,12 +29,12 @@ Partial Public Class SimpleKeyPresserForm
         tabs.Padding = New System.Drawing.Point(6, 4)
         _statistics = New SessionStatistics()
         _livePage = New LivePreviewPage(AddressOf ActivateGame, AddressOf QueueSettingsSave)
-        _livePage.PointerBusy = Function(slot) If(_sessions.GetValueOrDefault(slot)?._manaDragActive, False)
+        _livePage.PointerBusy = Function(slot) If(_sessions.GetValueOrDefault(slot)?._potionDragActive, False)
         _previewOroSummary = AddOroSummary(_livePage)
         AddHandler _livePage.TargetSelectionChanged,
             Sub(slot)
                 Dim game = _sessions.GetValueOrDefault(slot)
-                If game IsNot Nothing AndAlso game._running AndAlso game.MobFilterActive Then game.MobSelectionChanged(Environment.TickCount64)
+                If game IsNot Nothing AndAlso game._running AndAlso (game.MobFilterActive OrElse game.MobLootActive) Then game.MobSelectionChanged(Environment.TickCount64)
             End Sub
         _sessionPage = New SessionPage(_statistics)
         tabs.TabPages.AddRange({BuildDashboardTab(), _livePage, _sessionPage})

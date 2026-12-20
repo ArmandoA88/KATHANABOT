@@ -1,11 +1,14 @@
 Imports System.Drawing
 Imports System.IO
+Imports System.Reflection
 Imports System.Windows.Forms
 Imports TantraBot
+Imports Totals = TantraBot.SessionStatistics.Totals
 
 Friend Module SessionStatisticsChecks
     Friend Sub Run(check As Action(Of Boolean, String))
         CheckIdentities(check)
+        CheckSorting(check)
         Dim stats As New SessionStatistics()
         Dim first As New GameOverview With {.Slot = 1, .Name = "River", .Running = True,
             .Window = New LauncherWindowNumbering.NumberedLauncher With {.Pid = 100, .Started = 1}}
@@ -103,6 +106,134 @@ Friend Module SessionStatisticsChecks
         stats.Record(1, "Sky", SessionEvent.Crashed)
         check(stats.Characters.Count() = 2 AndAlso river.Name = "River" AndAlso river.Crashes = 0 AndAlso
               stats.History.Last().Character Is river, "A previously verified character cannot be mistaken for a temporary nickname")
+    End Sub
+
+    Private Sub CheckSorting(check As Action(Of Boolean, String))
+        Dim stats As New SessionStatistics()
+        stats.Record(1, "Brook", SessionEvent.Disconnected, "Cove")
+        stats.Record(3, "Dale", SessionEvent.ReturnCompleted, "Hill")
+        stats.Record(4, "Ash", SessionEvent.Note, "Gate")
+        stats.Record(2, "Cedar", SessionEvent.Death, "Arch")
+        ' Cross a year boundary so sorting the displayed month and day gives the wrong order.
+        For i = 0 To stats.History.Count - 1
+            stats.History(i).At = New DateTime(2026, 1, 1, 0, 0, 1).AddSeconds(-i)
+        Next
+        Dim brook = stats.Characters.Single(Function(row) row.Name = "Brook")
+        Dim cedar = stats.Characters.Single(Function(row) row.Name = "Cedar")
+        Dim dale = stats.Characters.Single(Function(row) row.Name = "Dale")
+        Dim ash = stats.Characters.Single(Function(row) row.Name = "Ash")
+        Dim byName = {ash, brook, cedar, dale}
+        Using host As New UserControl With {.Size = New Size(1100, 660)},
+              tabs As New ModernTabControl With {.Dock = DockStyle.Fill}, page As New SessionPage(stats)
+            tabs.TabPages.Add(page)
+            host.Controls.Add(tabs)
+            host.CreateControl()
+            host.PerformLayout()
+            page.RefreshStatistics()
+            Dim body = DirectCast(page.Controls(0), TableLayoutPanel)
+            Dim rows = DirectCast(body.GetControlFromPosition(0, 1), DataGridView)
+            Dim events = DirectCast(body.GetControlFromPosition(0, 4), DataGridView)
+            Dim filter = body.GetControlFromPosition(0, 0).Controls.OfType(Of ComboBox)().Single()
+            CheckOrder(check, events, "Local time", SortOrder.Descending, {cedar, ash, dale, brook})
+            CheckSort(check, rows, "Character", SortOrder.Ascending, byName)
+            CheckMetric(check, page, rows, "Farming", {ash, cedar, dale, brook}, Sub(r, n) r.FarmingMs = n * 3600000)
+            CheckMetric(check, page, rows, "Recovery", {dale, brook, cedar, ash}, Sub(r, n) r.RecoveringMs = n * 3600000)
+            CheckMetric(check, page, rows, "EXP gain", {cedar, ash, brook}, Sub(r, n) r.Experience = n, missing:=dale)
+            CheckMetric(check, page, rows, "Oro earned", {brook, dale, ash}, Sub(r, n) r.OroEarned = n * 10D, missing:=cedar)
+            CheckMetric(check, page, rows, "Potions", {brook, ash, dale, cedar}, Sub(r, n) r.Potions = n)
+            CheckMetric(check, page, rows, "Deaths", {ash, dale, brook, cedar}, Sub(r, n) r.Deaths = n)
+            ash.ReturnsCompleted = 2
+            ash.ReturnsStarted = 20
+            brook.ReturnsCompleted = 2
+            brook.ReturnsStarted = 3
+            cedar.ReturnsCompleted = 10
+            cedar.ReturnsStarted = 10
+            dale.ReturnsStarted = 1
+            page.RefreshStatistics()
+            CheckSort(check, rows, "Returns", SortOrder.Descending, {dale, brook, ash, cedar})
+            CheckMetric(check, page, rows, "Failed", {dale, cedar, ash, brook}, Sub(r, n) r.ReturnsFailed = n)
+            CheckMetric(check, page, rows, "Disconnects", {brook, cedar, ash, dale}, Sub(r, n) r.Disconnects = n)
+            CheckMetric(check, page, rows, "Crashes", {cedar, ash, brook, dale}, Sub(r, n) r.Crashes = n)
+
+            ' No history version change here. Each click must invalidate the cached event order.
+            CheckSort(check, events, "Local time", SortOrder.Ascending, {brook, dale, ash, cedar})
+            CheckSort(check, events, "Character", SortOrder.Ascending, byName)
+            CheckSort(check, events, "Event", SortOrder.Ascending, {ash, cedar, brook, dale})
+            CheckSort(check, events, "Details", SortOrder.Ascending, {cedar, brook, ash, dale})
+            host.Width = 730
+            host.PerformLayout()
+            rows.CurrentCell = rows.Rows(0).Cells(0)
+            rows.HorizontalScrollingOffset = 100
+            Dim offset = rows.HorizontalScrollingOffset
+            cedar.Crashes = 150
+            page.RefreshStatistics()
+            CheckOrder(check, rows, "Crashes", SortOrder.Ascending, {ash, brook, dale, cedar})
+            check(CStr(rows.CurrentCell.Value) = cedar.ToString(), "The selected character follows its live counter to a new row")
+            check(offset > 0 AndAlso rows.HorizontalScrollingOffset = offset, "A live reordering keeps the same columns in view in a narrow window")
+
+            filter.SelectedItem = ash
+            stats.Record(4, "Ash", SessionEvent.Note, "Delta")
+            stats.Record(5, "Elm", SessionEvent.Note, "Bridge")
+            Dim elm = stats.Characters.Last()
+            elm.Crashes = 50
+            page.RefreshStatistics()
+            check(filter.SelectedItem Is ash AndAlso rows.RowCount = 1 AndAlso events.RowCount = 2 AndAlso
+                  CStr(events.Rows(0).Cells(3).Value) = "Gate" AndAlso CStr(events.Rows(1).Cells(3).Value) = "Delta",
+                  "Adding a character and a newer event preserves the selected character and sorted details")
+            filter.SelectedIndex = 0
+            CheckOrder(check, rows, "Crashes", SortOrder.Ascending, {ash, elm, brook, dale, cedar})
+            CheckOrder(check, events, "Details", SortOrder.Descending, {dale, ash, ash, brook, elm, cedar})
+            For n = 1 To 30
+                stats.Record(5, "Elm", SessionEvent.Note, $"Travel {n:00}")
+            Next
+            page.RefreshStatistics()
+            events.FirstDisplayedScrollingRowIndex = 5
+            Dim anchor = events.Rows(5).Tag
+            stats.Record(1, "Brook", SessionEvent.Note, "Zone")
+            page.RefreshStatistics()
+            check(events.Rows(events.FirstDisplayedScrollingRowIndex).Tag Is anchor,
+                  "New activity keeps the same event at the top while reading sorted history")
+            stats.Reset()
+            page.RefreshStatistics()
+            check(rows.RowCount = 0 AndAlso events.RowCount = 0, "Session reset clears both sorted tables")
+        End Using
+    End Sub
+
+    Private Sub CheckMetric(check As Action(Of Boolean, String), page As SessionPage, grid As DataGridView,
+                            title As String, ascending As Totals(), assign As Action(Of Totals, Long),
+                            Optional missing As Totals = Nothing)
+        ' Include measured zero, two digits and three digits to distinguish typed values from display strings.
+        Dim values = {0L, 20L, 100L, 101L}
+        For i = 0 To ascending.Length - 1
+            assign(ascending(i), values(i))
+        Next
+        page.RefreshStatistics()
+        CheckSort(check, grid, title, SortOrder.Descending, ascending, missing)
+    End Sub
+
+    Private Sub CheckSort(check As Action(Of Boolean, String), grid As DataGridView, title As String,
+                          first As SortOrder, ascending As Totals(), Optional missing As Totals = Nothing)
+        Dim column = grid.Columns.Cast(Of DataGridViewColumn)().Single(Function(c) c.HeaderText = title)
+        Dim click = GetType(DataGridView).GetMethod("OnColumnHeaderMouseClick", BindingFlags.Instance Or BindingFlags.NonPublic)
+        For Each direction In {first, If(first = SortOrder.Ascending, SortOrder.Descending, SortOrder.Ascending)}
+            Dim mouse As New MouseEventArgs(MouseButtons.Left, 1, 4, 4, 0)
+            click.Invoke(grid, {New DataGridViewCellMouseEventArgs(column.Index, -1, 4, 4, mouse)})
+            Dim expected As IEnumerable(Of Totals) = ascending
+            If direction = SortOrder.Descending Then expected = expected.Reverse()
+            If missing IsNot Nothing Then expected = expected.Append(missing)
+            CheckOrder(check, grid, title, direction, expected)
+        Next
+    End Sub
+
+    Private Sub CheckOrder(check As Action(Of Boolean, String), grid As DataGridView, title As String,
+                           direction As SortOrder, expected As IEnumerable(Of Totals))
+        Dim columns = grid.Columns.Cast(Of DataGridViewColumn)()
+        Dim character = columns.Single(Function(c) c.HeaderText = "Character").Index
+        Dim labels = grid.Rows.Cast(Of DataGridViewRow)().Select(Function(r) CStr(r.Cells(character).Value))
+        Dim glyphs = columns.All(Function(c) c.HeaderCell.SortGlyphDirection =
+                                     If(c.HeaderText = title, direction, SortOrder.None))
+        check(glyphs AndAlso labels.SequenceEqual(expected.Select(Function(r) r.ToString())),
+              $"{grid.AccessibleName} shows the {direction} {title} order and a single matching header arrow")
     End Sub
 
     Private Sub CheckPage(stats As SessionStatistics, check As Action(Of Boolean, String))

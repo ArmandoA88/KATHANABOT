@@ -6,10 +6,12 @@ Friend Module GroundSteeringChecks
         Dim origin As New Point(100, 100), target As New Point(116, 100)
         Dim steering As New MapGroundSteering()
         Dim first = steering.Choose(origin, target, Nothing).Value
+        check(steering.StepStatus(first).Contains("new direction"), "The first ground click explains that the direction is untested")
         steering.Sent(first)
         steering.Observe(origin, origin)
         Dim second = steering.Choose(origin, target, Nothing)
         check(second.HasValue AndAlso second.Value <> first, "A stationary ground click tries another direction for that character")
+        check(steering.StepStatus(second).Contains("No movement (retry 1)"), "The next ground click explains why it retries")
         Dim tested As New HashSet(Of Point) From {first}
         While second.HasValue AndAlso tested.Add(second.Value)
             steering.Sent(second.Value)
@@ -17,8 +19,12 @@ Friend Module GroundSteeringChecks
             second = steering.Choose(origin, target, Nothing)
         End While
         check(Not second.HasValue AndAlso tested.Count <= 8, "An entirely blocked ground route stops after a bounded set of distinct clicks")
+        check(steering.StepStatus(second).Contains(tested.Count.ToString()) AndAlso steering.StepStatus(second).Contains("click"),
+              "A stopped ground route reports how many clicks failed")
 
         Dim other As New MapGroundSteering()
+        check(Not other.Choose(origin, target, Function(p) True).HasValue AndAlso other.StepStatus(Nothing).Contains("covers all"),
+              "Covered ground and an unsuccessful movement have distinct stop reasons")
         check(other.Choose(origin, target, Nothing).Value = first, "Ground calibration and stalled directions stay with their own game window")
         Dim measured As New Dictionary(Of Point, Size) From {
             {New Point(420, 405), New Size(1, 1)}, {New Point(603, 405), New Size(-2, -1)},

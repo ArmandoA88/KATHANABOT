@@ -175,6 +175,8 @@ Friend Module CoveredGroundStepChecks
                         advance()
                         check(game.Drags = 0 AndAlso game.GroundClicks = 0 AndAlso state.Phase = RespawnPhase.Walking,
                               "A held modifier suspends the covered step without consuming the pending Jina turn")
+                        check(nav.RecoveryNotice.Contains("Release Ctrl") AndAlso nav.RecoveryNotice.Contains("Waypoint"),
+                              "The suspended step names the keys to release and the pending waypoint")
                         modifierHeld = False
                     End If
                     If scenario = "alternating road" Then

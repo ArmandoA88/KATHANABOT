@@ -143,6 +143,10 @@ Partial Friend Module RespawnRouteRecordingChecks
                       NativeMethods.GetForegroundWindow() <> game.Handle,
                       $"Missing coordinates request the map once and hold movement without taking focus (phase {state.Phase}, M {game.MapKeyMessages.Count}, focus {NativeMethods.GetForegroundWindow() = game.Handle}, added walk events {game.WalkKeyMessages.Count - walkKeys})")
                 If Not requested Then Return
+                check(nav.RecoveryNotice.Contains("Sent M") AndAlso nav.RecoveryNotice.Contains("hidden") AndAlso
+                      nav.RecoveryNotice.Contains("Waypoint 1/1") AndAlso nav.RecoveryNotice.Contains("325 / 400") AndAlso
+                      CStr(formType.GetMethod("FarmReturnReminder", Members).Invoke(session, Nothing)) = nav.RecoveryNotice,
+                      "An ignored M press shows its wait and destination in the dashboard reminder and route status")
                 game.View = MapView.Expanded
                 game.ToggleMapOnKey = True
                 Dim moved = PumpUntil(windows, Function() game.WalkKeyMessages.Count >= walkKeys + 2)
@@ -154,17 +158,19 @@ Partial Friend Module RespawnRouteRecordingChecks
                 Dim edge = farm - New Size(7, 0)
                 game.SetPosition(edge)
                 Dim arrived = PumpUntil(windows, Function() state.Phase = RespawnPhase.AwaitArrival)
-                If arrived Then waitForSamples()
-                check(arrived AndAlso state.Phase = RespawnPhase.AwaitArrival AndAlso nav.BlocksCombat AndAlso game.CombatPresses = attacksAtDeath AndAlso
+                check(arrived AndAlso nav.BlocksCombat AndAlso game.CombatPresses = attacksAtDeath AndAlso
                       game.View = MapView.Expanded AndAlso game.MapKeyMessages.Count = 6,
-                      "The large map stays open at the farming coordinates while arrival and HP still need confirmation")
+                      "The large map stays open and attacks stay paused while verifying the farming area")
                 If Not arrived Then Return
-                game.Hud = healthy
+                ' Keep the respawn HUD at about 24% HP, below the saved 65% threshold.
+                Dim otherAttacks = other.CombatPresses
                 Dim resumed = PumpUntil(windows, Function() state.Phase = RespawnPhase.Monitoring AndAlso game.CombatPresses > attacksAtDeath AndAlso game.View = MapView.Hidden)
                 waitForSamples()
-                check(resumed AndAlso Not nav.BlocksCombat AndAlso Not nav.RecordingRespawnRoute AndAlso game.MapKeyMessages.Count = 8 AndAlso other.MapKeyMessages.Count = otherKeys,
-                      "Confirmed farm arrival hides the large map once and resumes only the intended character")
+                check(resumed AndAlso Not nav.BlocksCombat AndAlso Not nav.RecordingRespawnRoute AndAlso game.View = MapView.Hidden AndAlso
+                      game.MapKeyMessages.Skip(6).SequenceEqual(keyPair) AndAlso other.MapKeyMessages.Count = otherKeys AndAlso other.CombatPresses = otherAttacks,
+                      "Confirmed arrival seven units from the farm center closes the map once and resumes attacks at low HP only on the returning character")
                 If Not resumed Then Return
+                game.Hud = healthy
                 check(FindTrail(nav).AccessibleDescription.Contains($"Last verified X {edge.X}, Y {edge.Y}"),
                       "The chart retains the actual stop seven units short of the center after playback hides the map")
 
@@ -187,9 +193,15 @@ Partial Friend Module RespawnRouteRecordingChecks
                 game.SetPosition(spawn)
                 game.DeathDialog = Nothing
                 game.Hud = lowHp
+                ' As for automatic Aceptar, verify spawn separately from the camera sequence and first step.
+                Dim manualSpawn = PumpUntil(windows, Function() state.Phase = RespawnPhase.Walking)
+                check(manualSpawn AndAlso nav.BlocksCombat AndAlso game.CombatPresses = manualAttacks AndAlso
+                      game.View = MapView.Expanded, $"Manual respawn confirms the map and spawn before resuming movement ({state.Phase}, {nav.RecoveryNotice})")
+                If Not manualSpawn Then Return
                 Dim manualReturn = PumpUntil(windows, Function() nav.ReturningToFarm AndAlso game.WalkKeyMessages.Count >= keysBeforeManual + 2)
+                Dim progress = $"phase {state.Phase}, map {game.View}, zoom {game.ZoomNotches - startZoom}, movement {game.WalkKeyMessages.Count - keysBeforeManual}, {nav.RecoveryNotice}"
                 check(manualReturn AndAlso game.ZoomNotches = startZoom + 74 AndAlso other.ZoomNotches = otherZoom,
-                      "A new return after manual respawn repeats zoom only in the returning character's window")
+                      $"A new return after manual respawn repeats zoom only in the returning character's window ({progress})")
                 check(manualReturn AndAlso game.DeathClicks = clicksBeforeManual AndAlso game.CombatPresses = manualAttacks AndAlso Not nav.RecordingRespawnRoute,
                       "When the player clears the ordinary death notice, the saved route takes the first step before any combat key")
                 If manualReturn Then

@@ -67,13 +67,20 @@ Partial Friend NotInheritable Class MapNavigator
                 If _inventoryClearReads >= 2 Then
                     _inventoryRequestedAt = Nothing
                     _inventoryClearReads = 0
-                    _returnState.Notice = If(CheckingSpawn, "Checking respawn coordinates", "Returning to farming area on " & _returnState.ActiveMap)
+                    RouteStatus("Inventory closed. Rechecking the route.")
                     Return False
                 End If
             Else
                 _inventoryClearReads = 0
             End If
-            If now - _inventoryRequestedAt.Value >= 4000 Then HaltReturn("Inventory still blocks the saved return. Close Inventario and retry.")
+            Dim remaining = 4000 - (now - _inventoryRequestedAt.Value)
+            If remaining <= 0 Then
+                HaltReturn("Inventory still blocks the saved return. Close Inventario and retry.")
+            ElseIf _inventoryClearReads = 1 Then
+                RouteStatus("Inventario closed (1/2). Waiting for a second clear view.")
+            Else
+                RouteStatus($"Sent I. Waiting for Inventario to close ({Math.Ceiling(remaining / 1000.0)}s left).")
+            End If
             Return True
         End If
         If Not sample.InventoryInspected OrElse sample.Inventory.IsEmpty Then
@@ -94,6 +101,7 @@ Partial Friend NotInheritable Class MapNavigator
                     sample.CapturedAt - _blockedLandmarkAt.Value > 1500 Then
                 _blockedLandmarkAt = sample.CapturedAt
                 _blockedLandmark = hiddenLabel
+                RouteStatus("Inventario covers the map label (1/2). Checking again before closing it.")
                 Return True
             End If
             If sample.CapturedAt <= _blockedLandmarkAt.Value Then Return True
@@ -113,8 +121,8 @@ Partial Friend NotInheritable Class MapNavigator
         _inventoryRequestedAt = now
         _blockedLandmarkAt = Nothing
         _inventoryClearReads = 0
-        _returnState.Notice = "Waiting for Inventario to close before continuing the saved return."
-        _notice.Text = _returnState.Notice
+        Dim covered = If(blocksCoordinates, "X/Y", If(blocksGround, "the next click", "the map label"))
+        RouteStatus($"Inventario covers {covered}. Sent I to close it.")
         Return True
     End Function
 

@@ -25,7 +25,6 @@ Partial Friend NotInheritable Class MapNavigator
     Private _learningPrompt As Boolean
     Private ReadOnly _enableReturn As New CheckBox With {.Text = "Return after death", .AutoSize = True}
     Private ReadOnly _planLabel As New Label With {.AutoSize = True, .MaximumSize = New Size(700, 0)}
-    Private ReadOnly _resumeHp As New NumericUpDown With {.Minimum = 1, .Maximum = 100, .Width = 55}
     Private ReadOnly _spawnRadius As New NumericUpDown With {.Minimum = 1, .Maximum = 15, .Width = 48}
     Private ReadOnly _farmRadius As New NumericUpDown With {.Minimum = 1, .Maximum = 15, .Width = 48}
     Private ReadOnly _setup As New FlowLayoutPanel With {.AutoSize = True, .FlowDirection = FlowDirection.TopDown, .WrapContents = False}
@@ -146,8 +145,10 @@ Partial Friend NotInheritable Class MapNavigator
     End Sub
 
     Public Sub CombatChanged()
+        Dim wasNavigating = ReturnRecoveryActive OrElse _targets IsNot Nothing OrElse _pendingWalk
         _returnState = New RespawnState()
-        Halt("Navigation stopped.")
+        Halt(If(wasNavigating, If(_combatRunning(), "Navigation stopped because the account or respawn settings changed.",
+                                  "Navigation stopped because this account was stopped."), "Navigation stopped."))
         _setup.Enabled = Not _combatRunning()
         _useKeys.Enabled = _setup.Enabled
         _record.Enabled = _setup.Enabled
@@ -191,7 +192,7 @@ Partial Friend NotInheritable Class MapNavigator
         limits.Controls.AddRange({learn,
             New Label With {.AutoSize = True, .Text = "Spawn radius"}, _spawnRadius,
             New Label With {.AutoSize = True, .Text = "Farm radius"}, _farmRadius,
-            New Label With {.AutoSize = True, .Text = "Resume HP %"}, _resumeHp})
+            New Label With {.AutoSize = True, .Text = "Combat resumes on arrival."}})
         _setup.Controls.AddRange({mapRow, limits})
         If _sharedRoutes IsNot Nothing Then
             _setup.Controls.Add(New Label With {.AutoSize = True, .MaximumSize = New Size(660, 0), .Tag = "accent",
@@ -207,7 +208,7 @@ Partial Friend NotInheritable Class MapNavigator
             If enabled <> _returnPlan.Enabled AndAlso Not RecordingRespawnRoute AndAlso _combatRunning IsNot Nothing AndAlso _combatRunning() Then CombatChanged()
         End Sub
         AddHandler _mapChoice.SelectedIndexChanged, Sub() LoadMapFields()
-        For Each field In {_spawnRadius, _farmRadius, _resumeHp}
+        For Each field In {_spawnRadius, _farmRadius}
             AddHandler field.ValueChanged, Sub() EditPlan()
         Next
         ShowReturnPlan()
@@ -228,7 +229,8 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         If name <> EditingMap Then _mapChoice.SelectedItem = name
         If Not selected.AtSpawn(RecordingOwner(_latestReading), name, _position.Value) Then
-            _notice.Text = $"Start in the saved safe zone on {name} to follow this farming route."
+            Dim spawn = selected.Route.First()
+            _notice.Text = $"Outside the {name} spawn. Move within {selected.SpawnRadius} units of {spawn.X} / {spawn.Y}, then follow the route again."
             Return
         End If
         BeginWalk(selected.WalkingWaypoints(), UsesKeys(name), selected.Route, selected)
@@ -248,7 +250,6 @@ Partial Friend NotInheritable Class MapNavigator
             SetDestination(If(_saved.Spot.HasValue AndAlso Valid(_saved.Spot.Value), _saved.Spot.Value, MapPoint.Empty))
         End If
         _useKeys.Checked = UsesKeys(EditingMap)
-        _resumeHp.Value = Math.Clamp(selected.ResumeHp.GetValueOrDefault(_returnPlan.ResumeHp), 1, 100)
         _spawnRadius.Maximum = selected.MaxSpawnRadius(EditingMap)
         _spawnRadius.Value = Math.Clamp(selected.SpawnRadius, 1, CInt(_spawnRadius.Maximum))
         _farmRadius.Value = Math.Clamp(selected.FarmRadius, 1, 15)
@@ -263,7 +264,6 @@ Partial Friend NotInheritable Class MapNavigator
         Dim updated = previous.Copy()
         updated.FarmRadius = CInt(_farmRadius.Value)
         updated.SpawnRadius = CInt(_spawnRadius.Value)
-        updated.ResumeHp = CInt(_resumeHp.Value)
         updated.UseWasd = _useKeys.Checked
         plan.SetMap(EditingMap, updated)
         StorePlan(plan, EditingMap, preferencesOnly:=previous.SpawnRadius = updated.SpawnRadius AndAlso previous.FarmRadius = updated.FarmRadius)
@@ -518,6 +518,7 @@ Partial Friend NotInheritable Class MapNavigator
         Public CompactRouteConfirmed As Boolean
         Public HoldForResize As Boolean
         Public MoveMapOffChat As Boolean
+        Public MapWait As String = ""
         Public MapLayoutAmbiguous As Boolean
         Public ReadOnly Property RouteLayoutVerified As Boolean
             Get
@@ -676,6 +677,7 @@ Partial Friend NotInheritable Class MapNavigator
             If BlocksCombat Then HaltReturn("Return interrupted by login or disconnect.")
             Return
         End If
+        Dim stale = sample.CapturedAt > 0 AndAlso now - sample.CapturedAt > 1500
         If now - sample.CapturedAt > 1500 Then sample = New NavigationReading()
         If Not sample.Position.HasValue OrElse sample.Portal = PortalView.Blocked OrElse sample.OtherPanelOpen Then _transit?.Invalidate()
         If ReturnNeedsCoordinates AndAlso HoldForInventory(sample, now, Nothing) Then Return
@@ -686,7 +688,15 @@ Partial Friend NotInheritable Class MapNavigator
         Dim position = sample.Position
         If WaitingForWaypoint AndAlso AwaitingShambalaLanding() AndAlso sample.MapName = ShambalaRoute.MapName AndAlso
             Not ClearShambalaLanding(sample) Then position = Nothing
-        Dim action = _returnState.Observe(_returnPlan, now, sample.Character, sample.Hp, prompt, position, sample.MapName, sample.CapturedAt)
+        Dim issue = ""
+        If ReturnNeedsCoordinates AndAlso (Not position.HasValue OrElse sample.Character = "" OrElse Not sample.Hp.HasValue OrElse Not prompt.HasValue) Then
+            issue = If(stale,
+                       "The game image is stale. Waiting for a new frame.", RouteReadingWait(sample, now))
+            If WaitingForWaypoint AndAlso AwaitingShambalaLanding() AndAlso sample.Position.HasValue AndAlso Not position.HasValue Then
+                issue = $"Waiting for an unobstructed Shambala landing within {ShambalaRoute.LandingRadius} units of {ShambalaRoute.Landing.X} / {ShambalaRoute.Landing.Y}."
+            End If
+        End If
+        Dim action = _returnState.Observe(_returnPlan, now, sample.Character, sample.Hp, prompt, position, sample.MapName, sample.CapturedAt, issue)
         If previousPhase <> RespawnPhase.Paused AndAlso _returnState.Phase = RespawnPhase.Paused Then
             RaiseEvent ReturnFailed(_returnState.Notice)
         End If
@@ -706,6 +716,7 @@ Partial Friend NotInheritable Class MapNavigator
                     Not NativeMethods.PostMessage(_window.Handle, &H202, IntPtr.Zero, xy) Then
                     HaltReturn("Could not click respawn.")
                 Else
+                    RouteStatus("Clicked Aceptar. Waiting for the character to respawn.")
                     RaiseEvent RespawnRequested()
                 End If
             Case RespawnAction.StartRoute
@@ -719,7 +730,11 @@ Partial Friend NotInheritable Class MapNavigator
                 If leg.Count > 1 AndAlso (_roadSteering IsNot Nothing OrElse startsWithGap OrElse Not ReturnMap.IsManualGap(sample.Position.Value, leg(1))) Then leg.RemoveAt(0)
                 _targets = New Queue(Of MapPoint)(leg)
                 BeginPlaybackTrail(_returnState.ActiveMap, _returnState.ActiveRoute.Route, sample.Character)
-                If startsWithGap Then WatchNextWaypoint(now, reason:="Gap in the recorded path.")
+                If startsWithGap Then
+                    WatchNextWaypoint(now, reason:="Gap in the recorded path.")
+                Else
+                    RouteStatus("Spawn confirmed. Preparing the camera for the return.")
+                End If
                 RaiseEvent LivingRespawnConfirmed(sample.Character)
             Case RespawnAction.WaitForSavedSpawn
                 RaiseEvent LivingRespawnConfirmed(sample.Character)
@@ -733,17 +748,21 @@ Partial Friend NotInheritable Class MapNavigator
                 If _targets.Count = 0 Then
                     _targets = Nothing
                     _returnState.Arrived(now)
+                Else
+                    RouteStatus("Waypoint confirmed. Resuming the saved route.")
                 End If
             Case RespawnAction.OfferRecording
                 OfferRecordingAfterSpawnCheck()
                 RaiseEvent LivingRespawnConfirmed(sample.Character)
             Case RespawnAction.AdvanceRoute
                 Await Advance(sample.Position.Value, now, sample)
+            Case RespawnAction.None
+                If ReturnRecoveryActive Then RouteStatus(_returnState.Notice)
         End Select
         If _returnState.Phase = RespawnPhase.Paused Then _targets = Nothing
         If BlocksCombat Then _notice.Text = RecoveryNotice
         If previousPhase = RespawnPhase.AwaitArrival AndAlso _returnState.Phase = RespawnPhase.Monitoring Then
-            _notice.Text = "Farming area and HP confirmed. Combat resumed."
+            _notice.Text = $"Inside the {_returnState.ActiveMap} farm radius at {position.Value.X} / {position.Value.Y}. Combat resumed."
             RaiseEvent ReturnSucceeded(_returnState.ActiveMap)
             RaiseEvent FarmingAreaReached()
         End If
@@ -760,6 +779,10 @@ Partial Friend NotInheritable Class MapNavigator
     Friend Sub HoldBlockedWaypoint(reason As String, now As Long)
         If _returnState.Phase <> RespawnPhase.Walking OrElse _returnState.ActiveRoute Is Nothing OrElse
             _targets Is Nothing OrElse _targets.Count = 0 Then
+            If _targets IsNot Nothing AndAlso _targets.Count > 0 Then
+                Dim nextPoint = _targets.Peek()
+                reason &= $" Walk stopped before {nextPoint.X} / {nextPoint.Y} on {_manualMap}. Clear the path and restart the walk."
+            End If
             Halt(reason)
             Return
         End If
@@ -796,9 +819,12 @@ Partial Friend NotInheritable Class MapNavigator
         Dim afterPortal = _transit IsNot Nothing AndAlso index > points.IndexOf(ShambalaRoute.Landing)
         If afterPortal Then _transit = Nothing
         BeginPlaybackTrail(mapName, path.Route, character)
+        _waypointTotal = points.Count - If(index > 0, 1, 0)
         If origin.HasValue Then
+            If index > 0 Then _roadSteering?.SetLeg(points(index - 1), waypoint)
             If index > 0 AndAlso (ReturnMap.OnWalkingLeg(points(index - 1), waypoint, origin.Value) OrElse
                 (afterPortal AndAlso points(index - 1) = ShambalaRoute.Landing AndAlso ShambalaRoute.AtLanding(origin.Value)) OrElse
+                (TypeOf _roadSteering Is WestboundSteering AndAlso _roadSteering.CanResumeDetour(origin.Value)) OrElse
                 (index = 1 AndAlso _roadSteering IsNot Nothing AndAlso _roadSteering.InTownApproach(origin.Value))) Then
                 _recordedLegOrigin = points(index - 1)
             Else

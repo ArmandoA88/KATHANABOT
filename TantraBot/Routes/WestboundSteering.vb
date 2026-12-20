@@ -7,6 +7,7 @@ Friend MustInherit Class WestboundSteering
 
     Private ReadOnly _townTolerance As Integer
     Private ReadOnly _lateralLimit As Integer
+    Private Const MaxPassDistance As Integer = 25
     Private _followSide As Boolean
     Private _bypassUntilX As Integer?
     Private _bypassOffset As Integer
@@ -34,12 +35,18 @@ Friend MustInherit Class WestboundSteering
     End Function
 
     Friend Overrides Function Passed(current As MapPoint, target As MapPoint) As Boolean
-        Return target <> Farm AndAlso current.X <= target.X AndAlso target.X - current.X <= 25 AndAlso
+        Return target <> Farm AndAlso current.X <= target.X AndAlso target.X - current.X <= MaxPassDistance AndAlso
             Math.Abs(current.Y - RoadY(current.X)) <= 6
     End Function
 
     Friend Overrides Function NearRoute(p As MapPoint) As Boolean
         Return p.X >= Farm.X - 16 AndAlso p.X <= Spawn.X + 16 AndAlso Math.Abs(p.Y - RoadY(p.X)) <= 24
+    End Function
+
+    Protected Overrides Function NeedsRejoin(p As MapPoint) As Boolean
+        ' Start turning back before a single stride would leave the corridor.
+        Return Not NearRoute(p) OrElse LegTarget.X - p.X > MaxPassDistance OrElse (Not InTownApproach(p) AndAlso
+            (Math.Abs(p.Y - RoadY(p.X)) >= 18 OrElse p.X > Spawn.X + 10 OrElse p.X < Farm.X - 10))
     End Function
 
     Friend Overrides ReadOnly Property Recovering As Boolean
@@ -66,6 +73,12 @@ Friend MustInherit Class WestboundSteering
     End Function
 
     Friend Overrides Sub Observe(previous As MapPoint, current As MapPoint, Optional moving As Boolean = False)
+        If ReturningToRoad Then
+            _followSide = False
+            _bypassUntilX = Nothing
+            MyBase.Observe(previous, current, moving)
+            Return
+        End If
         If current <> previous AndAlso Math.Abs(previous.Y - RoadY(previous.X)) <= 3 AndAlso _stalls = 0 Then _lastClear = previous
         If _bypassUntilX.HasValue Then
             If current.X <= _bypassUntilX.Value Then _bypassUntilX = Nothing
@@ -88,23 +101,23 @@ Friend MustInherit Class WestboundSteering
         _bypassUntilX = Nothing
     End Sub
 
-    Protected Overrides Function GroundChoices(current As MapPoint, mapPanel As Rectangle, hud As Rectangle) As List(Of MapPoint)
+    Protected Overrides Function GroundChoices(current As MapPoint, mapPanel As Rectangle, hud As Rectangle) As List(Of (Click As MapPoint, Action As String))
         Dim remainingX = current.X - Farm.X
         Dim center = RoadY(current.X)
-        Dim choices As New List(Of MapPoint)
+        Dim choices As New List(Of (Click As MapPoint, Action As String))
         If Not CameraMeasured AndAlso (InTownApproach(current) OrElse _round > 0) Then
             ' Start with a short click beside the character. Both known spawn
             ' camera views can use this strip beside the right-hand map.
             If _round > 0 Then
                 Dim probes As MapPoint() = {New MapPoint(499, 293), New MapPoint(635, 387), New MapPoint(480, 531), New MapPoint(414, 429)}
-                choices.Add(probes(_round - 1))
+                choices.Add((probes(_round - 1), CameraProbe))
             End If
             Dim initial = TownProbe(current.Y - center)
-            If initial.HasValue Then choices.Add(initial.Value)
-            choices.Add(If(current.Y - center >= 6, New MapPoint(420, 365), New MapPoint(438, 441)))
-            choices.Add(New MapPoint(478, 466))
-            choices.Add(New MapPoint(499, 293))
-            choices.Add(New MapPoint(635, 387))
+            If initial.HasValue Then choices.Add((initial.Value, CameraProbe))
+            choices.Add((If(current.Y - center >= 6, New MapPoint(420, 365), New MapPoint(438, 441)), CameraProbe))
+            choices.Add((New MapPoint(478, 466), CameraProbe))
+            choices.Add((New MapPoint(499, 293), CameraProbe))
+            choices.Add((New MapPoint(635, 387), CameraProbe))
         End If
         ' Leave room for the last click below the map instead of taking a
         ' full stride and ending up with only one or two units to travel.
@@ -124,22 +137,22 @@ Friend MustInherit Class WestboundSteering
             ' Return to the road before traveling farther along the wrong side
             ' of a building. Back up on a diagonal if the direct path is blocked.
             For Each advance In {0, -3, 3, -5, 5}
-                choices.Add(Ground(advance, Math.Clamp(rejoin, -6, 6)))
+                choices.Add((Ground(advance, Math.Clamp(rejoin, -6, 6)), "Rejoining the road"))
             Next
         End If
         If _bypassUntilX.HasValue Then
             Dim across = Math.Clamp(center + _bypassOffset - current.Y, -6, 6)
-            If Math.Abs(across) >= 2 AndAlso Not _followSide Then choices.Add(Ground(0, across))
+            If Math.Abs(across) >= 2 AndAlso Not _followSide Then choices.Add((Ground(0, across), "Stepping aside"))
             For Each stride In {8, 6, 4}
-                choices.Add(Ground(stride, Math.Clamp(RoadY(current.X - stride) + _bypassOffset - current.Y, -6, 6)))
+                choices.Add((Ground(stride, Math.Clamp(RoadY(current.X - stride) + _bypassOffset - current.Y, -6, 6)), "Following the detour"))
             Next
         ElseIf _stalls >= 3 AndAlso remainingX > 10 Then
             If _lastClear.HasValue AndAlso _lastClear.Value.X > current.X AndAlso _lastClear.Value.X - current.X <= 12 Then
-                choices.Add(Ground(Math.Max(-6, current.X - _lastClear.Value.X), Math.Clamp(_lastClear.Value.Y - current.Y, -4, 4)))
+                choices.Add((Ground(Math.Max(-6, current.X - _lastClear.Value.X), Math.Clamp(_lastClear.Value.Y - current.Y, -4, 4)), "Returning to clear ground"))
             End If
             If current.X <= Spawn.X + 2 Then
                 For Each offset In {0, side * 2, -side * 2}
-                    choices.Add(Ground(-4, offset))
+                    choices.Add((Ground(-4, offset), "Backing up"))
                 Next
             End If
         End If
@@ -147,14 +160,14 @@ Friend MustInherit Class WestboundSteering
         ' Try an angle, then step completely aside before continuing forward.
         If _stalls > 0 AndAlso Not _followSide AndAlso remainingX > 10 Then
             If Math.Abs(lateral) >= 3 Then
-                choices.Add(Ground(8, 0))
-                choices.Add(Ground(6, 0))
+                choices.Add((Ground(8, 0), "Trying a straight step"))
+                choices.Add((Ground(6, 0), "Trying a shorter step"))
             Else
                 Dim shoulder = Math.Min(4, width)
                 For Each stride In {6, 0}
                     For Each direction In {side, -side}
                         Dim shift = RoadY(current.X - stride) + shoulder * direction - current.Y
-                        If shift <> 0 Then choices.Add(Ground(stride, shift))
+                        If shift <> 0 Then choices.Add((Ground(stride, shift), "Trying a sidestep"))
                     Next
                 Next
             End If
@@ -163,11 +176,11 @@ Friend MustInherit Class WestboundSteering
             ' Recover sideways first. Continue even if the first correction
             ' is blocked by an NPC, with bounded alternatives toward the road.
             For Each advance In {5, 2, 0, -2}
-                choices.Add(Ground(advance, lateral))
+                choices.Add((Ground(advance, lateral), "Rejoining the road"))
             Next
         End If
-        choices.Add(Ground(west, lateral))
-        If remainingX > 10 Then choices.Add(Ground(6, lateral))
+        choices.Add((Ground(west, lateral), If(remainingX <= 10, "Approaching the farm", "Following the road")))
+        If remainingX > 10 Then choices.Add((Ground(6, lateral), "Trying another stride"))
         ' If the panel covers a short correction, approach again from the
         ' exposed side with enough room for a full stride to the farm.
         If remainingX <= 10 Then
@@ -175,7 +188,7 @@ Friend MustInherit Class WestboundSteering
                 Dim back = Math.Max(-8, remainingX - 8)
                 Dim shift = Math.Clamp(Farm.Y + offset - current.Y, -4, 4)
                 Dim finish = Ground(remainingX - back, Farm.Y - current.Y - shift)
-                If Not mapPanel.Contains(finish) AndAlso Not hud.Contains(finish) Then choices.Add(Ground(back, shift))
+                If Not mapPanel.Contains(finish) AndAlso Not hud.Contains(finish) Then choices.Add((Ground(back, shift), "Adjusting the farm approach"))
             Next
         End If
         ' Try both shoulders, then a short sideways or backing step to get
@@ -185,7 +198,7 @@ Friend MustInherit Class WestboundSteering
                 For Each direction In {side, -side}
                     Dim shift = direction * offset
                     If Math.Abs(current.Y + shift - RoadY(current.X - stride)) > width OrElse current.X - stride < Farm.X - 4 Then Continue For
-                    choices.Add(Ground(stride, shift))
+                    choices.Add((Ground(stride, shift), If(stride < 0, "Backing up", "Trying a sidestep")))
                 Next
             Next
         Next
@@ -194,7 +207,7 @@ Friend MustInherit Class WestboundSteering
         If Recovering Then
             For i = 0 To 7
                 Dim angle = i * Math.PI / 4 + _round * Math.PI / 12
-                choices.Add(New MapPoint(512 + CInt(100 * Math.Cos(angle)), 397 + CInt(100 * Math.Sin(angle))))
+                choices.Add((New MapPoint(512 + CInt(100 * Math.Cos(angle)), 397 + CInt(100 * Math.Sin(angle))), "Trying a new direction"))
             Next
         End If
         Return choices

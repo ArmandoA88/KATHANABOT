@@ -48,9 +48,16 @@ For automatic healing and mana, select **Auto heal / mana**:
 
 The detector checks about five times per second. Three readings below the start threshold trigger recovery. The key repeats at its cooldown until the bar reaches the recovery target. Keys assigned to enabled recovery rules are excluded from unconditional repeating. If both checks share a key, one successful send starts both cooldowns.
 
-**Refill mana slot 10 automatically** is optional. Stop the numbered game tab, enable **Mana / blue bar** with key **0**, then open **Mana refill…**, check **Auto refill mana slot 10** and save. Start that tab again. **Match to tabs… → Mana** also copies the refill settings. This feature uses the 1024×768 game client with the numbered skill bar on the left. Keep the game unminimized and the inventory grid and character name unobstructed.
+**Automatic potion refill** is optional. Stop the numbered tab and open **Auto heal / mana**. Configure either or both refills, save and start the tab again.
 
-The bot checks every 10 seconds by default and checks sooner after repeated mana key presses without a detected increase. Three readings must show an empty slot. The bot can open inventory with **I**, find the upright blue bottle in either visible inventory grid, drag it to **10** and verify the result. It leaves other shortcuts alone and closes the inventory only if it opened it. The Dashboard shows a warning if no matching bottle is visible or the attempt limit is reached. After three failed drags by default, replace the bottle manually or stop and start that tab to retry.
+- **HP refill…** recognizes red HP potions. Select the enabled rule that uses your potion, **Critical health** by default or **Health**, then check **Auto refill the selected slot with red HP potions**. The dialog shows the key for each rule. Choose the potion shortcut even if the other rule uses a healing skill. HP refill supports number-row keys **1–9**.
+- **Mana refill…** recognizes blue potions, including **400 and 800 mana**. Enable **Mana / blue bar** with key **0**, then check **Auto refill mana slot 10**.
+
+Each refill checks every 10 seconds by default and checks sooner after repeated potion presses without a detected increase. Keep the 1024×768 game unminimized with the numbered skill bar on the left. Leave the character name, shortcut and inventory grids unobstructed and close other in-game panels.
+
+The bot requires three empty shortcut readings and two matching readings of the same bottle shape in the same inventory cell. It can open inventory with **I** and takes the first matching potion by row, checking the main grid before the extra grid. It verifies the drop, leaves occupied shortcuts alone and can close inventory if it opened it. HP and mana take turns using the inventory. They have separate intervals, inventory options and retry limits.
+
+The Dashboard warns about occupied shortcuts, missing potions and failed refills. After three failed drags by default, replace the potion manually or stop and start that tab to retry. **Match to tabs…** copies HP refill with its selected health rule and mana refill with **Mana**.
 
 With **Send keys in the background** enabled, auto heal and mana keep checking while you use another app, even when it fully covers the game. MANCO-BOT reads visible points directly. For covered points it samples the selected window through Windows Graphics Capture. Both bars share one capture session, and the game keeps its focus state. Leave the game open and unminimized. If the game stops providing readable frames, the affected checks wait until frames resume. Background window capture requires Windows 10 version 1903 or later.
 
@@ -80,6 +87,12 @@ Enable **E** under **Repeat keys**. When an attack is due against a confirmed bl
 
 The tab shows the current target and what MANCO-BOT is doing. While a name filter is active, it holds attack keys when a target is blocked or unreadable and verifies the target again after selecting another. Each character keeps its own lists and toggle setting.
 
+### Pick up loot when a mob dies
+
+In the character’s **Mob targets** tab, turn on **Press F when a mob dies (overrides timed F)**. This option starts off and works with either targeting mode, even with both lists disabled. You can switch it during combat. It takes over the timed **F** repeat while enabled and restores the saved interval when turned off. You can leave F unchecked under **Repeat keys**.
+
+MANCO-BOT watches the red strip below the mob’s name, under your mana bar. It sends **F** once when a living target’s strip empties. If the game clears the name at the same time, the bot also requires a recent drop in HP or two readings at 20% HP or less. A covered panel, stale capture or target switch with E cancels the previous evidence. The tab shows the estimated mob HP and briefly reports **Sent F** with the target’s name. This confirms a key press. The game determines what you pick up.
+
 ### Record the walk from respawn to the farming area
 
 Open the character’s numbered tab and select **Farm route**. From **General → Dashboard**, you can also select the character’s row and click **Farm route**. Every character already has the same Mandara, Jina, and Shambala routes. Record a walk only to add or replace a path.
@@ -92,7 +105,9 @@ Open the character’s numbered tab and select **Farm route**. From **General �
 
 ### Follow a saved route after death
 
-Turn on **Return after death** at the top of each character’s **Farm route** tab. All characters have access to the same paths, even with this switch off. Combat pauses when MANCO-BOT confirms the death notice. **Profile → Auto-respawn on death** controls who clicks **Aceptar**. Whether you click it or MANCO-BOT does, MANCO-BOT opens the map if needed, verifies the living character at the saved spawn, and follows that map’s route. It resumes combat after confirming arrival in the farming area and the configured **Resume HP %**. A saved return takes priority over recording a new route. To record a replacement walk, disable **Return after death** before the next death.
+The status bar at the top of **Farm route** stays visible while you scroll. On manual and automatic walks it shows the current action, the next waypoint and how far away it is. A wait shows what has to change before movement resumes. For example, **1/2** means one reading passed and the bot needs a second confirmation. **No movement** means X/Y stayed the same after a step. The retry count and next action show whether the bot is still trying to get around an obstacle. At the farm, the bar shows current HP and arrival confirmation progress, then reports when combat resumes.
+
+Turn on **Return after death** at the top of each character’s **Farm route** tab. All characters have access to the same paths, even with this switch off. Combat pauses when MANCO-BOT confirms the death notice. **Profile → Auto-respawn on death** controls who clicks **Aceptar**. Whether you click it or MANCO-BOT does, MANCO-BOT opens the map if needed, verifies the living character at the saved spawn, and follows that map’s route. It resumes combat and automatic healing as soon as it confirms arrival in the farming area. A saved return takes priority over recording a new route. To record a replacement walk, disable **Return after death** before the next death.
 
 - For a manual return, stop that character’s bot and click **Follow saved farm route**. MANCO-BOT reads the character’s current map and selects its route automatically, even when the editor shows another map. Both manual and automatic returns recognize the alternate Mandara spawn near 494/190.
 - Use the map dropdown to inspect **Spawn radius** and **Farm radius**. If the character respawns elsewhere on the same map, the dashboard shows the saved starting coordinates. Walk into that radius and stop briefly. MANCO-BOT verifies the position and starts the saved route automatically.
@@ -100,8 +115,9 @@ Turn on **Return after death** at the top of each character’s **Farm route** t
 - For a custom death dialog, use **Learn death prompt…** while the bot is stopped. Mark the death message and then the respawn button on the frozen preview.
 - The cyan line shows the saved route. A yellow line traces the character's actual X/Y as it walks. A break in the yellow line marks a stretch where MANCO-BOT could not verify the coordinates.
 - If the large map puts X/Y over chat, MANCO-BOT uses **M** to switch to the small map. It waits for each map change and resumes the same waypoint only after reading fresh coordinates. If it needs the large map again and chat still covers X/Y, it tries moving the map to the right. The large map verifies spawn, the Shambala portal and landing, and arrival at the farm.
-- Manual and automatic farm walks stop inside **Farm radius**, a circle centered on the final saved X/Y. The default radius is **7 coordinate units**, including the boundary. For example, Jina’s 193/819 farm includes 200/819. After a respawn, MANCO-BOT waits for two fresh readings inside the circle with HP at or above **Resume HP %** before hiding the map and restarting combat. **Stop** or **F10** cancels recovery.
-- If terrain blocks the walk, the dashboard shows the saved waypoint to rejoin. Move the character to that point and stand still briefly. MANCO-BOT continues the remaining route and keeps attacks paused through the farming-area and HP checks.
+- Manual and automatic farm walks stop inside **Farm radius**, a circle centered on the final saved X/Y. The default radius is **7 coordinate units**, including the boundary. For example, Jina’s 193/819 farm includes both 196/819 and 200/819. After a respawn, two fresh readings must show the same living character inside the circle on the correct map with no death prompt. MANCO-BOT then hides the map and resumes hunting even at 1% HP. If the display is unreadable, confirmation restarts when the readings return. **Stop** or **F10** cancels recovery.
+- On the included Jina, Mandara and Shambala roads, a nearby detour triggers short steps back toward the current section of the saved road. The status bar shows the return coordinates, distance and retry count. If a step leads farther away, the bot tries to reverse it. If blocked, it tries alternate angles and keeps the pending waypoint until the character rejoins the route.
+- If the character is too far from the current road, follow the coordinates in the status bar. For a manual waypoint hold, move to the indicated point and stand still for two matching readings. Attacks stay paused until the bot confirms arrival.
 
 **Route camera.** Before the first step of each manual walk, automatic return or restored route, MANCO-BOT holds the right mouse button and drags straight down in that character’s game window. On farm routes it then scrolls in toward the closest view and backs out five wheel notches. It waits for fresh coordinates before moving. Camera setup runs once per walk, including for WASD routes. If panels block the drag, move them aside. Recording a route leaves the camera alone.
 
@@ -111,18 +127,18 @@ For other walks, **Save this spot** saves a destination, **Go to X/Y** walks the
 
 ### Shared farm routes
 
-Every game tab uses one shared farm route per map. After death, the verified map selects the route, even if the editor shows another map. Changing a path, landmark, **Spawn radius**, or **Farm radius** updates that map in all tabs. A character already walking keeps its current path until the next return. Each game slot keeps its own **Return after death**, recording, **Resume HP %**, and movement settings.
+Every game tab uses one shared farm route per map. After death, the verified map selects the route, even if the editor shows another map. Changing a path, landmark, **Spawn radius**, or **Farm radius** updates that map in all tabs. A character already walking keeps its current path until the next return. Each game slot keeps its own **Return after death**, recording, and movement settings.
 
 MANCO-BOT stores these files under `%LOCALAPPDATA%\NeoimperioKeyPresser\games\routes\`.
 
 | File | Contents |
 | --- | --- |
 | `shared\route-Mandara.json`, `shared\route-Jina.json`, `shared\route-Shambala.json` | Separate paths, landmarks, steering mode, and radii. New maps get their own shared file. |
-| `<slot>\preferences-<map>.json` | Resume HP and movement settings for this game and map |
+| `<slot>\preferences-<map>.json` | Movement settings for this game and map, plus the legacy HP field |
 | `<slot>\manual-<map>.json` | This game’s general navigation recording and saved spot |
 | `<slot>\settings.json` | This game’s return and recording switches, death prompt, and defaults for new maps |
 
-MANCO-BOT leaves earlier per-slot farm files in place and retains their movement and HP preferences. Shared paths take precedence over older recordings for the same map. Each replacement keeps the previous file with a `.bak` suffix. An unreadable route is skipped and reported on the Farm route tab. To restore it, close MANCO-BOT, keep a copy of the damaged file, and copy the matching backup back to its original filename. Restart MANCO-BOT to reload external file changes.
+MANCO-BOT preserves earlier per-slot farm files and movement settings. The old **Resume HP %** field is retained for compatibility and no longer delays combat. Shared paths take precedence over older recordings for the same map. Each replacement keeps the previous file with a `.bak` suffix. An unreadable route is skipped and reported on the Farm route tab. To restore it, close MANCO-BOT, keep a copy of the damaged file, and copy the matching backup back to its original filename. Restart MANCO-BOT to reload external file changes.
 
 The included roads use background clicks and separate obstacle recovery. Mandara follows 51 points from 507/175 to 331/166. Jina follows 49 points from 335/821 to 193/819. Shambala follows 85 points from 122/512 to 132/325 via the portal. Replacing one of these walks with different coordinates switches that map to ordinary navigation, which requires manual help across gaps such as teleports.
 
@@ -195,7 +211,9 @@ On **General → Dashboard**, select **Mini panel** to keep the controls visible
 
 **General → Session** keeps separate totals by slot and character until you reset the session or exit MANCO-BOT. Select a character to filter the totals and the 500 most recent history entries. Reopening a game in its slot preserves its totals. Repeated potion presses and gains are grouped for readability.
 
-Farming time counts active, ready play. Recovery time covers the death and automatic return sequence, including holds. Automatic returns succeed when MANCO-BOT confirms the farming area and sufficient HP. Clearing a warning or recording a route never credits a return. The history also records disconnects, abnormal process exits and frozen games that MANCO-BOT closes.
+Click any column heading to sort the table. Click again to reverse the arrow. **Character** sorts by name, and numeric columns show the largest values first. **Returns** sorts by completed returns, then by attempts. Missing EXP and Oro readings stay at the bottom. The totals and activity history keep separate sort orders as the session updates or you change the character filter.
+
+Farming time counts active, ready play. Recovery time covers the death and automatic return sequence, including holds. Automatic returns succeed when MANCO-BOT confirms the living character is inside the farm radius. Clearing a warning or recording a route never credits a return. The history also records disconnects, abnormal process exits and frozen games that MANCO-BOT closes.
 
 Mark the EXP bar under **Auto heal / mana** to count confirmed gains in percentage points (pp), including level rollover. Oro earned sums increases between readable balances during a connection. The first reading after reconnect sets a new baseline. Potions count successful **Critical health** key sends. Regular healing is separate. The game may reject a key during a cooldown, so this count can differ from actual inventory use.
 

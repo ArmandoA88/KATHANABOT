@@ -20,6 +20,12 @@ Friend Module MandaraRoadChecks
         Dim steering = FarmRoadSteering.ForRoute(Owner, RespawnPlan.BuiltInMap, path)
         check(steering IsNot Nothing, "The recorded Mandara road accepts the extra samples along the bend")
         If steering Is Nothing Then Return
+        Dim detour = FarmRoadSteering.ForRoute(Owner, RespawnPlan.BuiltInMap, path)
+        detour.SetLeg(New Point(439, 158), New Point(414, 158))
+        Dim drift As New Point(427, 183)
+        Dim rejoin = detour.Choose(drift, Panel, canExpose:=True)
+        check(rejoin.HasValue AndAlso JinaCameraChecks.Landing(drift, rejoin.Value, 0).Y < drift.Y AndAlso
+              detour.StepStatus.Contains("427 / 158"), "Mandara backtracks to the active road after a nearby drift")
         check(steering.Passed(New Point(472, 154), New Point(476, 155)) AndAlso
               Not steering.Passed(New Point(472, 175), New Point(476, 155)) AndAlso
               Not steering.Passed(New Point(330, 166), Farm),
@@ -46,6 +52,7 @@ Friend Module MandaraRoadChecks
         Dim correction = live.Choose(moved, Panel, canExpose:=True)
         check(correction.Equals(New Point(576, 311)) AndAlso Not live.Passed(moved, New Point(496, 174)),
               "The measured Mandara probe corrects toward the road before clearing the first turn")
+        check(live.StepStatus.Contains("Rejoining the road"), "Mandara explains its correction toward the road")
         live.Observe(moved, New Point(489, 178))
         check(live.Passed(New Point(489, 172), New Point(496, 174)), "Rejoining at 489/172 continues to the next turn")
 

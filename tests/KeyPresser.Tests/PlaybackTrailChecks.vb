@@ -1,6 +1,7 @@
 Imports System.Drawing
 Imports System.IO
 Imports System.Text.Json
+Imports System.Windows.Forms
 Imports TantraBot
 
 Partial Friend Module RespawnRouteRecordingChecks
@@ -76,6 +77,30 @@ Partial Friend Module RespawnRouteRecordingChecks
             check(trail.AccessibleDescription.Contains("Last verified X 100, Y 100") AndAlso
                   DirectCast(navType.GetField("_traveled", Members).GetValue(nav), List(Of Point?)).Count = 1,
                   "Starting the next playback clears the preceding yellow trace")
+
+            Using host As New UserControl With {.Size = New Size(540, 320)}, tabs As New TabControl With {.Dock = DockStyle.Fill}
+                host.Controls.Add(tabs)
+                tabs.TabPages.Add(nav)
+                host.CreateControl()
+                Dim status = DirectCast(navType.GetField("_notice", Members).GetValue(nav), Label)
+                Dim recording = DirectCast(navType.GetField("_farmNotice", Members).GetValue(nav), Label)
+                Dim editor = nav.Controls.OfType(Of FlowLayoutPanel)().Single()
+                status.Text = "Waiting for the next clear reading. Close the inventory to uncover the coordinates on the map. " &
+                              "Waypoint 2 of 12 on Mandara. Last verified position 100 / 100. Destination 130 / 100."
+                editor.AutoScrollPosition = New Point(0, 250)
+                Dim viewport = nav.RectangleToScreen(nav.ClientRectangle)
+                check(editor.AutoScrollPosition.Y < 0 AndAlso status.Visible AndAlso Not recording.Visible AndAlso
+                      viewport.Contains(status.RectangleToScreen(status.ClientRectangle)) AndAlso
+                      viewport.Contains(label.RectangleToScreen(label.ClientRectangle)) AndAlso
+                      status.Height >= status.GetPreferredSize(New Size(status.Width, 0)).Height,
+                      "The full route explanation and coordinates stay visible when the narrow editor is scrolled")
+                nav.RecordFarmFromHere()
+                check(recording.Visible AndAlso Not status.Visible, "Recording replaces the previous route message")
+                nav.CancelRespawnRecording()
+                check(status.Visible AndAlso Not recording.Visible AndAlso status.Text.Contains("canceled"),
+                      "Canceling a recording restores the status bar without stale directions")
+                tabs.TabPages.Remove(nav)
+            End Using
         End Using
     End Sub
 End Module

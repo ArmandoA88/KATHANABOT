@@ -157,6 +157,7 @@ Friend Module ModernUiChecks
                     Dim health = Descendants(recovery).OfType(Of PixelWatchControl)().Single(Function(card) card.Text.StartsWith("Health"))
                     Dim mana = Descendants(recovery).OfType(Of PixelWatchControl)().Single(Function(card) card.Text.StartsWith("Mana"))
                     Dim match = Descendants(recovery).OfType(Of Button)().Single(Function(button) button.AccessibleName = "Match heal and mana to tabs")
+                    Dim refills = match.Parent.Controls.OfType(Of Button)().Where(Function(b) b.Text.Contains("refill")).ToArray()
                     Dim pick = Descendants(health).OfType(Of Button)().Single(Function(button) button.AccessibleName = "Mark bar area for " & health.Text)
                     For Each card In Descendants(recovery).OfType(Of PixelWatchControl)()
                         Dim pixelButton = Descendants(card).OfType(Of Button)().Single(Function(b) b.Text = "Sample color")
@@ -167,6 +168,9 @@ Friend Module ModernUiChecks
                         LayoutTree(host)
                         Dim viewport = recovery.RectangleToScreen(recovery.ClientRectangle)
                         Dim matchBounds = match.RectangleToScreen(match.ClientRectangle)
+                        check(refills.Length = 2 AndAlso match.Parent.Controls.Cast(Of Control)().All(
+                            Function(c) c.Visible AndAlso viewport.Contains(c.RectangleToScreen(c.ClientRectangle))),
+                            $"Both potion refill buttons and all toolbar controls fit at {size.Width}x{size.Height}")
                         Dim cardGap = health.PointToScreen(Point.Empty).Y - matchBounds.Bottom
                         check(matchBounds.Top - viewport.Top < 16 AndAlso cardGap >= 0 AndAlso cardGap < 32 AndAlso
                               viewport.Contains(matchBounds) AndAlso viewport.Contains(pick.RectangleToScreen(pick.ClientRectangle)),

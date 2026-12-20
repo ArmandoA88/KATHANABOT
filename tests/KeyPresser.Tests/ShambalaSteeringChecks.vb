@@ -22,6 +22,18 @@ Friend Module ShambalaSteeringChecks
               Not road.NearRoute(ShambalaRoute.Landing), "The teleport never authorizes a walking step")
         road.SetLeg(points(0), points(2))
         check(Not road.Choose(points(0), Panel, canExpose:=True).HasValue, "Cannot skip a Shambala checkpoint")
+        Dim recovery = FarmRoadSteering.ForRoute(ShambalaCharacter, ShambalaRoute.MapName, path)
+        recovery.SetLeg(points(1), points(2))
+        Dim drift As New Point(110, 527)
+        Dim firstStep = recovery.Choose(drift, Panel, canExpose:=True)
+        recovery.Observe(drift, drift)
+        Dim retry = recovery.Choose(drift, Panel, canExpose:=True)
+        check(firstStep.HasValue AndAlso retry.HasValue AndAlso firstStep.Value <> retry.Value AndAlso
+              recovery.StepStatus.Contains("retry 1") AndAlso Not recovery.Passed(drift, points(2)),
+              "A nearby Shambala detour retries on the current walking leg without skipping its bend")
+        recovery.SetLeg(ShambalaRoute.Entry, ShambalaRoute.Landing)
+        check(Not recovery.Choose(ShambalaRoute.Entry, Panel, canExpose:=True).HasValue,
+              "A pending recovery never turns the portal into a walking step")
         CheckBacktrack(check, road, points)
 
         Dim portal = points.IndexOf(ShambalaRoute.Entry)

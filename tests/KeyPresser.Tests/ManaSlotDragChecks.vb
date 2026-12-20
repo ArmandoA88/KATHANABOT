@@ -51,18 +51,18 @@ Friend Module ManaSlotDragChecks
             New Point(m.LParam.ToInt32()) = location
     End Function
 
-    Private Function IsDrag(messages As List(Of Message)) As Boolean
+    Private Function IsDrag(messages As List(Of Message), destination As Point) As Boolean
         If messages.Count < 6 OrElse Not AtPoint(messages(0), PreviewInput.MouseMove, False, Bottle) OrElse
             Not AtPoint(messages(1), PreviewInput.LeftDown, True, Bottle) OrElse
-            Not AtPoint(messages.Last(), PreviewInput.LeftUp, False, Slot) Then Return False
+            Not AtPoint(messages.Last(), PreviewInput.LeftUp, False, destination) Then Return False
         Dim previous = Bottle
         For Each m In messages.Skip(2).SkipLast(1)
             Dim p As New Point(m.LParam.ToInt32())
             If m.Msg <> PreviewInput.MouseMove OrElse m.WParam.ToInt32() <> 1 OrElse
-                p.X >= previous.X OrElse p.Y <= previous.Y Then Return False
+                p.X >= previous.X OrElse Math.Abs(destination.Y - p.Y) >= Math.Abs(destination.Y - previous.Y) Then Return False
             previous = p
         Next
-        Return previous = Slot
+        Return previous = destination
     End Function
 
     Friend Sub Run(check As Action(Of Boolean, String))
@@ -83,8 +83,14 @@ Friend Module ManaSlotDragChecks
                   "Mana drag rejects stale windows, invalid points and unverified characters before sending input")
 
             Dim sent = send(Function() True)
-            check(sent AndAlso IsDrag(messages) AndAlso NativeMethods.GetForegroundWindow() <> game.Handle,
+            check(sent AndAlso IsDrag(messages, Slot) AndAlso NativeMethods.GetForegroundWindow() <> game.Handle,
                   "The covered game receives one held left drag from the mana bottle to slot 10 without activation")
+
+            messages.Clear()
+            Dim hpSlot = ManaSlotReader.DestinationFor(1)
+            Dim hpSent = Complete(ManaSlotDrag.TryDragAsync(window, Bottle, hpSlot, Function() True))
+            check(hpSent AndAlso IsDrag(messages, New Point(21, 34)) AndAlso NativeMethods.GetForegroundWindow() <> game.Handle,
+                  "A covered game receives the red potion drag on slot 1 without activation")
 
             messages.Clear()
             Dim stopped = send(Function() messages.Count < 3)

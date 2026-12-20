@@ -8,6 +8,7 @@ Public NotInheritable Class MobTargetFilter
 
     Public Property UseBlockList As Boolean = True
     Public Property LockRetarget As Boolean = True
+    Public Property LootOnDeath As Boolean
     Public Property WhitelistOnly As Boolean
     Public Property BlockedNames As String()
         Get
