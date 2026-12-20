@@ -80,6 +80,7 @@ Partial Public Class SimpleKeyPresserForm
     ' the target disappears, which is exactly when recovery is needed.
     Private Sub StopFromControls(message As String)
         If _boundLauncher IsNot Nothing Then
+            _map?.ClearReturnCheckpoint()
             _stoppedByUser = True
             _workspace.ForgetGame(_boundLauncher.Number)
         End If

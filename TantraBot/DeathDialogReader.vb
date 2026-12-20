@@ -2,9 +2,11 @@ Imports DialogPoint = System.Drawing.Point
 Imports System.Drawing
 
 Friend Module DeathDialogReader
-    ' The native prompt centers a single line above its Aceptar button. Only
-    ' the glyph ink is stable as the game world moves behind the translucent dialog.
+    ' V2 wraps "guardado" onto the next line at the same left margin.
+    ' The glyphs and Aceptar position are unchanged from the single-line prompt.
     Private ReadOnly MessageSize As New Size(279, 13)
+    Private ReadOnly FirstLine As New Size(230, MessageSize.Height)
+    Private ReadOnly LastWord As New Size(MessageSize.Width - FirstLine.Width, MessageSize.Height)
     Private ReadOnly ButtonSize As New Size(41, 11)
     Private ReadOnly ButtonOffset As New Size(204, 46)
     Private Const Margin As Integer = 8
@@ -37,7 +39,12 @@ Friend Module DeathDialogReader
         For y = area.Top To area.Bottom - ButtonOffset.Height - ButtonSize.Height
             For x = area.Left To area.Right - MessageSize.Width
                 Dim message As New DialogPoint(x, y)
-                If Not Matches(frame, message, MessageSize, 0, &HFFFFFF) Then Continue For
+                If Not Matches(frame, message, FirstLine, 0, &HFFFFFF) Then Continue For
+                Dim inline As New DialogPoint(x + FirstLine.Width, y)
+                Dim wrapped As New DialogPoint(x, y + MessageSize.Height)
+                If Not Matches(frame, inline, LastWord, 0, &HFFFFFF, FirstLine.Width) AndAlso
+                    Not (Blank(frame, inline, LastWord) AndAlso Matches(frame, wrapped, LastWord, 0, &HFFFFFF, FirstLine.Width) AndAlso
+                         Blank(frame, New DialogPoint(x + LastWord.Width, wrapped.Y), FirstLine)) Then Continue For
                 Dim button = DialogPoint.Add(message, ButtonOffset)
                 If Matches(frame, button, ButtonSize, MessageSize.Height, &HCCCCCC) OrElse
                     Matches(frame, button, ButtonSize, MessageSize.Height, &HFFFFFF) Then
@@ -48,13 +55,26 @@ Friend Module DeathDialogReader
         Return Nothing
     End Function
 
-    Private Function Matches(frame As GameTextReading, origin As DialogPoint, size As Size, templateY As Integer, ink As Integer) As Boolean
+    Private Function Blank(frame As GameTextReading, origin As DialogPoint, size As Size) As Boolean
+        Dim stride = frame.CapturedArea.Width
+        Dim start = (origin.Y - frame.CapturedArea.Top) * stride + origin.X - frame.CapturedArea.Left
+        For y = 0 To size.Height - 1
+            For x = 0 To size.Width - 1
+                If (frame.Pixels(start + x) And &HFFFFFF) = &HFFFFFF Then Return False
+            Next
+            start += stride
+        Next
+        Return True
+    End Function
+
+    Private Function Matches(frame As GameTextReading, origin As DialogPoint, size As Size, templateY As Integer, ink As Integer,
+                             Optional templateX As Integer = 0) As Boolean
         Dim stride = frame.CapturedArea.Width
         Dim start = (origin.Y - frame.CapturedArea.Top) * stride + origin.X - frame.CapturedArea.Left
         Dim mask = Glyphs.Value
         For y = 0 To size.Height - 1
             For x = 0 To size.Width - 1
-                If ((frame.Pixels(start + x) And &HFFFFFF) = ink) <> mask(x, y + templateY) Then Return False
+                If ((frame.Pixels(start + x) And &HFFFFFF) = ink) <> mask(x + templateX, y + templateY) Then Return False
             Next
             start += stride
         Next

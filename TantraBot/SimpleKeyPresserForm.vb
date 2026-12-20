@@ -67,6 +67,7 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _overlayTimer As New System.Windows.Forms.Timer With {.Interval = 100}
     Private ReadOnly _launcherTimer As New System.Windows.Forms.Timer With {.Interval = 1000}
     Private ReadOnly _launcherNumbers As New LauncherWindowNumbering
+    Private ReadOnly _frameLimit As New GameFrameLimit()
     Private _launcherWatch As CancellationTokenSource
     Private _launcherScanBusy As Boolean
     Private _queuedLaunchSlots As Long()
@@ -97,8 +98,10 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _runBadge As New Label With {.Text = "READY", .AutoSize = True, .Padding = New Padding(10, 5, 10, 5), .Font = New Font("Segoe UI", 9, FontStyle.Bold)}
     Private ReadOnly _summary As New Label With {.Text = "0 sent  /  0 keys  /  00:00", .AutoSize = True, .Tag = "muted", .Font = New Font("Consolas", 10)}
     Private ReadOnly _optionTips As New ToolTip()
-    Private ReadOnly _start As New ModernButton With {.Text = "Start", .AutoSize = True, .Width = 120}
-    Private ReadOnly _stop As New ModernButton With {.Text = "Stop", .AutoSize = True, .Width = 120, .Enabled = False}
+    Private ReadOnly _start As New ModernButton With {.Text = "Start", .AutoSize = True, .Width = 96}
+    Private ReadOnly _stop As New ModernButton With {.Text = "Stop", .AutoSize = True, .Width = 96, .Enabled = False}
+    Private ReadOnly _forceCloseAll As New ModernButton With {.Text = "Force close all games", .Tag = "danger",
+        .AutoSize = True, .Enabled = False, .Margin = New Padding(12, 3, 3, 3)}
     Private ReadOnly _accountRunScope As New Label With {.AutoSize = True, .Anchor = AnchorStyles.Left, .Tag = "muted", .Visible = False}
     Private ReadOnly _status As New Label With {.AutoSize = True, .Dock = DockStyle.Fill, .Text = "Ready. Choose a window and enable at least one key."}
     Private ReadOnly _hotkeyStatus As New Label With {.AutoSize = True, .Dock = DockStyle.Fill, .ForeColor = SystemColors.GrayText}
@@ -460,12 +463,13 @@ Partial Public Class SimpleKeyPresserForm
         Dim buttons As New FlowLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .Tag = "card", .Padding = New Padding(8), .Margin = New Padding(0, 0, 0, 10)}
         _start.Tag = "primary"
         _stop.Tag = "danger"
-        Dim launcher = If(_workspace, Me)._launcherLogin
-        buttons.Controls.AddRange({_start, _stop, launcher.CreateLaunchAllShortcut(), _accountRunScope})
+        Dim owner = If(_workspace, Me)
+        AddHandler _forceCloseAll.Click, AddressOf owner.ForceCloseAllGames
+        buttons.Controls.AddRange({_start, _stop, owner._launcherLogin.CreateLaunchAllShortcut(), _forceCloseAll, _accountRunScope})
         layout.Controls.Add(buttons, 0, 3)
         _status.MaximumSize = New Size(610, 0)
         layout.Controls.Add(_status, 0, 4)
-        _hotkeyStatus.Text = "Ctrl+Shift or F8 toggles the active game or selected tab. F10 stops all games."
+        _hotkeyStatus.Text = "Ctrl+Shift or F8 toggles the active game or selected tab. F10 stops all bots."
         _hotkeyStatus.MaximumSize = New Size(610, 0)
         _hotkeyStatus.Margin = New Padding(0, 8, 0, 0)
         _hotkeyStatus.Tag = "muted"
@@ -531,7 +535,9 @@ Partial Public Class SimpleKeyPresserForm
             RestoreDashboardColumns()
             _livePage.LoadPreferences(_settings.PreviewGrid, _settings.PreviewRefreshMs)
             _showMini.Checked = _settings.ShowMiniPanel
+            LoadGameFps()
             _openInventoryForOro.Checked = _settings.OpenInventoryForMissingOro
+            ImperioLauncher.SelectDefault(_settings, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
             _launcherLogin.LoadAccounts(_settings)
         Else
             _settings.DashboardColumnOrder = Array.Empty(Of String)()
@@ -539,6 +545,7 @@ Partial Public Class SimpleKeyPresserForm
             _settings.LauncherAccounts.Clear()
             _settings.LauncherProcessNames.Clear()
             _settings.LoginLauncherPath = ""
+            _settings.LauncherPathConfirmed = False
             _settings.AccentColorHex = _workspace._settings.AccentColorHex
         End If
         _showFloating.Checked = _settings.FloatingButtonVisible
@@ -807,6 +814,10 @@ Partial Public Class SimpleKeyPresserForm
                 Dim window = game._boundLauncher
                 If game._confirmedWindowName.Length > 0 Then characterNames((window.Pid, window.Started, window.Handle)) = game._confirmedWindowName
             Next
+            Dim fps = _settings.GameFpsLimit
+            Dim fpsStatus = Await Task.Run(Function() _frameLimit.Apply(executable, paths, fps, requested.Length > 0), token)
+            If token.IsCancellationRequested OrElse IsDisposed OrElse Disposing Then Return
+            If fps = _settings.GameFpsLimit Then ShowGameFpsStatus(fpsStatus)
             Dim result = Await Task.Run(Function() _launcherNumbers.Scan(token, processName:=processName, assignNumbers:=numbering, launchSlots:=requested, reservedSlots:=held,
                 launcherPaths:=paths, sourceExecutable:=executable, characterNames:=characterNames, automaticSlots:=automatic, startInstance:=Function(slot)
                     Dim recoveryToken = If(missing.Contains(slot), missingToken, reopen.GetValueOrDefault(slot, token))
@@ -850,10 +861,13 @@ Partial Public Class SimpleKeyPresserForm
                 Dim started = manual.Count(Function(slot) result.LaunchStatus.GetValueOrDefault(slot) = "Starting")
                 _launcherLogin.SetNotice($"Started {started} of {slots.Length} requested. See each window’s status.")
             End If
-            CheckLoginWindows(result, slots, token, AddressOf CharacterEntry.RunAsync)
+            ' A startup --launch-saved request may arrive during the initial scan.
+            CheckLoginWindows(result, If(slots, _queuedLaunchSlots), token, AddressOf CharacterEntry.RunAsync)
             Dim monitored = result.OpenWindows.Concat(result.FreezeCandidates).ToList()
             RememberOpenGames(monitored, paths)
             PollGameDialogs(monitored, paths)
+        Catch ex As OperationCanceledException When token.IsCancellationRequested
+            ' The launcher watch stopped while the worker was queued.
         Catch ex As ComponentModel.Win32Exception
             If Not token.IsCancellationRequested Then _numberLaunchers.Text = NumberLaunchersLabel & " — scan unavailable"
         Finally
@@ -875,15 +889,16 @@ Partial Public Class SimpleKeyPresserForm
             game._entryConsidered = True
             If _reconnectPaused OrElse (Not retry AndAlso window.Started <= _entryStoppedThrough) OrElse
                 game._running OrElse game.LoginPending Then Continue For
-            ' Existing numbered windows can already be in the world. Only newly discovered
-            ' processes launched during this watch should receive credentials and the login Enters.
+            ' Existing windows can already be in the world. On an explicit retry the
+            ' verified V2 copy must show an empty login form before receiving text.
             Dim needsLogin = window.Started >= _watchStarted AndAlso result.NewLaunchers.Contains(window)
-            If Not needsLogin AndAlso String.IsNullOrWhiteSpace(game._settings.ExpectedCharacterName) Then
+            Dim checkEmptyLogin = Not needsLogin AndAlso retry AndAlso window.LaunchedPath IsNot Nothing
+            If Not needsLogin AndAlso Not checkEmptyLogin AndAlso String.IsNullOrWhiteSpace(game._settings.ExpectedCharacterName) Then
                 game._entryWaitingForCharacter = True
                 _launcherLogin.SetSlotStatus(slot, "Set the usual character in Profile")
                 Continue For
             End If
-            RunLauncherLogin(game, If(needsLogin, encrypted, Nothing), token, verify)
+            RunLauncherLogin(game, If(needsLogin, encrypted, Nothing), token, verify, checkEmptyLogin)
         Next
     End Sub
 
@@ -894,7 +909,8 @@ Partial Public Class SimpleKeyPresserForm
     End Property
 
     Private Async Sub RunLauncherLogin(game As SimpleKeyPresserForm, encrypted As String, token As CancellationToken,
-                                       verify As Func(Of LauncherWindowNumbering.NumberedLauncher, String, CancellationToken, Task(Of String)))
+                                       verify As Func(Of LauncherWindowNumbering.NumberedLauncher, String, CancellationToken, Task(Of String)),
+                                       checkEmptyLogin As Boolean)
         Dim launcher = game._boundLauncher
         Dim slot = launcher.Number
         game._entryWaitingForCharacter = False
@@ -905,6 +921,12 @@ Partial Public Class SimpleKeyPresserForm
         UpdateRunButtons()
         Dim startVerified As Boolean
         Try
+            If checkEmptyLogin AndAlso launcher.LaunchedPath IsNot Nothing AndAlso ImperioLauncher.UsesV2Login(launcher.LaunchedPath) AndAlso
+                Await ImperioLoginPanel.EmptyLoginAsync(launcher, loginCancel.Token) Then
+                loginCancel.Token.ThrowIfCancellationRequested()
+                If game.IsDisposed OrElse _sessions.GetValueOrDefault(slot) IsNot game Then Return
+                encrypted = _settings.LauncherAccounts.GetValueOrDefault(slot)
+            End If
             If encrypted IsNot Nothing Then
                 Dim executable = _settings.LoginLauncherPath
                 If launcher.LaunchedPath IsNot Nothing Then
@@ -973,10 +995,12 @@ Partial Public Class SimpleKeyPresserForm
         If Not _launcherLogin.TryReadAccounts(accounts, executable, names) Then Return
         Dim previous = _settings.LauncherAccounts
         Dim previousPath = _settings.LoginLauncherPath
+        Dim pathConfirmed = _settings.LauncherPathConfirmed
         Dim previousNames = _settings.LauncherProcessNames
         _settings.LauncherProcessNames = names
         _settings.LauncherAccounts = accounts
         _settings.LoginLauncherPath = executable
+        _settings.LauncherPathConfirmed = Not String.IsNullOrWhiteSpace(executable)
         If SaveSettings() Then
             ' Re-encryption changes even unedited account blobs. Keep pending
             ' recovery for rows whose identity and launcher were left alone.
@@ -989,6 +1013,7 @@ Partial Public Class SimpleKeyPresserForm
         Else
             _settings.LauncherAccounts = previous
             _settings.LoginLauncherPath = previousPath
+            _settings.LauncherPathConfirmed = pathConfirmed
             _settings.LauncherProcessNames = previousNames
             _launcherLogin.SetNotice("Could not save accounts. Check the settings folder and try again.")
         End If
@@ -1377,6 +1402,8 @@ Partial Public Class SimpleKeyPresserForm
                 _map.BeginRespawnRecording(_confirmedWindowName)
             End If
             RefreshDeathAlert()
+        ElseIf _map IsNot Nothing Then
+            _map.RestoreReturnCheckpoint(_confirmedWindowName, _settings.ExpectedCharacterName)
         End If
         _sessionStart = _clock.ElapsedMilliseconds
         _sessionElapsed = TimeSpan.Zero
@@ -1488,9 +1515,11 @@ Partial Public Class SimpleKeyPresserForm
                 InterruptText()
                 _wasReady = False
             End If
+            CheckRouteRecovery()
             _status.Text = _map.RecoveryNotice
             Return
         End If
+        ResetRouteRecovery()
         If _loginWindows.Count > 0 AndAlso _loginWindows.Values.Any(Function(window) window.Handle = _target.Handle AndAlso window.Pid = _target.ProcessId) Then
             _wasReady = False
             PausePixelChecks("Waiting for launcher login.")
@@ -1805,7 +1834,7 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Function SendRecovery(rule As PixelTriggerRule, heal As Boolean) As Boolean
         If Not SendConfiguredKey(rule.Key) Then Return False
-        NotePotionAttempt(rule, heal)
+        If _wasReady Then NotePotionAttempt(rule, heal)
         If rule Is _settings.CriticalPixel Then RecordSessionEvent(SessionEvent.Potion, "Critical health · " & rule.Key)
         Dim watch = If(heal, If(rule Is _settings.CriticalPixel, _criticalWatch, _healthWatch), _manaWatch)
         watch.SetRuntimeStatus(watch.RuntimeStatus & $" · queued {rule.Key}")
@@ -2066,6 +2095,7 @@ Partial Public Class SimpleKeyPresserForm
             DisposeMiniPanel()
             ClearGameFlash()
             StopLauncherWatch()
+            _frameLimit.Dispose()
             _launcherTimer.Dispose()
             ReleaseTextSession()
             ReleaseBackgroundCapture()

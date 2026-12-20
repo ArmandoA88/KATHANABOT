@@ -50,7 +50,7 @@ Partial Friend NotInheritable Class FarmRouteStore
                         Not String.Equals(FileKey(data.Map), key, StringComparison.Ordinal) Then Throw New InvalidDataException()
                     Dim item = data.Definition()
                     Validate(data.Map, item)
-                    If data.UseRoad AndAlso (Not FarmRoadSteering.IsRoad(data.Map, item) OrElse Not item.HasRoute()) Then Throw New InvalidDataException()
+                    If data.UseRoad AndAlso (Not FarmRoadSteering.IsRoad(data.Map, item) OrElse Not item.HasRoute(data.Map)) Then Throw New InvalidDataException()
                     ' Upgrade the old shared road default without rewriting a user's file on load.
                     ' A later edit (including choosing 2 explicitly) is saved as version 2.
                     If data.Version = 1 AndAlso data.UseRoad AndAlso item.FarmRadius = 2 AndAlso

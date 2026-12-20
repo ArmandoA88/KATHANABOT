@@ -78,14 +78,15 @@ Friend Class ReturnMap
     End Function
 
     Friend Function MaxSpawnRadius(Optional mapName As String = Nothing) As Integer
+        If String.Equals(mapName, RespawnPlan.JinaMap, StringComparison.OrdinalIgnoreCase) Then Return JinaRoute.MaxSpawnRadius
         If (mapName Is Nothing OrElse mapName = ShambalaRoute.MapName) AndAlso ShambalaRoute.IsRecorded(Me) Then
             Return ShambalaRoute.TownSpawnRadius
         End If
         Return 15
     End Function
 
-    Public Function HasRoute() As Boolean
-        If Route Is Nothing OrElse Route.Count < 2 OrElse SpawnRadius < 1 OrElse SpawnRadius > MaxSpawnRadius() OrElse FarmRadius < 1 OrElse FarmRadius > 15 OrElse
+    Public Function HasRoute(Optional mapName As String = Nothing) As Boolean
+        If Route Is Nothing OrElse Route.Count < 2 OrElse SpawnRadius < 1 OrElse SpawnRadius > MaxSpawnRadius(mapName) OrElse FarmRadius < 1 OrElse FarmRadius > 15 OrElse
             Route.Any(Function(p) p.X < 0 OrElse p.Y < 0 OrElse p.X > 9999 OrElse p.Y > 9999) Then Return False
         Return RespawnPlan.Distance(Route.First(), Route.Last()) > SpawnRadius + FarmRadius AndAlso
             (HasManualGaps OrElse Not ContainsManualGap(Route))
@@ -94,7 +95,7 @@ Friend Class ReturnMap
     ' Both a manual start and a respawn use the same validated path and
     ' the same map-specific alternative spawns.
     Friend Function AtSpawn(character As String, mapName As String, position As MapPoint) As Boolean
-        Return HasRoute() AndAlso (RespawnPlan.Distance(position, Route.First()) <= SpawnRadius OrElse
+        Return HasRoute(mapName) AndAlso (RespawnPlan.Distance(position, Route.First()) <= SpawnRadius OrElse
             FarmRoadSteering.AtMandaraApproach(character, mapName, Me, position))
     End Function
 
@@ -240,7 +241,7 @@ Friend Class RespawnPlan
     End Function
 
     Public Function RouteValid() As Boolean
-        Return ForMap(BuiltInMap).HasRoute()
+        Return ForMap(BuiltInMap).HasRoute(BuiltInMap)
     End Function
 
     Public Function Copy() As RespawnPlan
@@ -269,7 +270,9 @@ Friend Class RespawnPlan
 
     Public Function Ready() As Boolean
         Return ResumeHp >= 1 AndAlso ResumeHp <= 100 AndAlso
-            (RouteValid() OrElse (OtherMaps IsNot Nothing AndAlso OtherMaps.Values.Any(Function(m) m IsNot Nothing AndAlso m.Landmark IsNot Nothing AndAlso m.Landmark.Valid() AndAlso m.HasRoute()))) AndAlso
+            (RouteValid() OrElse (OtherMaps IsNot Nothing AndAlso OtherMaps.Any(
+                Function(entry) entry.Value IsNot Nothing AndAlso entry.Value.Landmark IsNot Nothing AndAlso
+                    entry.Value.Landmark.Valid() AndAlso entry.Value.HasRoute(entry.Key)))) AndAlso
             ((Message Is Nothing AndAlso Button Is Nothing) OrElse
              (Message IsNot Nothing AndAlso Message.Valid() AndAlso Button IsNot Nothing AndAlso Button.Valid() AndAlso
               Not Message.Area.IntersectsWith(Button.Area)))
@@ -323,6 +326,16 @@ Friend Class RespawnState
     Private _livingMapAt As Long
     Private _ordinaryRespawn As Boolean
     Private _lastVerificationAt As Long
+    Private Const MaxReturnDeaths As Integer = 2
+    Private _returnDeaths As Integer
+    Friend ReadOnly Property RetryingDeath As Boolean
+    Private _zeroHpPosition As MapPoint?
+    Private _zeroHpAt As Long
+    Friend ReadOnly Property RecheckingHealth As Boolean
+        Get
+            Return Phase = RespawnPhase.ConfirmDeath AndAlso _zeroHpPosition.HasValue
+        End Get
+    End Property
     Private _holdNotice As String
     Private _heldWaypoint As MapPoint
     Private _heldWaypointRadius As Double
@@ -331,10 +344,21 @@ Friend Class RespawnState
     Public Property ActiveRoute As ReturnMap
     Public Property ActiveMap As String = ""
 
+    Friend Function MatchesInventoryOwner(character As String, mapName As String) As Boolean
+        Dim expectedMap = If(ActiveMap <> "", ActiveMap, _livingMap)
+        Return _identity <> "" AndAlso character = _identity AndAlso
+            (mapName = "" OrElse expectedMap = "" OrElse mapName = expectedMap)
+    End Function
+
+    Friend Function MatchesWalkingCharacter(character As String, mapName As String) As Boolean
+        Return Phase = RespawnPhase.Walking AndAlso Not _waitingForTravelRead AndAlso ActiveRoute IsNot Nothing AndAlso
+            _identity <> "" AndAlso character = _identity AndAlso ActiveMap <> "" AndAlso mapName = ActiveMap
+    End Function
+
     Public Function HasRecentRoute(plan As RespawnPlan, now As Long) As Boolean
         If _livingMap = "" OrElse now - _livingMapAt > 15000 Then Return False
         Dim path = plan.ForMap(_livingMap)
-        Return path IsNot Nothing AndAlso path.HasRoute()
+        Return path IsNot Nothing AndAlso path.HasRoute(_livingMap)
     End Function
 
     Friend ReadOnly Property FollowingOrdinaryRespawn As Boolean
@@ -418,8 +442,9 @@ Friend Class RespawnState
         Return _count >= 2
     End Function
 
-    Private Sub StartWalking(now As Long)
+    Private Sub StartWalking(now As Long, position As MapPoint)
         Enter(RespawnPhase.Walking, $"Returning to farming area on {ActiveMap}", now + 600000)
+        _lastPosition = position
     End Sub
 
     Friend Sub RenewWalkAfterPanel(now As Long)
@@ -428,7 +453,8 @@ Friend Class RespawnState
 
     Public Function Observe(plan As RespawnPlan, now As Long, character As String, hp As Integer?, prompt As Boolean?,
                             position As MapPoint?, Optional mapName As String = RespawnPlan.BuiltInMap,
-                            Optional capturedAt As Long? = Nothing, Optional readingIssue As String = "") As RespawnAction
+                            Optional capturedAt As Long? = Nothing, Optional readingIssue As String = "",
+                            Optional autoRespawn As Boolean = True) As RespawnAction
         If Phase = RespawnPhase.Paused Then Return RespawnAction.None
         ' A player may leave the ordinary death notice open before manually choosing Aceptar.
         If Phase = RespawnPhase.AwaitSpawn AndAlso _ordinaryRespawn AndAlso prompt.GetValueOrDefault() Then _deadline = now + 45000
@@ -470,14 +496,84 @@ Friend Class RespawnState
             Notice = If(prompt.GetValueOrDefault(), "Waiting for Aceptar to close.", "Waiting for two matching readings of the living character's name.")
             Return RespawnAction.None
         End If
+        If (inTravel OrElse Phase = RespawnPhase.AwaitWaypoint) AndAlso (dead OrElse prompt.GetValueOrDefault()) Then
+            ' Keep ownership of this dialog even if confirmation subsequently fails. The
+            ' ordinary dialog monitor must not bypass the retry limit or the identity checks.
+            _RetryingDeath = True
+            If _identity = "" OrElse ActiveRoute Is Nothing OrElse ActiveMap = "" Then
+                Pause("Cannot verify the character and map for another return.")
+                Return RespawnAction.None
+            End If
+            ' The HUD can briefly paint an empty bar during a redraw. Retain just
+            ' the current leg if the zero was near our most recent living fix.
+            Dim stamp = capturedAt.GetValueOrDefault(now)
+            If MatchesWalkingCharacter(character, mapName) AndAlso prompt.Equals(False) AndAlso
+                position.HasValue AndAlso _lastPosition.HasValue AndAlso RespawnPlan.Distance(position.Value, _lastPosition.Value) <= 3 AndAlso
+                stamp > _lastVerificationAt AndAlso stamp <= now AndAlso now - _lastVerificationAt <= 1500 Then
+                _zeroHpPosition = position
+                _zeroHpAt = stamp
+                _lastVerificationAt = stamp
+            End If
+            _livingMap = ActiveMap
+            _ordinaryRespawn = Not autoRespawn
+            Enter(RespawnPhase.ConfirmDeath, $"Confirming another death on {ActiveMap}.", now + 30000)
+        End If
         If character <> "" AndAlso character <> _identity Then
             Pause($"Character changed from {_identity} to {character} during recovery.")
             Return RespawnAction.None
         End If
+        If RetryingDeath AndAlso mapName <> "" AndAlso mapName <> ActiveMap Then
+            Pause($"Map changed from {ActiveMap} to {mapName} during recovery.")
+            Return RespawnAction.None
+        End If
         If Phase = RespawnPhase.ConfirmDeath Then
+            If RecheckingHealth Then
+                Dim stamp = capturedAt.GetValueOrDefault(now)
+                If Not prompt.GetValueOrDefault() AndAlso now - _zeroHpAt <= 4000 Then
+                    If stamp = _zeroHpAt Then
+                        Notice = "Zero HP without a death prompt. Rechecking the character before moving."
+                        Return RespawnAction.None
+                    End If
+                    If alive AndAlso prompt.Equals(False) AndAlso mapName = ActiveMap AndAlso position.Equals(_zeroHpPosition) Then
+                        If Not FreshVerificationSample(stamp, now) Then Return RespawnAction.None
+                        _count += 1
+                        Notice = "Confirming living character and unchanged position (1/2)."
+                        If _count >= 2 Then
+                            _zeroHpPosition = Nothing
+                            _RetryingDeath = False
+                            StartWalking(now, position.Value)
+                        End If
+                        Return RespawnAction.None
+                    End If
+                End If
+                ' Never reuse a living observation as the first death observation.
+                _zeroHpPosition = Nothing
+                _count = 0
+            End If
+            If RetryingDeath Then
+                If Not dead OrElse character <> _identity OrElse Not prompt.GetValueOrDefault() Then
+                    _count = 0
+                    Notice = $"Waiting for {_identity}'s zero HP and death prompt on {ActiveMap}."
+                    Return RespawnAction.None
+                End If
+                If Not FreshVerificationSample(capturedAt.GetValueOrDefault(now), now) Then Return RespawnAction.None
+            End If
             _count = If(prompt.GetValueOrDefault() AndAlso hp.GetValueOrDefault() = 0, _count + 1, 0)
             If _count >= 2 Then
+                If RetryingDeath Then
+                    If _returnDeaths >= MaxReturnDeaths Then
+                        Pause($"Stopped after {MaxReturnDeaths} return retries on {ActiveMap}. Check the route before restarting.")
+                        Return RespawnAction.None
+                    End If
+                    _returnDeaths += 1
+                    ActiveRoute = Nothing
+                End If
                 Enter(RespawnPhase.AwaitSpawn, "Waiting for a confirmed respawn", now + 45000)
+                If Not autoRespawn Then
+                    _ordinaryRespawn = True
+                    Notice = "Auto-respawn is off. Waiting for you to click Aceptar."
+                    Return RespawnAction.None
+                End If
                 Return RespawnAction.ClickRespawn
             End If
             Notice = If(_count = 1, "Confirming the death prompt (1/2) before clicking Aceptar.",
@@ -517,8 +613,9 @@ Friend Class RespawnState
             Return RespawnAction.None
         End If
         If Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint Then Notice = _holdNotice
-        Dim checkingRoad = Phase = RespawnPhase.AwaitSpawn AndAlso FarmRoadSteering.IsRoad(mapName, plan.ForMap(mapName))
-        If checkingRoad OrElse _waitingForTravelRead OrElse Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint OrElse Phase = RespawnPhase.AwaitArrival Then
+        Dim checkingSpawn = Phase = RespawnPhase.AwaitSpawn AndAlso (RetryingDeath OrElse
+            String.Equals(mapName, RespawnPlan.JinaMap, StringComparison.OrdinalIgnoreCase) OrElse FarmRoadSteering.IsRoad(mapName, plan.ForMap(mapName)))
+        If checkingSpawn OrElse _waitingForTravelRead OrElse Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint OrElse Phase = RespawnPhase.AwaitArrival Then
             If Not FreshVerificationSample(capturedAt.GetValueOrDefault(now), now) Then
                 Notice = "Waiting for a new game frame to verify X/Y." & If(Phase = RespawnPhase.AwaitSavedSpawn OrElse Phase = RespawnPhase.AwaitWaypoint, " " & _holdNotice, "")
                 Return RespawnAction.None
@@ -529,7 +626,7 @@ Friend Class RespawnState
                 Notice = $"Rechecking {mapName} at {p.X} / {p.Y} (1/2). Waiting for matching X/Y."
                 Return RespawnAction.None
             End If
-            StartWalking(now)
+            StartWalking(now, p)
         End If
         If Phase = RespawnPhase.Walking AndAlso (Not _lastPosition.HasValue OrElse p <> _lastPosition.Value) Then
             _lastPosition = p
@@ -545,7 +642,7 @@ Friend Class RespawnState
                     Dim selected = plan.ForMap(mapName)
                     If _livingMap <> "" AndAlso _livingMap <> mapName Then
                         Pause($"Respawn map {mapName} differs from the character's last map, {_livingMap}.")
-                    ElseIf selected Is Nothing OrElse Not selected.HasRoute() Then
+                    ElseIf selected Is Nothing OrElse Not selected.HasRoute(mapName) Then
                         Pause($"No return route for {mapName} at {p.X} / {p.Y}.")
                     ElseIf Not selected.AtSpawn(character, mapName, p) Then
                         If Phase = RespawnPhase.AwaitSavedSpawn Then Return RespawnAction.None
@@ -558,7 +655,9 @@ Friend Class RespawnState
                     Else
                         ActiveMap = mapName
                         ActiveRoute = selected
-                        StartWalking(now)
+                        _RetryingDeath = False
+                        _lastVerificationAt = capturedAt.GetValueOrDefault(now)
+                        StartWalking(now, p)
                         Return RespawnAction.StartRoute
                     End If
                     Return RespawnAction.OfferRecording
@@ -575,29 +674,31 @@ Friend Class RespawnState
                 End If
                 If StablePosition(mapName, p) Then
                     If RespawnPlan.Distance(p, _heldWaypoint) <= _heldWaypointRadius OrElse (_heldNearFarm AndAlso ActiveRoute.AtFarm(p)) Then
-                        StartWalking(now)
+                        StartWalking(now, p)
                         Return RespawnAction.ReachedWaypoint
                     End If
                     If _restartOrigin.HasValue Then
                         _restartOrigin = Nothing
                         ' Keep the pending waypoint at the front. The next living sample can request a walking step.
-                        StartWalking(now)
+                        StartWalking(now, p)
                     End If
                 ElseIf RespawnPlan.Distance(p, _heldWaypoint) <= _heldWaypointRadius OrElse (_heldNearFarm AndAlso ActiveRoute.AtFarm(p)) OrElse _restartOrigin.HasValue Then
                     Notice = $"Confirming {ActiveMap} at {p.X} / {p.Y} (1/2). Stand still to resume."
                 End If
             Case RespawnPhase.Walking
+                _lastVerificationAt = Math.Max(_lastVerificationAt, Math.Min(capturedAt.GetValueOrDefault(now), now))
                 Return RespawnAction.AdvanceRoute
             Case RespawnPhase.AwaitArrival
                 If Not ActiveRoute.AtFarm(p) Then
                     Pause($"Left the farming area at {p.X} / {p.Y}.")
                 Else
-                    ' Recovery holds auto-heal too. Release it with combat as soon as arrival is verified.
+                    ' Arrival needs two independent readings before releasing combat.
                     _count += 1
                     If _count >= 2 Then
                         _lastHealthy = now
                         _livingMap = mapName
                         _livingMapAt = now
+                        _returnDeaths = 0
                         Enter(RespawnPhase.Monitoring, "", 0)
                     Else
                         Notice = $"Inside the {ActiveMap} farm radius at {p.X} / {p.Y}. HP {hp.Value}%. Confirming arrival (1/2) before combat."

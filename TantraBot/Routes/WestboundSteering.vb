@@ -27,12 +27,18 @@ Friend MustInherit Class WestboundSteering
         Return True
     End Function
 
-    Protected MustOverride Function RoadY(x As Integer) As Integer
-    Protected MustOverride Function TownProbe(deviation As Integer) As MapPoint?
-
-    Protected Overridable Function LaneWidth(x As Integer) As Integer
-        Return 5
+    ' Keep the actual samples through town and bends, including those
+    ' collapsed into a single navigation waypoint.
+    Protected Function RoadY(x As Integer) As Integer
+        If x >= Spawn.X Then Return Spawn.Y
+        For i = 1 To Road.Length - 1
+            Dim a = Road(i - 1), b = Road(i)
+            If x >= b.X Then Return CInt(a.Y + (b.Y - a.Y) * (a.X - x) / (a.X - b.X))
+        Next
+        Return Farm.Y
     End Function
+
+    Protected MustOverride Function TownProbe(deviation As Integer) As MapPoint?
 
     Friend Overrides Function Passed(current As MapPoint, target As MapPoint) As Boolean
         Return target <> Farm AndAlso current.X <= target.X AndAlso target.X - current.X <= MaxPassDistance AndAlso
@@ -86,7 +92,7 @@ Friend MustInherit Class WestboundSteering
             ' Remember which obstacle we backed away from. Stay in the other
             ' lane until we have actually passed it, even across several clicks.
             _bypassUntilX = previous.X - 5
-            _bypassOffset = _passSide * Math.Min(4, LaneWidth(previous.X))
+            _bypassOffset = _passSide * Math.Min(4, RecoveryLaneWidth(previous.X))
             _passSide = -_passSide
         End If
         ' A sidestep must be followed by forward motion before turning back
@@ -131,7 +137,7 @@ Friend MustInherit Class WestboundSteering
         Dim lane = If(remainingX <= 10, Farm.Y, RoadY(current.X - west))
         Dim lateral = If(_followSide AndAlso remainingX > 10 AndAlso Math.Abs(lane - current.Y) <= 4, 0, Math.Clamp(lane - current.Y, -_lateralLimit, _lateralLimit))
         Dim side = If(current.Y >= center, -1, 1) * If(_round Mod 2 = 0, 1, -1)
-        Dim width = LaneWidth(current.X)
+        Dim width = RecoveryLaneWidth(current.X)
         Dim rejoin = If(remainingX <= 10, Farm.Y, center) - current.Y
         If Math.Abs(rejoin) >= 5 AndAlso (Not _bypassUntilX.HasValue OrElse Math.Abs(rejoin) > 9) Then
             ' Return to the road before traveling farther along the wrong side
@@ -178,6 +184,9 @@ Friend MustInherit Class WestboundSteering
             For Each advance In {5, 2, 0, -2}
                 choices.Add((Ground(advance, lateral), "Rejoining the road"))
             Next
+        End If
+        If width <= 2 AndAlso CameraMeasured AndAlso west > 4 Then
+            choices.Add((Ground(4, Math.Clamp(RoadY(current.X - 4) - current.Y, -2, 2)), "Taking a short bridge step"))
         End If
         choices.Add((Ground(west, lateral), If(remainingX <= 10, "Approaching the farm", "Following the road")))
         If remainingX > 10 Then choices.Add((Ground(6, lateral), "Trying another stride"))

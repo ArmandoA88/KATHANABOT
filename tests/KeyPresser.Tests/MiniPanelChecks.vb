@@ -55,7 +55,12 @@ Friend Module MiniPanelChecks
             Dim controls = ChildrenOf(panel).ToList()
             Dim rows = controls.OfType(Of ListBox)().Single()
             Dim filter = controls.OfType(Of CheckBox)().Single()
-            Dim summary = controls.OfType(Of Label)().Single(Function(label) label.Visible)
+            Dim labels = controls.OfType(Of Label)().ToList()
+            Dim summary = labels.Single(Function(label) label.Text.EndsWith(" online"))
+            Dim total = labels.Single(Function(label) label.AccessibleName = "Total Oro")
+            Dim rate = labels.Single(Function(label) label.AccessibleName = "Oro/hour")
+            Dim totalTitle = labels.Single(Function(label) label.Text = "Total Oro")
+            Dim rateTitle = labels.Single(Function(label) label.Text = "Oro/hour")
             Dim buttons = controls.OfType(Of Button)().ToArray()
             Dim press As Action(Of String) = Sub(caption) buttons.Single(Function(b) b.Text = caption).PerformClick()
             check(panel.TopMost AndAlso Not panel.ShowInTaskbar AndAlso panel.Owner Is Nothing AndAlso
@@ -63,8 +68,22 @@ Friend Module MiniPanelChecks
                   "The mini panel is independently movable, resizable, closable and always on top")
             check(rows.Items.Count = 12 AndAlso summary.Text = "11 / 12 online" AndAlso filter.Text = "Problems (2)",
                   "The mini panel includes closed accounts in the total and counts problems separately")
+            check(total.Visible AndAlso rate.Visible AndAlso total.Text = "—" AndAlso rate.Text = "—",
+                  "Oro starts unavailable until the first readings arrive")
+            panel.UpdateOro("12,345,678", "84,320", 11, 9, 11)
+            check(totalTitle.Text = "Total Oro" AndAlso rateTitle.Text = "Oro/hour (9/11)" AndAlso
+                  total.Text = "12,345,678" AndAlso rate.Text = "84,320",
+                  "The mini panel reports separate coverage for balances and hourly rates")
             Render(panel, "mini-panel")
             check(rows.ClientSize.Height >= 7 * rows.ItemHeight, "Seven character rows fit before scrolling at the default size")
+            panel.UpdateGames(games.Take(7).ToList(), False)
+            panel.UpdateOro("8,024,610", "76,430", 6, 6, 6)
+            check(rows.GetItemRectangle(6).Bottom <= rows.ClientSize.Height AndAlso
+                  totalTitle.Text = "Total Oro" AndAlso rateTitle.Text = "Oro/hour",
+                  "Seven complete rows fit above both totals, excluding the closed slot from coverage")
+            Render(panel, "mini-panel-seven")
+            panel.UpdateGames(games, False)
+            panel.UpdateOro("12,345,678", "84,320", 11, 9, 11)
             ClickAt(rows, rows.ItemHeight \ 2)
             ClickAt(rows, rows.ItemHeight + 1)
             ClickAt(rows, rows.ItemHeight * 2 + 1, MouseButtons.Right)
@@ -77,6 +96,8 @@ Friend Module MiniPanelChecks
             press("Start all")
             press("Pause all")
             panel.UpdateGames(games, True)
+            check(total.Text = "12,345,678" AndAlso rate.Text = "84,320" AndAlso rateTitle.Text = "Oro/hour (9/11)",
+                  "Filtering problems and pausing leave the combined Oro figures intact")
             Render(panel, "mini-panel-paused")
             press("Resume all")
             press("Stop all")
@@ -85,6 +106,7 @@ Friend Module MiniPanelChecks
                   "Global buttons dispatch once per click and reflect the latest pause state")
             filter.Checked = False
             panel.Size = panel.MinimumSize
+            panel.UpdateOro("123,456,789,012", "-9,876,543,210", 8, 4, 11)
             Application.DoEvents()
             rows.TopIndex = 5
             games(5).Hp = 51
@@ -96,6 +118,13 @@ Friend Module MiniPanelChecks
                   b.Width >= TextRenderer.MeasureText(b.Text, b.Font).Width + 8) AndAlso
                   summary.Right <= filter.Left AndAlso filter.Right <= buttons.Single(Function(b) b.Text = "Dashboard").Left,
                   "At minimum size each command fits and the header controls stay separate")
+            Dim fields = {totalTitle, rateTitle, total, rate}
+            check(totalTitle.Text = "Total Oro (8/11)" AndAlso rateTitle.Text = "Oro/hour (4/11)" AndAlso
+                  fields.All(Function(field) field.Visible AndAlso field.Parent.ClientRectangle.Contains(field.Bounds) AndAlso
+                      field.Height >= field.Font.Height AndAlso field.Width >= TextRenderer.MeasureText(field.Text, field.Font).Width AndAlso
+                      Not fields.Any(Function(other) other IsNot field AndAlso field.Bounds.IntersectsWith(other.Bounds))) AndAlso
+                  rows.Parent.Bottom <= total.Parent.Top AndAlso total.Parent.Bottom <= buttons.Single(Function(b) b.Text = "Start all").Top,
+                  "Minimum size fits large balances, a negative hourly rate and both counts clear of rows and buttons")
             Render(panel, "mini-panel-minimum")
             filter.Checked = True
             panel.UpdateGames(games.Where(Function(g) Not g.HasProblem).ToList(), False)

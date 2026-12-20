@@ -37,14 +37,4 @@ Friend NotInheritable Class MandaraSteering
         Return New MapPoint(502, 321)
     End Function
 
-    Protected Overrides Function RoadY(x As Integer) As Integer
-        ' Keep every recorded sample through the bends, even when several
-        ' of them have been collapsed into a single navigation waypoint.
-        If x >= Spawn.X Then Return Spawn.Y
-        For i = 1 To Road.Length - 1
-            Dim a = Road(i - 1), b = Road(i)
-            If x >= b.X Then Return CInt(a.Y + (b.Y - a.Y) * (a.X - x) / (a.X - b.X))
-        Next
-        Return Farm.Y
-    End Function
 End Class

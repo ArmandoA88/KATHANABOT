@@ -3,6 +3,7 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _boundLauncher As LauncherWindowNumbering.NumberedLauncher
     Private ReadOnly _sessions As New SortedDictionary(Of Long, SimpleKeyPresserForm)
     Private _gameTabs As ModernTabControl
+    Private _closingGames As Boolean
 
     Private Sub InitializeGameTabs()
         If _gameTabs IsNot Nothing Then Return
@@ -67,6 +68,12 @@ Partial Public Class SimpleKeyPresserForm
     End Function
 
     Private Sub UpdateRunButtons()
+        If _workspace Is Nothing Then
+            _forceCloseAll.Enabled = _sessions.Count > 0 AndAlso Not _closingGames
+            For Each game In _sessions.Values
+                game._forceCloseAll.Enabled = _forceCloseAll.Enabled
+            Next
+        End If
         If _sessions.Count = 0 Then
             _accountRunScope.Visible = False
             _start.Enabled = Not _running AndAlso Not _pickingPixel AndAlso Not LoginPending
@@ -78,6 +85,74 @@ Partial Public Class SimpleKeyPresserForm
         _accountRunScope.Visible = True
         _start.Enabled = _sessions.Values.Any(Function(game) Not game._running AndAlso Not game._pickingPixel AndAlso Not game.LoginPending)
         _stop.Enabled = runningCount > 0 OrElse _sessions.Values.Any(Function(game) game.LoginPending)
+    End Sub
+
+    Private Function ConfirmForceClose(windows As LauncherWindowNumbering.NumberedLauncher()) As Boolean
+        Dim slots = String.Join(", ", windows.Select(Function(window) window.Number))
+        Dim target = If(windows.Length = 1, $"game {slots}", $"all {windows.Length} games")
+        Using dialog As New Form With {.Text = "Force close all games", .StartPosition = FormStartPosition.CenterParent,
+            .FormBorderStyle = FormBorderStyle.FixedDialog, .MinimizeBox = False, .MaximizeBox = False,
+            .ShowInTaskbar = False, .Font = Font, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink}
+            Dim layout As New TableLayoutPanel With {.ColumnCount = 1, .AutoSize = True, .Dock = DockStyle.Fill, .Padding = New Padding(16)}
+            layout.Controls.Add(New Label With {.AutoSize = True, .Tag = "warning",
+                .Text = $"Are you sure you want to force close {target}?"})
+            If windows.Length > 1 Then layout.Controls.Add(New Label With {.AutoSize = True, .MaximumSize = New Size(420, 0),
+                .Margin = New Padding(3, 8, 3, 0), .Text = $"Game tabs {slots}"})
+            layout.Controls.Add(New Label With {.AutoSize = True, .Margin = New Padding(3, 8, 3, 10),
+                .Text = "Unsaved progress may be lost. MANCO-BOT will stay open" & vbCrLf &
+                        "and pause automatic game recovery."})
+            Dim keep As New ModernButton With {.Text = "No, keep open", .AutoSize = True, .DialogResult = DialogResult.No}
+            Dim close As New ModernButton With {.Text = "Yes, force close", .AutoSize = True, .Tag = "danger", .DialogResult = DialogResult.Yes}
+            Dim buttons As New FlowLayoutPanel With {.AutoSize = True, .Anchor = AnchorStyles.Right, .WrapContents = False}
+            buttons.Controls.AddRange({keep, close})
+            layout.Controls.Add(buttons)
+            dialog.Controls.Add(layout)
+            dialog.AcceptButton = keep
+            dialog.CancelButton = keep
+            dialog.ActiveControl = keep
+            UiTheme.Apply(dialog)
+            Return dialog.ShowDialog(Me) = DialogResult.Yes
+        End Using
+    End Function
+
+    Private Async Sub ForceCloseAllGames()
+        If _closingGames OrElse _sessions.Count = 0 Then Return
+        ' Only numbered clients belong to this action. General's manual target can be any application.
+        Dim windows = _sessions.Values.Select(Function(game) game._boundLauncher).ToArray()
+        Dim source = _settings.LoginLauncherPath
+        If Not String.Equals(IO.Path.GetFileName(source), "HTLauncher.exe", StringComparison.OrdinalIgnoreCase) OrElse
+            Not IO.Path.IsPathFullyQualified(source) OrElse windows.Any(Function(window) window.LaunchedPath IsNot Nothing AndAlso
+                Not String.Equals(IO.Path.GetDirectoryName(window.LaunchedPath), IO.Path.GetDirectoryName(source), StringComparison.OrdinalIgnoreCase)) Then
+            _gameTabs.SelectedIndex = 0
+            _status.Text = "Check the game folder in Launcher login before closing games."
+            Return
+        End If
+        If Not ConfirmForceClose(windows) OrElse IsDisposed OrElse Disposing Then Return
+        _gameTabs.SelectedIndex = 0
+        ' The modal dialog pumps messages, so a slot could have been removed or replaced.
+        If Not windows.SequenceEqual(_sessions.Values.Select(Function(game) game._boundLauncher)) OrElse
+            Not String.Equals(source, _settings.LoginLauncherPath, StringComparison.OrdinalIgnoreCase) Then
+            _status.Text = "The game list changed. Review the open games and confirm again."
+            Return
+        End If
+
+        _closingGames = True
+        UpdateRunButtons()
+        Try
+            StopAllGames("Stopped for force close.")
+            _status.Text = "Closing games…"
+            Dim closed = Await Task.WhenAll(windows.Select(Function(window)
+                Dim executable = If(window.LaunchedPath, source)
+                Return Task.Run(Function() DisconnectRecovery.ForceCloseGame(window, executable))
+            End Function))
+            If IsDisposed OrElse Disposing Then Return
+            Dim failed = windows.Where(Function(window, index) Not closed(index)).Select(Function(window) window.Number).ToArray()
+            _status.Text = If(failed.Length = 0, "All games closed. Automatic recovery paused.",
+                $"Could not confirm closure of game tabs {String.Join(", ", failed)}. Automatic recovery paused.")
+        Finally
+            _closingGames = False
+            If Not IsDisposed AndAlso Not Disposing Then UpdateRunButtons()
+        End Try
     End Sub
 
     Private Sub RunFromGeneral(startAccounts As Boolean)

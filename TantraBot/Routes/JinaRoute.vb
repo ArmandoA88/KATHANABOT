@@ -1,6 +1,8 @@
 Imports MapPoint = System.Drawing.Point
 
 Friend NotInheritable Class JinaRoute
+    Friend Const MaxSpawnRadius As Integer = 25
+
     ' Paired light and dark strokes across the native JINA TOWN label, relative to the default map layout.
     Friend Shared ReadOnly Town As New PromptPattern With {
         .Area = New Rectangle(670, 363, 70, 17),

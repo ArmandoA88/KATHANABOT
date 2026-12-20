@@ -11,6 +11,7 @@ Public Class BarCalibration
     ' Present on rectangular selections. Older profiles store a directed line and its full-color samples.
     Public Property SampleY As Integer?
     Public Property FillArgb As Integer
+    Public Property AlternateFillArgb As Integer?
     Public Property StartBelow As Integer = 40
     Public Property RecoverTo As Integer = 65
     Public Property ReserveBelow As Integer
@@ -42,13 +43,24 @@ Public Class BarCalibration
                                  CInt(Math.Round(StartY + (EndY - StartY) * fraction)))
     End Function
 
+    Friend Function MatchesSample(index As Integer, actual As Color, tolerance As Integer) As Boolean
+        Dim reference = Color.FromArgb(If(SampleY.HasValue, FillArgb, FullColors(index)))
+        If SampleY.HasValue AndAlso AlternateFillArgb.HasValue Then
+            ' The two native HUD shades each vary by one level per channel.
+            ' The unfilled section is black even at the loosest user tolerance.
+            If (actual.ToArgb() And &HFFFFFF) = 0 Then Return False
+            If PixelTriggerState.ColorsMatch(actual, Color.FromArgb(AlternateFillArgb.Value), 1) Then Return True
+            tolerance = Math.Max(1, tolerance)
+        End If
+        Return PixelTriggerState.ColorsMatch(actual, reference, tolerance)
+    End Function
+
     Public Function Estimate(samples As Color?(), offset As Integer, tolerance As Integer) As Integer?
         If SampleY.HasValue Then
-            Dim filled = Color.FromArgb(FillArgb)
             Dim count As Integer
             For i = offset To offset + SampleCount - 1
                 If Not samples(i).HasValue Then Return Nothing
-                If PixelTriggerState.ColorsMatch(samples(i).Value, filled, tolerance) Then count += 1
+                If MatchesSample(i - offset, samples(i).Value, tolerance) Then count += 1
             Next
             Return count
         End If
@@ -58,7 +70,7 @@ Public Class BarCalibration
         Dim errors As Integer
         For i = 0 To SampleCount - 1
             If Not samples(offset + i).HasValue Then Return Nothing
-            matches(i) = PixelTriggerState.ColorsMatch(samples(offset + i).Value, Color.FromArgb(FullColors(i)), tolerance)
+            matches(i) = MatchesSample(i, samples(offset + i).Value, tolerance)
             If matches(i) Then errors += 1
         Next
         Dim bestErrors = errors, percent = 0

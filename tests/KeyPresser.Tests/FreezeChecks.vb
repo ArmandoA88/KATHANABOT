@@ -55,7 +55,7 @@ Friend Module FreezeChecks
         End Using
     End Sub
 
-    Private Class Fixture
+    Friend Class Fixture
         Implements IDisposable
         Public ReadOnly Child As Process
         Public ReadOnly Window As LauncherWindowNumbering.NumberedLauncher
@@ -105,6 +105,32 @@ Friend Module FreezeChecks
             End Try
         End Sub
     End Class
+
+    Friend Sub CheckForceClose(check As Action(Of Boolean, String))
+        Using target As New Fixture(ignoreClose:=True), other As New Fixture()
+            Dim window = target.Window
+            Dim executable = window.LaunchedPath
+            Dim differentFolder = Path.Combine(AppContext.BaseDirectory, "other", Path.GetFileName(executable))
+            check(Not DisconnectRecovery.ForceCloseGame(window, differentFolder) AndAlso Not target.Child.HasExited,
+                  "Force close rejects an executable with the same filename in a different folder")
+
+            Dim stale As New LauncherWindowNumbering.NumberedLauncher With {
+                .Number = window.Number, .ProcessName = window.ProcessName, .LaunchedPath = executable,
+                .Pid = window.Pid, .Handle = window.Handle, .Started = window.Started + 1L}
+            check(Not DisconnectRecovery.ForceCloseGame(stale, executable) AndAlso Not target.Child.HasExited,
+                  "Force close rejects a reused PID with a different creation time")
+            stale.Started = window.Started
+            stale.Handle = other.Window.Handle
+            check(Not DisconnectRecovery.ForceCloseGame(stale, executable) AndAlso
+                  Not target.Child.HasExited AndAlso Not other.Child.HasExited,
+                  "Force close rejects an HWND owned by another instance of the same executable")
+
+            check(DisconnectRecovery.ForceCloseGame(window, executable) AndAlso target.Child.WaitForExit(5000) AndAlso
+                  Not other.Child.HasExited, "Force close ends only the confirmed game even when it ignores WM_CLOSE")
+            check(Not DisconnectRecovery.ForceCloseGame(window, executable) AndAlso Not other.Child.HasExited,
+                  "A stale request for an exited game cannot close another instance")
+        End Using
+    End Sub
 
     Friend Sub CheckTaskbar(check As Action(Of Boolean, String))
         Dim dir = Directory.CreateTempSubdirectory("NeoBot-alert-")

@@ -4,7 +4,6 @@ Partial Friend NotInheritable Class MapNavigator
     Private Const FreshFarmSampleMs As Integer = 1600
     Private Const MapReopenWaitMs As Integer = 8000
     Private Const MapTransitionRetryMs As Integer = 6500
-    Private Const MaxFarmStep As Double = 25
     Private _awaitingRecordingRespawn As Boolean
     Private _confirmedDuringSpawnCheck As Boolean
     Private _replayDeclinedSpawn As Boolean
@@ -505,6 +504,14 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         Dim layout = If(sample.CompactMapVisible, GameMapLayout.Compact,
                         If(sample.MapPanelVisible OrElse sample.DisplayPosition.HasValue, GameMapLayout.Expanded, GameMapLayout.Hidden))
+        ' A return may start before this client has ever shown its map.
+        ' Never race I with M while an inventory still needs verification.
+        If open AndAlso ReturnNeedsCoordinates AndAlso layout = GameMapLayout.Hidden AndAlso
+            (Not sample.Inventory.IsEmpty OrElse _inventoryRequestedAt.HasValue) Then
+            _mapRequestSampleAt = Nothing
+            sample.MapWait = "Waiting for a clear view of Inventario before opening the map."
+            Return
+        End If
         If open AndAlso sample.MapName <> "" AndAlso (sample.CompactRouteConfirmed OrElse sample.ReadoutArea.Size = MapArea.Size) Then
             _lastRouteReadout = sample.ReadoutArea
         ElseIf layout = GameMapLayout.Hidden AndAlso Not _lastRouteReadout.IsEmpty Then
@@ -592,7 +599,7 @@ Partial Friend NotInheritable Class MapNavigator
         _mapRequestSampleAt = Nothing
         Dim position = sample.Position.Value
         Dim plan = _returnPlan.ForMap(sample.MapName)
-        Dim knownSpawn = plan IsNot Nothing AndAlso plan.HasRoute()
+        Dim knownSpawn = plan IsNot Nothing AndAlso plan.HasRoute(sample.MapName)
         If _spawnCandidate.HasValue AndAlso (_farmMap <> sample.MapName OrElse _spawnCandidate.Value <> position OrElse
             sample.CapturedAt - _farmSampleAt > FreshFarmSampleMs) Then
             _spawnCandidate = Nothing

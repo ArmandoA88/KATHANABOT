@@ -97,6 +97,12 @@ Public NotInheritable Class LauncherWindowNumbering
                 If Not slotsByPath.TryAdd(entry.Value, entry.Key) Then slotsByPath(entry.Value) = 0
             Next
         End If
+        ' A changed game folder invalidates cached launches from the previous installation,
+        ' even when both installations use identical filenames and launcher binaries.
+        If Not String.IsNullOrEmpty(sourceExecutable) Then
+            Dim folder = IO.Path.GetDirectoryName(sourceExecutable)
+            paths.RemoveWhere(Function(path) Not String.Equals(IO.Path.GetDirectoryName(path), folder, StringComparison.OrdinalIgnoreCase))
+        End If
         Dim imageNames As New HashSet(Of String)(paths.Select(Function(path) IO.Path.GetFileNameWithoutExtension(path)), StringComparer.OrdinalIgnoreCase) From {processName}
         For Each instance In Process.GetProcesses()
             Using instance
@@ -108,7 +114,9 @@ Public NotInheritable Class LauncherWindowNumbering
                     candidateName = actualName
                     Dim identity = (Pid:=instance.Id, Started:=instance.StartTime.ToUniversalTime().Ticks)
                     Dim verifiedPath As String = _launchedPaths.GetValueOrDefault(identity)
-                    If verifiedPath Is Nothing AndAlso Not String.Equals(actualName, processName, StringComparison.OrdinalIgnoreCase) Then
+                    If verifiedPath IsNot Nothing Then
+                        If Not paths.Contains(verifiedPath) Then Continue For
+                    ElseIf Not String.Equals(actualName, processName, StringComparison.OrdinalIgnoreCase) Then
                         Dim image = instance.MainModule?.FileName
                         If String.IsNullOrEmpty(image) OrElse (paths.Contains(image) AndAlso String.IsNullOrEmpty(sourceExecutable)) Then
                             deferredImages.Add(actualName)
@@ -131,9 +139,14 @@ Public NotInheritable Class LauncherWindowNumbering
                             _verifiedCopies(identity) = sourceExecutable
                         End If
                         verifiedPath = image
-                    ElseIf verifiedPath Is Nothing AndAlso sourceExecutable IsNot Nothing AndAlso slotsByPath.GetValueOrDefault(sourceExecutable) > 0 AndAlso
-                        String.Equals(instance.MainModule?.FileName, sourceExecutable, StringComparison.OrdinalIgnoreCase) Then
-                        verifiedPath = sourceExecutable
+                    ElseIf Not String.IsNullOrEmpty(sourceExecutable) Then
+                        Dim image = instance.MainModule?.FileName
+                        If String.IsNullOrEmpty(image) Then
+                            deferredImages.Add(actualName)
+                            Continue For
+                        End If
+                        If Not String.Equals(image, sourceExecutable, StringComparison.OrdinalIgnoreCase) Then Continue For
+                        If slotsByPath.GetValueOrDefault(sourceExecutable) > 0 Then verifiedPath = sourceExecutable
                     End If
                     live.Add(identity)
                     If automatic.Count > 0 OrElse reserved.Count > 0 Then
@@ -141,8 +154,7 @@ Public NotInheritable Class LauncherWindowNumbering
                         ' a login slot just from a matching process name.
                         If verifiedPath IsNot Nothing AndAlso slotsByPath.GetValueOrDefault(verifiedPath) > 0 Then
                             deferredImages.Add(actualName)
-                        ElseIf Not _numbers.ContainsKey(identity) AndAlso
-                            (verifiedPath IsNot Nothing OrElse PossibleSource(instance, sourceExecutable)) Then
+                        ElseIf Not _numbers.ContainsKey(identity) Then
                             pending(identity) = actualName
                         End If
                     End If
@@ -309,16 +321,6 @@ Public NotInheritable Class LauncherWindowNumbering
             Next
         End If
         Return result
-    End Function
-
-    Private Shared Function PossibleSource(instance As Process, source As String) As Boolean
-        If String.IsNullOrEmpty(source) Then Return True
-        Try
-            Dim path = instance.MainModule?.FileName
-            Return String.IsNullOrEmpty(path) OrElse String.Equals(path, source, StringComparison.OrdinalIgnoreCase)
-        Catch ex As Exception When TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ComponentModel.Win32Exception OrElse TypeOf ex Is NotSupportedException
-            Return True
-        End Try
     End Function
 
     Private Sub ClaimSlot(window As LauncherWindow, slot As Long, used As HashSet(Of Long))

@@ -20,12 +20,18 @@ Friend NotInheritable Class HudBarProposal
         Dim origin = Frame.CapturedArea.Location
         ' Both bars fill from the left. These rows run above the overlaid numbers.
         Dim fill = Color.FromArgb(Frame.Pixels(sampleY * Frame.CapturedArea.Width + 3))
-        ' An empty meter exposes the background at its first sample. Use its native fill color.
+        ' Imperio V2 shifts the fill texture by one row as the meter changes. Keep
+        ' the same calibration through both shades so a redraw cannot reset recovery.
         Dim isHp = top = 20
         Dim hasFill = If(isHp, CInt(fill.R) - Math.Max(fill.G, fill.B), CInt(fill.B) - Math.Max(fill.R, fill.G)) >= 80
+        Dim normal = If(isHp, &HFFB40C04, &HFF3636C0)
+        Dim shifted = If(isHp, &HFF940A03, &HFF110E9F)
+        Dim native = Not hasFill OrElse PixelTriggerState.ColorsMatch(fill, Color.FromArgb(normal), 1) OrElse
+            PixelTriggerState.ColorsMatch(fill, Color.FromArgb(shifted), 1)
         Return New BarCalibration With {.StartX = origin.X + 3, .EndX = origin.X + 166,
             .StartY = origin.Y + top, .EndY = origin.Y + bottom, .SampleY = origin.Y + sampleY,
-            .FillArgb = If(hasFill, fill.ToArgb() Or &HFF000000, If(isHp, &HFFB40C04, &HFF3636C0))}
+            .FillArgb = If(native, normal, fill.ToArgb() Or &HFF000000),
+            .AlternateFillArgb = If(native, shifted, CType(Nothing, Integer?))}
     End Function
 
     Friend Shared Function Find(frame As GameTextReading) As HudBarProposal

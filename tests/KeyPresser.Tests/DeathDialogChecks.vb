@@ -27,6 +27,24 @@ Friend Module DeathDialogChecks
             Next
             check(Not DeathDialogReader.FindButton(missingText).HasValue, "Aceptar and a partial death message do not confirm respawn")
             check(Not uncalibrated.RespawnButton(missingText).HasValue, "The default return plan rejects a partial death warning")
+            For Each area In {full.CapturedArea, small.CapturedArea}
+                Dim v2 = SampleFrame(sample, client, area, Point.Empty)
+                For y = 373 To 385
+                    Dim row = (y - area.Top) * area.Width - area.Left
+                    Array.Copy(v2.Pixels, row + 601, v2.Pixels, row + 371 + 13 * area.Width, 49)
+                    Array.Clear(v2.Pixels, row + 601, 49)
+                Next
+                check(DeathDialogReader.FindButton(v2).Equals(expected) AndAlso uncalibrated.RespawnButton(v2).Equals(expected),
+                      $"V2 wrapped death prompt finds the original Aceptar in a {area.Width}px capture")
+                Dim extra = (390 - area.Top) * area.Width + 460 - area.Left
+                v2.Pixels(extra) = Color.White.ToArgb()
+                check(Not DeathDialogReader.FindButton(v2).HasValue, "V2 refuses extra wording on the second line")
+                v2.Pixels(extra) = 0
+                For y = 386 To 398
+                    Array.Clear(v2.Pixels, (y - area.Top) * area.Width + 371 - area.Left, 49)
+                Next
+                check(Not DeathDialogReader.FindButton(v2).HasValue, "V2 refuses a missing final word even with Aceptar present")
+            Next
             For y = 417 To 431
                 Array.Clear(full.Pixels, y * client.Width + 574, 45)
             Next

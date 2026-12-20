@@ -6,6 +6,7 @@ Friend Module CharacterEntry
         Wait
         SelectServer
         EnterServer
+        AtPicker
         ChooseCharacter
         ReturnToPicker
         AcceptCharacter
@@ -27,7 +28,7 @@ Friend Module CharacterEntry
         Confirm
     End Enum
 
-    ' Called only for two matching reads of the single online server. A posted
+    ' Called only for two matching reads of the intended online server. A posted
     ' click can be missed while several clients are loading at the same time.
     Friend Class ServerEntry
         Private _nextSelect, _nextEnter As Long
@@ -57,10 +58,20 @@ Friend Module CharacterEntry
         End Function
     End Class
 
+    ' A new profile can join the server but must stop at the picker.
+    Friend Async Function JoinServerAsync(window As LauncherWindowNumbering.NumberedLauncher, token As CancellationToken) As Task(Of Boolean)
+        Return (Await NavigateAsync(window, "", token).ConfigureAwait(False)) = ""
+    End Function
+
     ' Empty means two reads of the expected native in-world nameplate.
     Friend Async Function RunAsync(window As LauncherWindowNumbering.NumberedLauncher, expectedName As String,
                                    token As CancellationToken) As Task(Of String)
         If String.IsNullOrWhiteSpace(expectedName) Then Return "Set the usual character in Profile"
+        Return Await NavigateAsync(window, expectedName, token).ConfigureAwait(False)
+    End Function
+
+    Private Async Function NavigateAsync(window As LauncherWindowNumbering.NumberedLauncher, expectedName As String,
+                                         token As CancellationToken) As Task(Of String)
         Using instance = Process.GetProcessById(window.Pid)
             Dim last As New Observation
             Dim server As New ServerEntry()
@@ -81,7 +92,7 @@ Friend Module CharacterEntry
                 last = seen
                 If stable AndAlso IsCurrent(instance, window) AndAlso ClientSize(window.Handle) = size Then
                     Select Case seen.Kind
-                        Case StepKind.InWorld
+                        Case StepKind.InWorld, StepKind.AtPicker
                             Return ""
                         Case StepKind.OtherCharacter
                             Return "Different character in game: " & seen.Name
@@ -140,7 +151,9 @@ Friend Module CharacterEntry
                 Return seen
             End If
             Dim selection = CharacterSelectionReader.Inspect(frame, expected)
-            If selection.AcceptButton.HasValue Then
+            If selection.PickerVisible AndAlso expected.Length = 0 Then
+                seen.Kind = StepKind.AtPicker
+            ElseIf selection.AcceptButton.HasValue Then
                 seen.Kind = StepKind.AcceptCharacter
                 seen.Target = selection.AcceptButton.Value
             ElseIf selection.BackToPicker.HasValue Then

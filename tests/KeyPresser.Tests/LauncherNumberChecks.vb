@@ -182,6 +182,7 @@ Friend Module LauncherNumberChecks
                 Dim reopened = New LauncherWindowNumbering().Scan(CancellationToken.None, originalName, launcherPaths:=paths, sourceExecutable:=source)
                 check(reopened.OpenWindows.Any(Function(w) w.Number = 7 AndAlso w.Pid = pid AndAlso w.ProcessName = name AndAlso w.LaunchedPath = destination),
                       "A fresh scanner rediscovers a renamed game and retains the verified executable for its login")
+                CheckInstallationChange(scanner, source, destination, check)
             End Using
         Finally
             If pid <> 0 Then
@@ -203,6 +204,33 @@ Friend Module LauncherNumberChecks
             End Try
         Finally
             File.Delete(destination)
+        End Try
+    End Sub
+
+    Private Sub CheckInstallationChange(scanner As LauncherWindowNumbering, source As String, running As String, check As Action(Of Boolean, String))
+        Dim folder = Directory.CreateTempSubdirectory("LauncherInstall-")
+        Dim newSource = Path.Combine(folder.FullName, Path.GetFileName(source))
+        Dim newCopy = Path.Combine(folder.FullName, Path.GetFileName(running))
+        Try
+            File.Copy(source, newSource)
+            File.Copy(running, newCopy)
+            ' Treat the running probe's filename as the original launcher in the new installation.
+            Dim plain = New LauncherWindowNumbering().Scan(CancellationToken.None, Path.GetFileNameWithoutExtension(newCopy), sourceExecutable:=newCopy)
+            check(plain.OpenWindows.Count = 0 AndAlso plain.NewLaunchers.Count = 0,
+                  "A same-named launcher in a different installation cannot claim a tab by its numbered title")
+            Dim attempted As Boolean
+            Dim changed = scanner.Scan(CancellationToken.None, Path.GetFileNameWithoutExtension(newSource), sourceExecutable:=newSource,
+                launcherPaths:=New Dictionary(Of Long, String) From {{7, newCopy}}, launchSlots:={7L}, automaticSlots:={7L},
+                startInstance:=Function(slot)
+                                   attempted = True
+                                   Return Nothing
+                               End Function)
+            check(changed.OpenWindows.Count = 0 AndAlso changed.WindowsChanged AndAlso attempted,
+                  "Switching game folders releases a previously launched account for recovery in the new installation")
+        Finally
+            File.Delete(newCopy)
+            File.Delete(newSource)
+            folder.Delete()
         End Try
     End Sub
 

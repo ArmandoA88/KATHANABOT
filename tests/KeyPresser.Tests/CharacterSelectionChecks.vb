@@ -16,6 +16,64 @@ Friend Module CharacterSelectionChecks
             .Pixels = New Integer(1024 * 768 - 1) {}}
     End Function
 
+    Private Sub ServerLabel(menu As GameTextReading, text As String, centerX As Integer, y As Integer, ink As Color)
+        Dim columns As New List(Of Integer)
+        For Each letter In text
+            Dim ch = letter
+            Dim glyph = CharacterNameReader.Glyphs.Value.Single(Function(entry) entry.Value.Contains(ch)).Key
+            If columns.Count > 0 Then columns.Add(0)
+            For i = 0 To glyph.Length - 1 Step 4
+                columns.Add(Convert.ToInt32(glyph.Substring(i, 4), 16))
+            Next
+        Next
+        Dim left = centerX - (columns.Count - 1) \ 2
+        For x = 0 To columns.Count - 1
+            For row = 0 To 12
+                If (columns(x) And (1 << row)) <> 0 Then menu.Pixels((y - 7 + row) * menu.ClientSize.Width + left + x) = ink.ToArgb()
+            Next
+        Next
+    End Sub
+
+    Private Sub ServerLine(menu As GameTextReading, y As Integer, name As String, status As String, ink As Color, Optional selected As Boolean = False)
+        Dim background = If(selected, Color.FromArgb(220, 168, 69), Color.FromArgb(92, 65, 38))
+        For row = y - 11 To y + 12
+            Array.Fill(menu.Pixels, background.ToArgb(), row * menu.ClientSize.Width + 395, 232)
+        Next
+        ServerLabel(menu, name, 476, y, ink)
+        ServerLabel(menu, status, 597, y, ink)
+    End Sub
+
+    Private Sub CheckImperioServers(atlas As Bitmap, check As Action(Of Boolean, String))
+        Dim menu = Frame()
+        Place(menu, atlas, 104, 120, 20, 452, 199)
+        Place(menu, atlas, 172, 62, 19, 423, 544)
+        ServerLine(menu, 269, "Latinoamerica", "Online", Color.Yellow)
+        ServerLine(menu, 313, "Global", "Online", Color.White, selected:=True)
+        Dim result = CharacterSelectionReader.Inspect(menu, "xBLASTx")
+        check(CharacterSelectionReader.Inspect(menu, "").ServerRow.Equals(New Point(476, 269)),
+              "V2 profiles still learning their character also target Latinoamerica by name")
+        check(result.ServerRow.Equals(New Point(476, 269)) AndAlso Not result.ServerSelected AndAlso Not result.ServerAccept.HasValue,
+              "V2 selects Latinoamerica by name even when Global is already highlighted")
+        ServerLine(menu, 269, "Global", "Online", Color.White)
+        ServerLine(menu, 313, "Latinoamerica", "Online", Color.Yellow, selected:=True)
+        result = CharacterSelectionReader.Inspect(menu, "xBLASTx")
+        check(result.ServerRow.Equals(New Point(476, 313)) AndAlso result.ServerSelected AndAlso result.ServerAccept.Equals(New Point(451, 553)),
+              "After server reordering only the highlighted Latinoamerica row enables Aceptar")
+        ServerLine(menu, 269, "Latinoamerica", "Online", Color.Yellow)
+        result = CharacterSelectionReader.Inspect(menu, "xBLASTx")
+        check(Not result.ServerRow.HasValue AndAlso Not result.ServerSelected AndAlso Not result.ServerAccept.HasValue,
+              "Duplicate online Latinoamerica rows cannot be resolved by highlight")
+        ServerLine(menu, 269, "Global", "Online", Color.White, selected:=True)
+        For Each sample In {(Name:="Latinoamerica", Status:="Offline", Reason:="offline"),
+                            (Name:="LatinoamericaX", Status:="Online", Reason:="only a partial match"),
+                            (Name:="", Status:="", Reason:="absent")}
+            ServerLine(menu, 313, sample.Name, sample.Status, Color.Yellow)
+            result = CharacterSelectionReader.Inspect(menu, "xBLASTx")
+            check(Not result.ServerRow.HasValue AndAlso Not result.ServerSelected AndAlso Not result.ServerAccept.HasValue,
+                  "Global cannot substitute when Latinoamerica is " & sample.Reason)
+        Next
+    End Sub
+
     Public Sub Run(check As Action(Of Boolean, String))
         Using stream = GetType(CharacterSelectionChecks).Assembly.GetManifestResourceStream("CharacterSelectionGlyphs.png"), atlas As New Bitmap(stream)
             Dim picker = Frame()
@@ -31,16 +89,49 @@ Friend Module CharacterSelectionChecks
             check(Not CharacterSelectionReader.Inspect(picker, "xCOSMICGAROUx").CharacterButton.HasValue,
                   "Two identical visible character names leave the picker untouched")
 
+            For Each center In {208, 815}
+                Dim wide = Frame()
+                Place(wide, atlas, 0, 98, 20, 820, 672)
+                ServerLabel(wide, "xSONICx", center, 279, Color.White)
+                ServerLabel(wide, "seiya", 512, 317, Color.White)
+                Dim model = CharacterSelectionReader.Inspect(wide, "xSONICx").CharacterButton
+                check(model.HasValue AndAlso Math.Abs(model.Value.X - center) <= 1 AndAlso model.Value.Y = 369,
+                      "V2 matches the entire outer name at " & center & " and aims below the head")
+                ServerLabel(wide, "xSONICx", 1023 - center, 279, Color.White)
+                check(Not CharacterSelectionReader.Inspect(wide, "xSONICx").CharacterButton.HasValue,
+                      "Duplicate names on opposite outer platforms leave both characters untouched")
+            Next
+
             Dim detail = Frame()
             Place(detail, atlas, 0, 98, 20, 820, 672)
             Place(detail, atlas, 42, 189, 44, 153, 135)
             Place(detail, atlas, 86, 230, 18, 135, 482)
             Dim own = CharacterSelectionReader.Inspect(detail, "xSAMURAIx")
+            Dim unknown = CharacterSelectionReader.Inspect(detail, "")
+            check(unknown.PickerVisible AndAlso Not unknown.CharacterButton.HasValue AndAlso
+                  Not unknown.AcceptButton.HasValue AndAlso Not unknown.BackToPicker.HasValue,
+                  "An unnamed slot stops at the picker without acting on any character")
             check(own.AcceptButton.Equals(New Point(163, 491)) AndAlso Not own.BackToPicker.HasValue,
                   "Selected character name and detail buttons identify the correct Aceptar")
             Dim other = CharacterSelectionReader.Inspect(detail, "seiya")
             check(Not other.AcceptButton.HasValue AndAlso other.BackToPicker.Equals(New Point(333, 491)),
                   "An identified different character can only return through Cancelar")
+
+            Dim v2 = Frame()
+            Place(v2, atlas, 0, 98, 20, 820, 672)
+            ServerLabel(v2, "Nombre", 236, 145, Color.White)
+            ServerLabel(v2, "xBLASTx", 234, 170, Color.White)
+            ServerLabel(v2, "Aceptar", 131, 490, Color.White)
+            ServerLabel(v2, "Desbuguear", 201, 490, Color.White)
+            ServerLabel(v2, "Cancelar", 342, 490, Color.White)
+            check(Not CharacterSelectionReader.Inspect(v2, "xBLASTx").AcceptButton.HasValue,
+                  "The new four-button layout still requires all three original action labels")
+            ServerLabel(v2, "Borrar", 272, 490, Color.White)
+            Dim v2Accept = CharacterSelectionReader.Inspect(v2, "xBLASTx").AcceptButton
+            check(v2Accept.HasValue AndAlso Math.Abs(v2Accept.Value.X - 131) <= 1 AndAlso v2Accept.Value.Y = 490,
+                  "The four-button V2 details panel selects only Aceptar for the saved name")
+            check(Not CharacterSelectionReader.Inspect(v2, "xBLAST").AcceptButton.HasValue,
+                  "The V2 details panel rejects an incomplete name")
 
             Dim server = Frame()
             Place(server, atlas, 104, 120, 20, 452, 199)
@@ -70,6 +161,7 @@ Friend Module CharacterSelectionChecks
             Place(server, atlas, 124, 232, 24, 395, 302)
             check(Not CharacterSelectionReader.Inspect(server, "xBLASTx").ServerRow.HasValue,
                   "Multiple online server options cannot be selected by position")
+            CheckImperioServers(atlas, check)
         End Using
     End Sub
 End Module

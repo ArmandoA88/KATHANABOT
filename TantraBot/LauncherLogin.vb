@@ -37,6 +37,8 @@ End Class
 Public NotInheritable Class LauncherLogin
     Private Const ProbeIntervalMs As Integer = 200
     Private Shared ReadOnly FollowUpDelay As TimeSpan = TimeSpan.FromSeconds(10)
+    Private Shared ReadOnly SubmitGate As New SemaphoreSlim(1, 1)
+    Private Shared _nextSubmit As Long
 
     Public Shared Function SendAsync(window As LauncherWindowNumbering.NumberedLauncher, executable As String,
                                      protectedAccount As String, token As CancellationToken) As Task(Of Boolean)
@@ -60,33 +62,78 @@ Public NotInheritable Class LauncherLogin
                         Return IsCurrent(window, instance) AndAlso
                             KeyPresserInput.TryPressBackgroundKey(window.Handle, window.Pid, CUInt(key), reason)
                     End Function
-                If Not press(Keys.Space) Then Return False
-                Await Task.Delay(400, token).ConfigureAwait(False)
-                If Not Await WaitForResponsiveWindowAsync(window, instance, token, consecutiveReplies:=1).ConfigureAwait(False) Then Return False
-                Dim usernameField = KeyPresserInput.BackgroundReceiver(window.Handle, window.Pid)
-                ' The opening Space may also have been typed into the username field.
-                If Not IsCurrent(window, instance) OrElse Not PrepareLoginField(window, usernameField, token) Then Return False
-                If Not SendText(window, instance, account.Username, usernameField, token) Then Return False
-                ' Give the launcher a chance to consume the last username character before changing fields.
-                If Not Await WaitForResponsiveWindowAsync(window, instance, token, consecutiveReplies:=1).ConfigureAwait(False) Then Return False
-                Dim tabError As String = Nothing
-                token.ThrowIfCancellationRequested()
-                If Not KeyPresserInput.TryPressBackgroundKey(window.Handle, window.Pid, CUInt(Keys.Tab), tabError, usernameField) Then Return False
-                Await Task.Delay(250, token).ConfigureAwait(False)
-                If Not Await WaitForResponsiveWindowAsync(window, instance, token, consecutiveReplies:=1).ConfigureAwait(False) Then Return False
-                Dim passwordField = KeyPresserInput.BackgroundReceiver(window.Handle, window.Pid)
-                If Not IsCurrent(window, instance) OrElse Not PrepareLoginField(window, passwordField, token, usernameField) Then Return False
-                If Not SendText(window, instance, account.Password, passwordField, token) OrElse Not press(Keys.Enter) Then Return False
+                Dim imperioV2 = ImperioLauncher.UsesV2Login(executable)
+                If imperioV2 Then
+                    If Not Await SubmitImperioLoginAsync(window, instance, account, token).ConfigureAwait(False) Then Return False
+                Else
+                    If Not press(Keys.Space) Then Return False
+                    Await Task.Delay(400, token).ConfigureAwait(False)
+                    If Not Await WaitForResponsiveWindowAsync(window, instance, token, consecutiveReplies:=1).ConfigureAwait(False) Then Return False
+                    Dim usernameField = KeyPresserInput.BackgroundReceiver(window.Handle, window.Pid)
+                    ' The opening Space may also have been typed into the username field.
+                    If Not IsCurrent(window, instance) OrElse Not PrepareLoginField(window, usernameField, token) Then Return False
+                    If Not SendText(window, instance, account.Username, usernameField, token) Then Return False
+                    ' Give the launcher a chance to consume the last username character before changing fields.
+                    If Not Await WaitForResponsiveWindowAsync(window, instance, token, consecutiveReplies:=1).ConfigureAwait(False) Then Return False
+                    Dim tabError As String = Nothing
+                    token.ThrowIfCancellationRequested()
+                    If Not KeyPresserInput.TryPressBackgroundKey(window.Handle, window.Pid, CUInt(Keys.Tab), tabError, usernameField) Then Return False
+                    Await Task.Delay(250, token).ConfigureAwait(False)
+                    If Not Await WaitForResponsiveWindowAsync(window, instance, token, consecutiveReplies:=1).ConfigureAwait(False) Then Return False
+                    Dim passwordField = KeyPresserInput.BackgroundReceiver(window.Handle, window.Pid)
+                    If Not IsCurrent(window, instance) OrElse Not PrepareLoginField(window, passwordField, token, usernameField) Then Return False
+                    If Not SendText(window, instance, account.Password, passwordField, token) Then Return False
+                    If Not press(Keys.Enter) Then Return False
+                End If
                 If Not sendFollowUp Then Return True
+                If imperioV2 Then Return Await CharacterEntry.JoinServerAsync(window, token).ConfigureAwait(False)
                 Await Task.Delay(FollowUpDelay, token).ConfigureAwait(False)
                 If Not Await WaitForResponsiveWindowAsync(window, instance, token).ConfigureAwait(False) Then Return False
                 Return press(Keys.Enter)
             End Using
         Catch ex As Exception When TypeOf ex Is ArgumentException OrElse TypeOf ex Is InvalidOperationException OrElse
                                    TypeOf ex Is ComponentModel.Win32Exception OrElse TypeOf ex Is CryptographicException OrElse
-                                   TypeOf ex Is FormatException OrElse TypeOf ex Is JsonException OrElse TypeOf ex Is InvalidDataException
+                                   TypeOf ex Is FormatException OrElse TypeOf ex Is JsonException OrElse TypeOf ex Is InvalidDataException OrElse
+                                   TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
             Return False
         End Try
+    End Function
+
+    Private Shared Async Function SubmitImperioLoginAsync(window As LauncherWindowNumbering.NumberedLauncher, instance As Process,
+                                                          account As LauncherAccount, token As CancellationToken) As Task(Of Boolean)
+        Using capture As New BackgroundPixelCapture(window.Handle, window.Pid)
+            If Not Await ImperioLoginPanel.WaitAsync(capture, token).ConfigureAwait(False) Then Return False
+            token.ThrowIfCancellationRequested()
+            If Not IsCurrent(window, instance) OrElse
+                Not KeyPresserInput.TryClickBackground(window.Handle, window.Pid, ImperioLoginPanel.UsernamePoint) Then Return False
+            If Not Await WaitForResponsiveWindowAsync(window, instance, token, 1).ConfigureAwait(False) Then Return False
+            Dim receiver = KeyPresserInput.BackgroundReceiver(window.Handle, window.Pid)
+            ' The client may have remembered an ID and placed the cursor in the password row.
+            If Not SendText(window, instance, New String(ChrW(8), 32), receiver, token) Then Return False
+            If Not Await ImperioLoginPanel.WaitAsync(capture, token, ImperioLoginPanel.Field.Username).ConfigureAwait(False) Then Return False
+            If Not SendText(window, instance, account.Username, receiver, token) Then Return False
+            If Not Await WaitForResponsiveWindowAsync(window, instance, token, 1).ConfigureAwait(False) Then Return False
+            If Not KeyPresserInput.TryClickBackground(window.Handle, window.Pid, ImperioLoginPanel.PasswordPoint) Then Return False
+            If Not Await ImperioLoginPanel.WaitAsync(capture, token, ImperioLoginPanel.Field.Password).ConfigureAwait(False) Then Return False
+            If Not SendText(window, instance, account.Password, receiver, token) Then Return False
+            ' Seven clients can finish loading together. Let each render the masked
+            ' field and stagger only the final Aceptar clicks, never the server scans.
+            If Not Await WaitForResponsiveWindowAsync(window, instance, token, 1).ConfigureAwait(False) OrElse
+                Not Await ImperioLoginPanel.WaitAsync(capture, token, ImperioLoginPanel.Field.Filled).ConfigureAwait(False) Then Return False
+            Await SubmitGate.WaitAsync(token).ConfigureAwait(False)
+            Try
+                Dim delay = _nextSubmit - Environment.TickCount64
+                If delay > 0 Then Await Task.Delay(CInt(delay), token).ConfigureAwait(False)
+                If Not Await ImperioLoginPanel.WaitAsync(capture, token, ImperioLoginPanel.Field.Filled, 1000).ConfigureAwait(False) Then Return False
+                token.ThrowIfCancellationRequested()
+                If Not IsCurrent(window, instance) OrElse KeyPresserInput.BackgroundReceiver(window.Handle, window.Pid) <> receiver OrElse
+                    Not KeyPresserInput.TryClickBackground(window.Handle, window.Pid, ImperioLoginPanel.AcceptPoint) Then Return False
+                _nextSubmit = Environment.TickCount64 + 2000
+                Return True
+            Finally
+                SubmitGate.Release()
+            End Try
+        End Using
     End Function
 
     Private Shared Async Function WaitForResponsiveWindowAsync(window As LauncherWindowNumbering.NumberedLauncher,

@@ -68,6 +68,7 @@ Friend Module Program
             If args.Contains("--capture") Then LivePreviewChecks.CheckCapture(AddressOf Check)
             SessionStatisticsChecks.Run(AddressOf Check)
             MiniPanelChecks.Run(AddressOf Check)
+            GameFrameLimitChecks.Run(AddressOf Check)
             GameTabChecks.CheckOverview(AddressOf Check)
             If args.Contains("--layout") Then ModernUiChecks.Render(AddressOf Check)
             Environment.ExitCode = If(_failures = 0, 0, 1)
@@ -90,6 +91,11 @@ Friend Module Program
         End If
         If args.Contains("--background-movement") OrElse args.Contains("--foreground-movement") Then
             BackgroundMovementChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--moving-hud") Then
+            MovingHudChecks.Run(AddressOf Check)
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
@@ -130,6 +136,14 @@ Friend Module Program
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
+        If args.Contains("--force-close") Then
+            RunWithMessageLoop(Sub()
+                                   FreezeChecks.CheckForceClose(AddressOf Check)
+                                   GameTabChecks.CheckForceClose(AddressOf Check, args.Contains("--layout"))
+                               End Sub)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--freeze-monitor") Then
             RunWithMessageLoop(Sub() FreezeChecks.Run(AddressOf Check, args.Contains("--freeze-relaunch")))
             Environment.ExitCode = If(_failures = 0, 0, 1)
@@ -167,6 +181,20 @@ Friend Module Program
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
+        If args.Contains("--inventory-recovery") Then
+            ReturnInventoryChecks.Run(AddressOf Check)
+            ReturnInventoryRecoveryChecks.Run(AddressOf Check)
+            CoveredGroundStepChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--route-recovery") Then
+            FarmProgressChecks.Run(AddressOf Check)
+            ReturnInventoryRecoveryChecks.Run(AddressOf Check)
+            ReturnSurvivalChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--farm-arrival") Then
             WaypointRecoveryChecks.CheckFarmArrival(AddressOf Check)
             Environment.ExitCode = If(_failures = 0, 0, 1)
@@ -198,6 +226,7 @@ Friend Module Program
             Return
         End If
         If args.Contains("--respawn-routes") OrElse args.Contains("--respawn-replay") Then
+            FarmProgressChecks.Run(AddressOf Check)
             DeathDialogChecks.Run(AddressOf Check)
             RespawnChecks.Run(AddressOf Check)
             RespawnRouteRecordingChecks.Run(AddressOf Check, replayOnly:=args.Contains("--respawn-replay"))

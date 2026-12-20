@@ -53,8 +53,7 @@ Friend Class BarSamplePreview
                 For i = 0 To samples.Length - 1
                     Dim p = bar.PointAt(i)
                     samples(i) = Color.FromArgb(result.Pixels((p.Y - _area.Top) * _area.Width + p.X - _area.Left))
-                    Dim reference = Color.FromArgb(If(bar.SampleY.HasValue, bar.FillArgb, bar.FullColors(i)))
-                    _matches(i) = PixelTriggerState.ColorsMatch(samples(i).Value, reference, _rule.Tolerance)
+                    _matches(i) = bar.MatchesSample(i, samples(i).Value, _rule.Tolerance)
                 Next
                 Dim percentage = bar.Estimate(samples, 0, _rule.Tolerance)
                 _legend.Text = $"{_matches.Count(Function(m) m)} / {samples.Length} matched · Bar {If(percentage.HasValue, percentage.ToString() & "%", "unknown")} · Green = match · Pink = miss"

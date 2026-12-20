@@ -8,9 +8,23 @@ MANCO-BOT keeps each game’s numbered slot for its login, keys, and recovery se
 
 Each numbered HTLauncher window gets its own tab in MANCO-BOT. Open **1**, **2**, or the matching number to set that game’s keys, health and mana pixels, timing, and floating button. Each tab has its own Start and Stop. Switching tabs keeps running games active. Closing a game removes its tab. A replacement with the same number restores that slot’s settings. For saved accounts, MANCO-BOT starts the configured keys once it verifies the expected character in the game.
 
-**General** contains launcher logins, numbering, and a manual target selector for other windows. Ctrl+Shift and F8 toggle the foreground game, or the selected tab when you are using MANCO-BOT. F10 stops all running games and cancels pending logins.
+**General** contains launcher logins, numbering, and a manual target selector for other windows. Ctrl+Shift and F8 toggle the foreground game, or the selected tab when you are using MANCO-BOT. F10 stops automation and cancels pending logins while leaving the games open.
 
-On **Launcher login**, confirm the path to your game’s HTLauncher.exe, enter each account beside its window number, and click **Save accounts** before opening the launchers. **Add window** adds another numbered slot. Each new game window waits until it responds to two consecutive readiness checks, then receives Space, its username, Tab, its password and Enter to submit. For a slot with a saved character name, the next Enter follows confirmation of the online server on screen. A slot still learning its character keeps the 10-second follow-up Enter. MANCO-BOT rechecks responsiveness before typing each field. Already-open saved games continue from their current screen. MANCO-BOT checks the selected server, matches the full character name in the picker, and clicks **Aceptar** when the character details show that same name. Two matching in-game HUD readings start the saved key rotation for that window. The launcher must accept background keyboard messages. F10 cancels pending logins.
+**Force close all games** is beside **Launch all saved** in the bottom bar. Check the numbered tabs in the prompt before choosing **Yes, force close**. This immediately ends those games, including paused and stopped ones. Unsaved progress may be lost. MANCO-BOT stays open and pauses automatic recovery until you start a bot or launch an account. **No, keep open** is the default. Pressing Esc or closing the prompt also cancels.
+
+On **Launcher login**, confirm the path to your game’s HTLauncher.exe, enter each account beside its window number, and click **Save accounts** before opening the launchers. **Add window** adds another numbered slot. The launcher must accept background keyboard messages. F10 cancels pending logins.
+
+MANCO-BOT waits for two consecutive readiness checks. In ImperioV2.0 it waits for the login form, clears any remembered ID and checks the cursor in each empty field before typing. Once both entries appear, it clicks **Aceptar**. When several games open together, it spaces out these clicks by two seconds. Leave **Guardar ID** off when sharing a game folder between accounts. **Launch all saved** can retry an open V2 game with an empty login form. Other launchers use Space, username, Tab, password and Enter.
+
+MANCO-BOT looks for **Latinoamerica** with **Online** on the same row in the V2 server list. It waits for the gold highlight before confirming, even if **Global** is also online. If Latinoamerica is missing, offline, or duplicated, selection pauses. In V2, a slot without a saved character name joins the server and waits at the character picker. Older launchers retain the 10-second follow-up Enter for these slots.
+
+Already-open saved games continue from their current screen. MANCO-BOT matches the full character name in the picker and clicks **Aceptar** when the character details show that same name. Two matching in-game HUD readings start the saved key rotation for that window.
+
+**ImperioV2.0** uses `%USERPROFILE%\Downloads\ImperioV2.0\ImperioV2.0\HTLauncher.exe`. MANCO-BOT checks the new executable before selecting it automatically for a new setup or switching from the matching V1.5 folder. To select a different build or location, use **Choose HTLauncher.exe** and **Save accounts**. The bot remembers your choice and ignores launcher windows from other folders. Close any older clients before starting the same accounts in V2.0.
+
+For each launch, including automatic reconnects, MANCO-BOT reads the two version numbers from the game's `IniciarJuego.bat` and starts the executable directly in its game folder. Keep the client in **1024 × 768 windowed mode** at **100% UI scale** for route tracking and potion refills.
+
+In V2 the expanded map can cover part of the character’s name and health bar. If they overlap, drag the nameplate about 130 pixels left from its default position. MANCO-BOT pauses the return walk when it cannot confirm the character.
 
 Under the numbered tab’s **Profile → Character to select on launch**, enter the exact name and click **Save profile**. An empty field can learn the name from two consecutive in-game HUD readings. If entry needs attention, check the launcher row, correct the game or profile, and use **Launch selected** to retry. **Stop** cancels entry for that slot. **F10** cancels all pending entries.
 
@@ -46,7 +60,7 @@ For automatic healing and mana, select **Auto heal / mana**:
 3. Open **Thresholds…** for Health or **Thresholds / reserve…** for Mana. Choose the percentage at which recovery starts and the percentage at which it ends.
 4. Choose a **Key**, **Tolerance** (allowed difference in each RGB channel, 0–255), and **Cooldown (s)**. Enable the recovery rules you want and press **Start**.
 
-The detector checks about five times per second. Three readings below the start threshold trigger recovery. The key repeats at its cooldown until the bar reaches the recovery target. Keys assigned to enabled recovery rules are excluded from unconditional repeating. If both checks share a key, one successful send starts both cooldowns.
+The detector checks about five times per second. Automatic HUD detection recognizes both fill shades of the Imperio V2 health and mana bars. Manually marked areas use the color you picked. Three readings below the start threshold trigger recovery. The key repeats at its cooldown until the bar reaches the recovery target. Keys assigned to enabled recovery rules are excluded from unconditional repeating. If both checks share a key, one successful send starts both cooldowns.
 
 **Automatic potion refill** is optional. Stop the numbered tab and open **Auto heal / mana**. Configure either or both refills, save and start the tab again.
 
@@ -55,7 +69,9 @@ The detector checks about five times per second. Three readings below the start 
 
 Each refill checks every 10 seconds by default and checks sooner after repeated potion presses without a detected increase. Keep the 1024×768 game unminimized with the numbered skill bar on the left. Leave the character name, shortcut and inventory grids unobstructed and close other in-game panels.
 
-The bot requires three empty shortcut readings and two matching readings of the same bottle shape in the same inventory cell. It can open inventory with **I** and takes the first matching potion by row, checking the main grid before the extra grid. It verifies the drop, leaves occupied shortcuts alone and can close inventory if it opened it. HP and mana take turns using the inventory. They have separate intervals, inventory options and retry limits.
+The bot requires three empty shortcut readings and two matching readings of the same bottle shape in the same inventory cell. It recognizes dimmed red and blue bottles, verifies the drop and leaves occupied shortcuts alone. HP and mana take turns using the inventory. They have separate intervals, inventory options and retry limits.
+
+With automatic inventory opening enabled, the bot can press **I** and take the first matching potion by row. If the main grid has no match, it can open the verified **II** tab in Imperio V2. It checks the expanded grid and the shortcut again before dragging. The close option restores panels the bot opened and leaves previously open panels alone. With automatic opening disabled, open the grids you want the bot to check yourself.
 
 The Dashboard warns about occupied shortcuts, missing potions and failed refills. After three failed drags by default, replace the potion manually or stop and start that tab to retry. **Match to tabs…** copies HP refill with its selected health rule and mana refill with **Mana**.
 
@@ -76,6 +92,8 @@ From the source tab, open **Auto heal / mana → Match to tabs…**. The default
 Shared settings save to `%LOCALAPPDATA%\NeoimperioKeyPresser\settings.json`. Each numbered game saves its own configuration in `games\<number>.json` under that folder. A new slot starts with repeat keys and recovery rules off. Existing slots reload their own saved rules. In **General**, **Start** starts all open numbered accounts that are ready, and **Stop** stops their bots. Each numbered tab’s buttons control that game individually. With no numbered accounts open, General’s buttons control its selected manual target.
 
 ### Choose which mobs to attack
+
+MANCO-BOT recognizes both the original target panel and the gold-edged Imperio V2 panel below mana. The V2 panel has a black background, including the empty part of a damaged mob’s HP bar. With a name filter active, the bot checks the frame, centered name and red strip before sending attacks. If only E and F are firing, check the current target and status in **Mob targets**.
 
 Open the character’s numbered tab and choose **Mob targets**. **Use block list** starts on with **Avara Kara** in the list. Clear the checkbox to ignore blocked names immediately. In **Normal targeting**, the character then uses its configured targeting and attack keys even when the name below mana is unreadable. Checking the box again restores blocking with the same names. Add one full name per line, or use **Block current target** while the name is visible.
 
@@ -107,7 +125,11 @@ Open the character’s numbered tab and select **Farm route**. From **General �
 
 The status bar at the top of **Farm route** stays visible while you scroll. On manual and automatic walks it shows the current action, the next waypoint and how far away it is. A wait shows what has to change before movement resumes. For example, **1/2** means one reading passed and the bot needs a second confirmation. **No movement** means X/Y stayed the same after a step. The retry count and next action show whether the bot is still trying to get around an obstacle. At the farm, the bar shows current HP and arrival confirmation progress, then reports when combat resumes.
 
-Turn on **Return after death** at the top of each character’s **Farm route** tab. All characters have access to the same paths, even with this switch off. Combat pauses when MANCO-BOT confirms the death notice. **Profile → Auto-respawn on death** controls who clicks **Aceptar**. Whether you click it or MANCO-BOT does, MANCO-BOT opens the map if needed, verifies the living character at the saved spawn, and follows that map’s route. It resumes combat and automatic healing as soon as it confirms arrival in the farming area. A saved return takes priority over recording a new route. To record a replacement walk, disable **Return after death** before the next death.
+Turn on **Return after death** at the top of each character’s **Farm route** tab. All characters have access to the same paths, even with this switch off. **Profile → Auto-respawn on death** controls who clicks **Aceptar**. Whether you click it or MANCO-BOT does, MANCO-BOT opens the map if needed, verifies the living character at the saved spawn, and follows that map’s route. A saved return takes priority over recording a new route. To record a replacement walk, disable **Return after death** before the next death.
+
+During an automatic return, targeting, attack skills and loot stay paused until arrival is confirmed. Enabled HP and mana shortcuts can still fire at their configured thresholds when fresh readings verify the character, map, position and bars. Dialogs, inventory, camera drags and portal transitions suspend those shortcuts. A second death requires two matching readings of zero HP and the death dialog. MANCO-BOT checks the spawn again before starting over and allows up to two retries per return.
+
+If **Inventario** is open at respawn, MANCO-BOT confirms the same character and inventory twice, then presses **I** once in that game window. This also works with the second bag expanded and the map hidden. After two clear images, the bot checks the map again and uses **M** if needed. If the inventory stays open for four seconds, the return pauses and reports the problem.
 
 - For a manual return, stop that character’s bot and click **Follow saved farm route**. MANCO-BOT reads the character’s current map and selects its route automatically, even when the editor shows another map. Both manual and automatic returns recognize the alternate Mandara spawn near 494/190.
 - Use the map dropdown to inspect **Spawn radius** and **Farm radius**. If the character respawns elsewhere on the same map, the dashboard shows the saved starting coordinates. Walk into that radius and stop briefly. MANCO-BOT verifies the position and starts the saved route automatically.
@@ -119,28 +141,46 @@ Turn on **Return after death** at the top of each character’s **Farm route** t
 - On the included Jina, Mandara and Shambala roads, a nearby detour triggers short steps back toward the current section of the saved road. The status bar shows the return coordinates, distance and retry count. If a step leads farther away, the bot tries to reverse it. If blocked, it tries alternate angles and keeps the pending waypoint until the character rejoins the route.
 - If the character is too far from the current road, follow the coordinates in the status bar. For a manual waypoint hold, move to the indicated point and stand still for two matching readings. Attacks stay paused until the bot confirms arrival.
 
-**Route camera.** Before the first step of each manual walk, automatic return or restored route, MANCO-BOT holds the right mouse button and drags straight down in that character’s game window. On farm routes it then scrolls in toward the closest view and backs out five wheel notches. It waits for fresh coordinates before moving. Camera setup runs once per walk, including for WASD routes. If panels block the drag, move them aside. Recording a route leaves the camera alone.
+**If a farm walk gets stuck**, the status bar shows how long the character has gone without confirmed progress. Two fresh readings must show a gain of at least two coordinate units over the best distance to the pending waypoint. Walking back and forth, stale images and panel changes do not reset the timer.
 
-**Use WASD in the background for movement** is enabled by default. Route keys always go directly to the character’s window, including W, A, S, D, map (M) and inventory (I). This also applies when combat keys use foreground mode. Several characters can walk at once while you work in another window. MANCO-BOT can restore a minimized game without activating it to read coordinates. If the game ignores background movement, the route waits at the waypoint. Clear the checkbox to use background ground clicks instead.
+| Time without progress | Recovery on the included roads |
+| --- | --- |
+| 5 seconds | Try another angle and avoid recent failed directions. |
+| 10 seconds | Back up where there is room and try the other side. |
+| 20 seconds | Recheck the view and recalibrate the camera when the ground is clear. |
+| 30 seconds | Look for a reachable point on the same continuous section of road. |
+| 60 seconds | Step toward the last verified safe position on that section if available. |
+| 120 seconds | Stop movement and report the map and pending waypoint. An automatic return stays paused on the dashboard. |
+
+The bot keeps each movement subject to fresh position and window checks. It waits for separate confirmation at a portal or a recorded gap. The timer applies to active farm walks, including custom paths. An explicit wait for a manual waypoint stays in place until verified.
+
+**Route camera.** Before the first step of each manual walk, automatic return or restored route, MANCO-BOT holds the right mouse button and drags straight down in that character’s game window. On farm routes it then scrolls in toward the closest view and backs out five wheel notches. It waits for fresh coordinates before moving. Two matching images of NPC chat or the V2 skill book can authorize Escape. If the map closes first, the same uncovered skill book needs two new images before another Escape. Move unidentified panels aside manually. Recording a route leaves the camera alone.
+
+**Restart or reconnect.** Each automatic return saves its pending waypoint under `%LOCALAPPDATA%\NeoimperioKeyPresser\games\return-checkpoint-<slot>.json`. A checkpoint lasts 15 minutes. Resuming requires the same character, map and route version, plus two fresh position checks. A small drift of up to eight units is allowed on an unambiguous walking segment. If the route cannot be joined safely, follow the displayed waypoint. Stopping the account manually, arriving at the farm or reaching the two-minute limit clears the checkpoint.
+
+**Route movement uses background mouse clicks only.** This applies to automatic returns, saved farm routes, navigation paths and **Go to X/Y**, including older recordings with WASD enabled. MANCO-BOT checks X/Y after each click and can try another exposed spot if movement stalls. It can restore a minimized game without activating it to read coordinates. Map (M), inventory (I), dialog and combat controls remain separate.
 
 For other walks, **Save this spot** saves a destination, **Go to X/Y** walks there, and **Record navigation path** and **Follow navigation path** let you record and replay a general path while combat is stopped. Both recorders keep collecting good points if you switch tabs or a coordinate reading fails. During replay, if a long stretch was never recorded, walk to the first displayed waypoint beyond the gap and MANCO-BOT continues there.
 
 ### Shared farm routes
 
-Every game tab uses one shared farm route per map. After death, the verified map selects the route, even if the editor shows another map. Changing a path, landmark, **Spawn radius**, or **Farm radius** updates that map in all tabs. A character already walking keeps its current path until the next return. Each game slot keeps its own **Return after death**, recording, and movement settings.
+Every game tab uses one shared farm route per map. After death, the verified map selects the route, even if the editor shows another map. Changing a path, landmark, **Spawn radius**, or **Farm radius** updates that map in all tabs. A character already walking keeps its current path until the next return. Each game slot keeps its own **Return after death** and recording settings.
 
 MANCO-BOT stores these files under `%LOCALAPPDATA%\NeoimperioKeyPresser\games\routes\`.
 
 | File | Contents |
 | --- | --- |
 | `shared\route-Mandara.json`, `shared\route-Jina.json`, `shared\route-Shambala.json` | Separate paths, landmarks, steering mode, and radii. New maps get their own shared file. |
-| `<slot>\preferences-<map>.json` | Movement settings for this game and map, plus the legacy HP field |
+| `shared\detours-<map>-<path hash>.json` | Up to 32 short detours per road, shared after a successful return to the road and confirmed farm arrival. They expire in seven days. A failed detour is discarded. Changing the path selects a separate file. |
+| `<slot>\preferences-<map>.json` | Legacy movement and HP fields, retained for compatibility |
 | `<slot>\manual-<map>.json` | This game’s general navigation recording and saved spot |
 | `<slot>\settings.json` | This game’s return and recording switches, death prompt, and defaults for new maps |
 
-MANCO-BOT preserves earlier per-slot farm files and movement settings. The old **Resume HP %** field is retained for compatibility and no longer delays combat. Shared paths take precedence over older recordings for the same map. Each replacement keeps the previous file with a `.bak` suffix. An unreadable route is skipped and reported on the Farm route tab. To restore it, close MANCO-BOT, keep a copy of the damaged file, and copy the matching backup back to its original filename. Restart MANCO-BOT to reload external file changes.
+MANCO-BOT preserves earlier per-slot farm files. Old WASD preferences are ignored. The old **Resume HP %** field is retained for compatibility and no longer delays combat. Shared paths take precedence over older recordings for the same map. Each replacement keeps the previous file with a `.bak` suffix. An unreadable route is skipped and reported on the Farm route tab. To restore it, close MANCO-BOT, keep a copy of the damaged file, and copy the matching backup back to its original filename. Restart MANCO-BOT to reload external file changes.
 
 The included roads use background clicks and separate obstacle recovery. Mandara follows 51 points from 507/175 to 331/166. Jina follows 49 points from 335/821 to 193/819. Shambala follows 85 points from 122/512 to 132/325 via the portal. Replacing one of these walks with different coordinates switches that map to ordinary navigation, which requires manual help across gaps such as teleports.
+
+On Jina, you can set **Spawn radius** up to 25 units for the included road or your own recording. Stand still within that distance of the first saved point for two fresh, matching readings. **Farm radius** controls arrival separately.
 
 The Shambala return starts after two matching readings inside the saved spawn radius around 122/512. This route defaults to 20 units. From a nearby spawn such as 129/512, MANCO-BOT joins the road toward 115/512. If an NPC or building blocks the way, it tries other directions, backs up when needed, and follows the side of the obstruction until it can rejoin the road.
 
@@ -165,9 +205,9 @@ The affected game’s taskbar button flashes in the Windows attention color on a
 
 Click the character’s dashboard row once to dismiss its death or respawn reminder. You can do this while the character is still dead or while recording the walk back to the farm. The next death raises a fresh warning. A configured return route also clears the reminder when it confirms arrival at the farming site.
 
-Each numbered game has an **Auto-respawn on death** checkbox under **Profile**. It starts enabled and saves changes immediately for that slot. While the bot is running, it looks for the Spanish death warning about returning to the last saved location. After two matching readings it clicks the warning’s **Aceptar** button once. The next death can trigger another click after the warning clears. **Stop** pauses that game’s respawn monitoring. **F10** stops all games.
+Each numbered game has an **Auto-respawn on death** checkbox under **Profile**. It starts enabled and saves changes immediately for that slot. MANCO-BOT checks the full Spanish warning about returning to the last saved location, including the V2 layout with “guardado” on the second line. After two matching readings it clicks the warning’s **Aceptar** button once. The next death can trigger another click after the warning clears. **Stop** pauses that game’s respawn monitoring. **F10** stops all games.
 
-Turning off **Auto-respawn on death** also pauses automatic route playback. You can still respawn manually and record your walk.
+With **Auto-respawn on death** off, you click **Aceptar** yourself. **Return after death** controls whether the bot follows the saved path once it verifies the spawn.
 
 ### Account profiles and dashboard
 
@@ -189,9 +229,13 @@ In **General → Auto heal / mana**, the **Match to tabs…** button stays at th
 
 ### Controlling several characters
 
+On **General → Dashboard**, **Game FPS cap** defaults to **60**. Choose a whole number from **30 to 60** or clear the checkbox to turn it off. The setting applies when each game starts, including automatic reconnects. To change the limit for an open game, relaunch that game after the dashboard updates. The count shows how many saved games the driver matched. It does not measure live FPS.
+
+MANCO-BOT uses NVIDIA's [per-application driver settings](https://developer.download.nvidia.com/NVAPI/NVIDIA_Driver_Settings_PG-12072-001_v01.pdf) for the numbered `HTLauncher-N.exe` copies in the selected Imperio V2 folder. The original launcher, custom executable names, other NVIDIA profiles, monitor refresh rate and preview refresh interval stay unchanged. MANCO-BOT removes its profile on normal exit or when the cap is turned off. If NVIDIA is unavailable, games can still launch without this cap.
+
 **General → Live preview** shows open numbered games. Choose 2, 4, 6 or 9 games per page and a refresh interval of 0.5, 1, 2 or 5 seconds. MANCO-BOT remembers these settings. The game you interact with refreshes faster while you control it. Captures stop when the page is hidden or MANCO-BOT is minimized.
 
-The footer shows **Total Oro** and **Oro/hora** across all open numbered games, including those on other preview pages. When some balances are unavailable, it shows how many are visible. **Start**, **Stop**, **Launch all saved** and the running account count stay below the totals, just as on Dashboard.
+The footer shows **Total Oro** and **Oro/hora** across all open numbered games, including those on other preview pages. When some balances are unavailable, it shows how many are visible. **Start**, **Stop**, **Launch all saved**, **Force close all games** and the running account count stay below the totals, just as on Dashboard.
 
 The grid adapts to the window size and the number of open games on each page. For example, seven games on a wide display can use a row of four and a centered row of three. Each preview keeps the entire game image in its original proportions. The name, map, HP and status sit below it on one or two lines.
 
@@ -204,6 +248,8 @@ Preview input uses background window messages. A game that requires foreground i
 The border shows each character’s state. Green indicates farming, blue indicates recovery or login, amber indicates a pause or warning, red indicates a death, low HP or connection problem, and gray indicates an idle game. The caption shows the last map recognized for that character. A dash means no reading is available. The preview never opens the map.
 
 On **General → Dashboard**, select **Mini panel** to keep the controls visible above the games. The online count shows verified characters in responsive, connected windows out of all open and saved slots. Drag the panel by its title bar and resize it from the edges. MANCO-BOT remembers its position, size and visibility. Click an open character to switch to that window, use **Problems** to filter the list, or click **Dashboard** to return to MANCO-BOT.
+
+The mini panel shows **Total Oro** and **Oro/hour** across all open numbered games, even when **Problems** filters the list. A count such as **(5/7)** means five of seven open games contributed to that figure. A dash means no readings are available yet. Each game needs 30 seconds of readable balances before it contributes an hourly rate.
 
 - **Start all** starts the open numbered games with their own profiles.
 - **Pause all** suspends combat, buffs and text-trigger actions. Automatic healing, mana and recovery continue. **Resume all** leaves stopped games alone. The same pause control is on the dashboard.
@@ -249,7 +295,7 @@ MANCO-BOT looks for each enabled icon across all learned positions, so an icon c
 
 Under **General → Launcher login**, **Reopen saved games that stop responding for over 1 minute** is enabled by default. MANCO-BOT checks whether each window replies and separately asks Windows whether the window is hung. Either signal must persist for over a minute, including a fresh minute if the game hangs after accepting a disconnect. MANCO-BOT requests a background close for that window alone. After three seconds it verifies the game and checks the same signal again before forcing the process to exit. Once the original process exits, MANCO-BOT reopens the saved slot and runs the usual login and character checks. A still image alone will never trigger a close.
 
-**Reopen closed or crashed games from this session and recheck every 5 minutes** is on by default. MANCO-BOT checks the process on the next scan after a game tab disappears and reopens the saved slot once the old process exits. A five-minute check also covers all expected games. Failed launches retry after 5, 10, 20, then 40 seconds, with later retries one minute apart. The dashboard's **Alerts** column shows the failure and retry countdown. A missed server selection can retry while the game still shows a single online server.
+**Reopen closed or crashed games from this session and recheck every 5 minutes** is on by default. MANCO-BOT checks the process on the next scan after a game tab disappears and reopens the saved slot once the old process exits. A five-minute check also covers all expected games. Failed launches retry after 5, 10, 20, then 40 seconds, with later retries one minute apart. The dashboard's **Alerts** column shows the failure and retry countdown. A missed server click can retry while the intended server is still visible and online.
 
 MANCO-BOT watches saved slots it saw open or that you asked it to launch during this session. Open or starting games keep their slots, and unused saved accounts stay closed. To close a game intentionally, stop its bot first or turn off this option. **F10** pauses recovery for all games.
 

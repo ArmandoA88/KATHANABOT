@@ -4,7 +4,55 @@ Imports System.Security.Cryptography
 Imports TantraBot
 
 Friend Module LauncherRefreshChecks
+    Private Sub CheckImperioUpgrade(check As Action(Of Boolean, String))
+        Dim home = Directory.CreateTempSubdirectory("Manco-Imperio-")
+        Try
+            Dim downloads = Path.Combine(home.FullName, "Downloads")
+            Dim previous = Path.Combine(downloads, "ImperioV1.5", "ImperioV1.5", "HTLauncher.exe")
+            Dim current = Path.Combine(downloads, "ImperioV2.0", "ImperioV2.0", "HTLauncher.exe")
+            Dim settings As New KeyPresserSettings With {.LoginLauncherPath = previous}
+            settings.LauncherAccounts(2) = "opaque account data"
+            settings.LauncherProcessNames(2) = "Mage.exe"
+            ImperioLauncher.SelectDefault(settings, home.FullName)
+            check(settings.LoginLauncherPath = previous, "An absent V2 installation leaves the previous path intact")
+            Directory.CreateDirectory(Path.GetDirectoryName(current))
+            File.WriteAllText(current, "fixture")
+            ImperioLauncher.SelectDefault(settings, home.FullName)
+            check(settings.LoginLauncherPath = previous, "A filename alone cannot redirect saved logins to another executable")
+            Dim image = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(current)))
+            ImperioLauncher.SelectDefault(settings, home.FullName, image)
+            check(settings.LoginLauncherPath = current AndAlso settings.LauncherPathConfirmed AndAlso
+                  settings.LauncherAccounts(2) = "opaque account data" AndAlso settings.LauncherProcessNames(2) = "Mage.exe",
+                  "Switching from V1.5 to V2 preserves the saved accounts and process names")
+            Dim fresh As New KeyPresserSettings()
+            ImperioLauncher.SelectDefault(fresh, home.FullName, image)
+            check(fresh.LoginLauncherPath = current, "A new profile finds the nested ImperioV2.0 installation")
+            Dim custom As New KeyPresserSettings With {.LoginLauncherPath = Path.Combine(home.FullName, "HTLauncher.exe")}
+            ImperioLauncher.SelectDefault(custom, home.FullName, image)
+            check(custom.LoginLauncherPath = Path.Combine(home.FullName, "HTLauncher.exe"), "An explicitly configured game folder stays selected")
+            settings.LoginLauncherPath = previous
+            Dim config = Path.Combine(home.FullName, "settings.json")
+            settings.Save(config)
+            settings = KeyPresserSettings.Load(config)
+            ImperioLauncher.SelectDefault(settings, home.FullName, image)
+            check(settings.LoginLauncherPath = previous, "Choosing the old game again survives a restart")
+
+            Dim script = Path.Combine(Path.GetDirectoryName(current), "IniciarJuego.bat")
+            check(ImperioLauncher.VersionArguments(current) = "", "A launcher without a startup script still starts directly")
+            File.WriteAllLines(script, {"@echo off", "cd /d ""%~dp0"" || exit /b 1", "start """" "".\HTLauncher.exe"" 6.9.0.6 6.9.0.6"})
+            check(ImperioLauncher.VersionArguments(current) = "6.9.0.6 6.9.0.6", "V2 uses both versions from the quoted start command")
+            File.WriteAllText(script, "HTLauncher.exe 6.9.0.7 6.9.0.8")
+            check(ImperioLauncher.VersionArguments(current) = "6.9.0.7 6.9.0.8", "Updated version pairs retain their order")
+            File.WriteAllText(script, "HTLauncher.exe 6.9.0.6 6.9.0.6 & echo bad")
+            check(ImperioLauncher.VersionArguments(current) = "", "Extra command text is never passed to a game process")
+        Finally
+            home.Delete(recursive:=True)
+        End Try
+    End Sub
+
     Friend Sub Run(check As Action(Of Boolean, String))
+        CheckImperioUpgrade(check)
+        ImperioPanelChecks.Run(check)
         Const slot As Long = 76061
         Dim folder = Directory.CreateTempSubdirectory("NeoBot-launcher-refresh-")
         Try

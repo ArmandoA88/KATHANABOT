@@ -7,7 +7,7 @@ Imports TantraBot
 ' move focus, or use SendInput, and every posted key is addressed to our receivers.
 Friend Module BackgroundChecks
     Public Sub Run(check As Action(Of Boolean, String))
-        CheckNavigationKeys(check)
+        CheckGroundNavigation(check)
         Dim originalForeground = NativeMethods.GetForegroundWindow()
         Dim pid = Environment.ProcessId
         Using receiver As New MessageReceiver()
@@ -46,41 +46,48 @@ Friend Module BackgroundChecks
         check(NativeMethods.GetForegroundWindow() = originalForeground, "Background message delivery leaves foreground window unchanged")
     End Sub
 
-    Friend Sub CheckNavigationKeys(check As Action(Of Boolean, String))
+    Private Sub CheckGroundNavigation(check As Action(Of Boolean, String))
         Dim start As New Drawing.Point(100, 100), close As New Drawing.Point(104, 100), goal As New Drawing.Point(105, 100)
-        Dim steering As New MapKeyboardSteering()
-        steering.Choose(start, goal)
-        check(steering.StepStatus.Contains("facing direction"), "WASD explains the first orientation step")
+        Dim steering As New MapGroundSteering()
+        Dim first = steering.Choose(start, goal, Nothing)
+        check(first.HasValue AndAlso steering.StepStatus(first).Contains("new direction"), "A first ground click explains its calibration step")
+        steering.Sent(first.Value)
         steering.Observe(start, close)
-        check(steering.Choose(close, goal) = Keys.W AndAlso steering.HoldMilliseconds = 110, "A one-unit approach uses the character's measured forward speed")
+        Dim approach = steering.Choose(close, goal, Nothing)
+        check(approach.HasValue AndAlso approach.Value <> first.Value, "A one-unit approach changes the click after a measured four-unit step")
         Dim overshoot As New Drawing.Point(106, 100)
+        steering.Sent(approach.Value)
         steering.Observe(close, overshoot)
-        check(steering.Choose(overshoot, goal) = Keys.S, "WASD can back up one coordinate onto the exact destination")
-        check(steering.StepStatus.Contains("Backing up"), "WASD reports when it corrects an overshoot")
+        Dim correction = steering.Choose(overshoot, goal, Nothing)
+        check(correction.HasValue AndAlso correction.Value <> approach.Value, "Overshooting the goal selects a corrective ground click")
+        steering.Sent(correction.Value)
         steering.Observe(overshoot, goal)
-        check(steering.ForwardDelta.GetValueOrDefault() = New Drawing.Point(1, 0), "Backing up preserves the measured facing direction")
-        steering.Choose(goal, overshoot)
+        steering.ResetLeg()
+        Dim again = steering.Choose(goal, start, Nothing)
+        check(again.HasValue AndAlso steering.Tracking(start), "A new leg gets its own ground target")
+        steering.Sent(again.Value)
         steering.Observe(goal, goal)
-        steering.Choose(goal, overshoot)
-        check(steering.StepStatus.Contains("No movement (retry 1)"), "The first stationary WASD step explains the retry")
-        steering.Observe(goal, goal)
-        check(steering.Choose(goal, overshoot) = Keys.None, "Two settled WASD pulses without movement report that steering made no progress")
-        check(steering.StepStatus.Contains("No movement after 2 steps"), "The WASD stop status reports the stationary step count")
-        Dim folder = IO.Directory.CreateTempSubdirectory("NeoBot-navigation-keys-")
+        Dim retry = steering.Choose(goal, start, Nothing)
+        check(retry.HasValue AndAlso retry.Value <> again.Value AndAlso steering.StepStatus(retry).Contains("No movement (retry 1)"),
+              "A stationary click retries a different direction and reports why")
+        Dim covered = steering.Choose(goal, start, Function(p) True)
+        check(Not covered.HasValue AndAlso steering.StepStatus(covered).Contains("covers all"),
+              "No exposed ground returns a coverage hold instead of a keyboard fallback")
+        Dim folder = IO.Directory.CreateTempSubdirectory("NeoBot-ground-navigation-")
         Dim mapFile = IO.Path.Combine(folder.FullName, "map-1.json")
         Try
             IO.File.WriteAllText(mapFile, "{""RouteMap"":""Jina"",""Waypoints"":[{""X"":100,""Y"":25}]}")
             Dim slot As New LauncherWindowNumbering.NumberedLauncher With {.Number = 1}
             Using nav As New MapNavigator(slot, mapFile, Function() True)
-                Dim keys = ModernUiChecks.Descendants(nav).OfType(Of CheckBox)().Single(Function(box) box.Text.StartsWith("Use WASD"))
-                check(keys.Checked, "Older route files use WASD by default")
-                keys.Checked = False
+                Dim controls = ModernUiChecks.Descendants(nav).ToArray()
+                check(Not controls.OfType(Of CheckBox)().Any(Function(box) box.Text.Contains("WASD")) AndAlso
+                      controls.OfType(Of Label)().Any(Function(label) label.Text.Contains("background mouse clicks only")),
+                      "The Farm route editor explains click-only movement and offers no WASD control")
             End Using
             Using nav As New MapNavigator(slot, mapFile, Function() True)
-                Dim keys = ModernUiChecks.Descendants(nav).OfType(Of CheckBox)().Single(Function(box) box.Text.StartsWith("Use WASD"))
                 Dim saved = New FarmRouteStore(IO.Path.Combine(folder.FullName, "return-1.json")).LoadManual("Jina")
-                check(Not keys.Checked AndAlso saved.RouteMap = "Jina" AndAlso saved.Waypoints.Single() = New Drawing.Point(100, 25),
-                      "An explicit ground-click choice and the existing route both survive reopening the account")
+                check(Not saved.UseWasd AndAlso saved.RouteMap = "Jina" AndAlso saved.Waypoints.Single() = New Drawing.Point(100, 25),
+                      "A route without a legacy movement flag retains its coordinates and defaults to clicks after reopening")
             End Using
         Finally
             folder.Delete(recursive:=True)

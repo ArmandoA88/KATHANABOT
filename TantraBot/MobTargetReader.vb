@@ -30,9 +30,11 @@ Friend Module MobTargetReader
     Private Const TextLeft As Integer = 4
     Private Const TextRight As Integer = 165
     Friend Const HealthWidth As Integer = 165
-    ' Both rails of the target label stay opaque even when another panel is behind it.
-    Private ReadOnly Rails As (Y As Integer, Color As Integer)() = {
-        (52, &HA18B86), (55, &HA58F8A), (58, &HA08A85), (62, &H978581), (64, &HA2928D)}
+    ' V2 has a gold left edge and the original right edge. Match one whole
+    ' frame style so that a partially covered rail cannot switch styles mid-row.
+    Private ReadOnly Rails As (Y As Integer, Color As Integer, V2Left As Integer)() = {
+        (52, &HA18B86, &HAB9C6C), (55, &HA58F8A, &HA09568), (58, &HA08A85, &H978D65),
+        (62, &H978581, &H898160), (64, &HA2928D, &H817C5D)}
 
     Friend Function Capture(window As LauncherWindowNumbering.NumberedLauncher, Optional knownHud As Rectangle = Nothing) As MobTargetReading
         If window Is Nothing Then Return New MobTargetReading()
@@ -80,13 +82,17 @@ Friend Module MobTargetReader
         result.Character = CharacterNameReader.Decode(px, w, i)
         If Not KeyPresserSettings.IsCharacterName(result.Character) Then Return result
         result.CapturedAt = capturedAt.GetValueOrDefault(Environment.TickCount64)
+        Dim v2 = (px(i + Rails(0).Y * w) And &HFFFFFF) = Rails(0).V2Left
         For Each mark In Rails
             Dim row = i + mark.Y * w
-            If (px(row) And &HFFFFFF) <> mark.Color OrElse (px(row + 167) And &HFFFFFF) <> mark.Color Then Return result
+            If (px(row) And &HFFFFFF) <> If(v2, mark.V2Left, mark.Color) OrElse
+                (px(row + 167) And &HFFFFFF) <> mark.Color Then Return result
         Next
         ' Native target HP begins with two identical dark-red rows, even with very little HP.
         result.HasHealthBar = (px(i + 65 * w + 3) And &HFFFFFF) = &H500000 AndAlso (px(i + 66 * w + 3) And &HFFFFFF) = &H500000
-        Dim text = DecodeTarget(px, w, i + TextTop * w)
+        Dim health = ReadHealthPixels(px, w, i, result.HasHealthBar)
+        If v2 AndAlso Not health.HasValue Then Return result
+        Dim text = DecodeTarget(px, w, i + TextTop * w, v2)
         If text Is Nothing Then Return result
         If text.Length > 0 Then
             result.Name = text
@@ -94,7 +100,7 @@ Friend Module MobTargetReader
         ElseIf Not result.HasHealthBar Then
             result.State = MobTargetState.Blank
         End If
-        result.HealthPixels = ReadHealthPixels(px, w, i, result.HasHealthBar)
+        result.HealthPixels = health
         Return result
     End Function
 
@@ -122,7 +128,7 @@ Friend Module MobTargetReader
         Return fill
     End Function
 
-    Private Function DecodeTarget(px As Integer(), w As Integer, top As Integer) As String
+    Private Function DecodeTarget(px As Integer(), w As Integer, top As Integer, v2 As Boolean) As String
         Dim name As New StringBuilder(), glyph As New StringBuilder()
         Dim first = -1, last = -1, gaps As Integer = 0, backgroundVaries As Boolean
         Dim coveredColumns As Integer = 0, background = px(top + 16) And &HFFFFFF
@@ -132,12 +138,15 @@ Friend Module MobTargetReader
                 Dim allBlack As Boolean = True
                 For y = 0 To 12
                     Dim rgb = px(top + y * w + x) And &HFFFFFF
+                    ' V2 leaves solid black columns beyond the red strip. The
+                    ' eleven rows above that strip contain only white text on black.
+                    If v2 AndAlso y < 11 AndAlso rgb <> 0 AndAlso rgb <> &HFFFFFF Then Return Nothing
                     If rgb = &HFFFFFF Then bits = bits Or (1 << y)
                     If rgb <> 0 Then allBlack = False
                     If x > 15 AndAlso x < 150 AndAlso rgb <> background Then backgroundVaries = True
                 Next
                 coveredColumns = If(allBlack, coveredColumns + 1, 0)
-                If coveredColumns >= 12 Then Return Nothing
+                If Not v2 AndAlso coveredColumns >= 12 Then Return Nothing
             End If
             If bits = 0 Then
                 If glyph.Length > 0 Then
@@ -164,7 +173,7 @@ Friend Module MobTargetReader
                 glyph.Append(bits.ToString("X4"))
             End If
         Next
-        If first < 0 Then Return If(backgroundVaries, "", Nothing)
+        If first < 0 Then Return If(v2 OrElse backgroundVaries, "", Nothing)
         ' Game centers the full name in this bar. A surviving word at one end of a covered label is insufficient.
         If Math.Abs(first + last - 168) > 2 Then Return Nothing
         For at = 0 To name.Length - 1

@@ -28,7 +28,8 @@ Friend NotInheritable Class ManaRefillCheck
 
     Friend Async Function RunAsync(settings As KeyPresserSettings, previousAttempts As Integer,
                                    read As Func(Of Task(Of ManaSlotReading)), toggle As Func(Of Boolean),
-                                   drag As Func(Of SlotPoint, Task(Of Boolean))) As Task(Of String)
+                                   drag As Func(Of SlotPoint, Task(Of Boolean)),
+                                   Optional toggleExtra As Func(Of SlotPoint, Boolean) = Nothing) As Task(Of String)
         _Attempts = previousAttempts
         Dim hp = HpSlot <> 0
         Dim maxAttempts = If(hp, settings.HpRefillMaxAttempts, settings.ManaRefillMaxAttempts)
@@ -36,12 +37,29 @@ Friend NotInheritable Class ManaRefillCheck
         Dim restore = If(hp, settings.HpRefillRestoreInventory, settings.ManaRefillRestoreInventory)
         Dim opened As ManaSlotReading = Nothing
         Dim previous As ManaSlotReading = Nothing
+        Dim expandedFrom As ManaSlotReading = Nothing
+        Dim waitingForExtra = 0
         Dim emptyCount = 0, waitingForOpen = 0
         Dim message = ""
+        Dim sample As ManaSlotReading
         Do
-            Dim sample = Await read()
+            sample = Await read()
             If sample Is Nothing Then Return Nothing
+            If waitingForExtra > 0 Then
+                ' A single, verified II click may add a second grid below this exact bag.
+                If sample.Inventory <> expandedFrom.Inventory Then Return Nothing
+                If sample.ExtraInventory.IsEmpty Then
+                    waitingForExtra -= 1
+                    If waitingForExtra > 0 Then Continue Do
+                    message = $"{Potion} refill could not confirm inventory II."
+                    Exit Do
+                End If
+                waitingForExtra = 0
+                If opened IsNot Nothing Then opened = sample
+            End If
             If opened IsNot Nothing AndAlso Not SameGrid(sample, opened) Then Return Nothing
+            If expandedFrom IsNot Nothing AndAlso (sample.Inventory <> expandedFrom.Inventory OrElse
+                sample.ExtraInventory.IsEmpty) Then Return Nothing
             If waitingForOpen > 0 Then
                 If sample.Inventory.IsEmpty Then
                     waitingForOpen -= 1
@@ -64,6 +82,8 @@ Friend NotInheritable Class ManaRefillCheck
             emptyCount += 1
             Dim stableBottle = previous IsNot Nothing AndAlso previous.Bottle.Equals(sample.Bottle) AndAlso
                 previous.BottleKind = sample.BottleKind
+            Dim stableTab = previous IsNot Nothing AndAlso sample.ExtraTab.HasValue AndAlso
+                sample.ExtraTab.Equals(previous.ExtraTab)
             previous = sample
             If emptyCount < 3 OrElse Not stableBottle Then
                 If emptyCount >= 5 Then Return $"{Potion} refill waiting for a stable inventory."
@@ -84,8 +104,24 @@ Friend NotInheritable Class ManaRefillCheck
                 Continue Do
             End If
             If Not sample.Bottle.HasValue Then
+                If sample.ExtraInventory.IsEmpty AndAlso sample.ExtraTab.HasValue Then
+                    If Not canOpen OrElse toggleExtra Is Nothing Then Return $"Open inventory II to check {Potion} stock."
+                    If Not stableTab Then Return Nothing
+                    If Not toggleExtra(sample.ExtraTab.Value) Then Return $"{Potion} refill could not open inventory II."
+                    _OpenedInventory = True
+                    expandedFrom = sample
+                    waitingForExtra = 5
+                    previous = Nothing
+                    emptyCount = 0
+                    Continue Do
+                End If
                 _OutOfStock = True
-                message = If(hp, $"No matching red HP potions in visible inventory for slot {_slot}.", NoStock)
+                If sample.ExtraInventory.IsEmpty Then
+                    message = If(hp, $"No matching red HP potions in visible inventory for slot {_slot}.", NoStock)
+                Else
+                    message = If(hp, $"No matching red HP potions in inventory I or II for slot {_slot}.",
+                                     "No matching blue mana bottles in inventory I or II.")
+                End If
                 Exit Do
             End If
 
@@ -95,8 +131,15 @@ Friend NotInheritable Class ManaRefillCheck
             ' three fresh empty readings on the same inventory layout.
             emptyCount = 0
         Loop
-        If opened IsNot Nothing AndAlso restore AndAlso Not toggle() Then
-            message = (message & " Could not restore inventory visibility.").Trim()
+        If restore Then
+            ' I closes both grids. If the player had the main inventory open,
+            ' only collapse the extra grid we opened, using a fresh button match.
+            If opened IsNot Nothing Then
+                If Not toggle() Then message = (message & " Could not restore inventory visibility.").Trim()
+            ElseIf expandedFrom IsNot Nothing AndAlso Not sample.ExtraInventory.IsEmpty AndAlso
+                sample.ExtraTab.Equals(expandedFrom.ExtraTab) Then
+                If Not toggleExtra(sample.ExtraTab.Value) Then message = (message & " Could not close inventory II.").Trim()
+            End If
         End If
         Return message
     End Function
@@ -172,14 +215,18 @@ Partial Public Class SimpleKeyPresserForm
         ElseIf hpSlot < 1 OrElse Not _settings.AutoRefillHpSlot OrElse KeyPresserSettings.HpRefillSlot(HpRefillRule) <> hpSlot Then
             Return False
         End If
-        If Not _running OrElse Not _wasReady OrElse _boundLauncher Is Nothing OrElse _target Is Nothing OrElse
+        Return _wasReady AndAlso CanSendPotionInput(owner) AndAlso Not _map.BlocksCombat
+    End Function
+
+    Private Function CanSendPotionInput(owner As String) As Boolean
+        If Not _running OrElse _boundLauncher Is Nothing OrElse _target Is Nothing OrElse
             IsDisposed OrElse Disposing OrElse _target.Handle <> _boundLauncher.Handle OrElse _target.ProcessId <> _boundLauncher.Pid OrElse
             _workspace._sessions.GetValueOrDefault(_boundLauncher.Number) IsNot Me OrElse
             Not KeyPresserSettings.IsCharacterName(owner) OrElse _confirmedWindowName <> owner OrElse
             (_settings.ExpectedCharacterName <> "" AndAlso _settings.ExpectedCharacterName <> owner) OrElse
             (_characterName <> "" AndAlso _characterName <> owner) Then Return False
         Return Not (GroupPaused OrElse _pauseRepeats OrElse _pickingPixel OrElse LoginPending OrElse FreezePending OrElse
-            _unresponsive OrElse _disconnectActive OrElse _deathEpisode.Confirmed OrElse _map.BlocksCombat OrElse
+            _unresponsive OrElse _disconnectActive OrElse _deathEpisode.Confirmed OrElse
             _workspace._livePage.ControlledSlot = _boundLauncher.Number OrElse KeyPresserInput.IsModifierPressed()) AndAlso
             (_settings.BackgroundMode OrElse KeyPresserInput.IsTargetForeground(_target.Handle, _target.ProcessId)) AndAlso
             KeyPresserInput.BackgroundReceiver(_target.Handle, _target.ProcessId) = _target.Handle
@@ -258,7 +305,11 @@ Partial Public Class SimpleKeyPresserForm
                             _potionDragActive = False
                         End Try
                     End Function
-                Dim notice = Await check.RunAsync(_settings, schedule.FailedDrags, read, toggle, drag)
+                Dim toggleExtra As Func(Of SlotPoint, Boolean) =
+                    Function(point)
+                        Return ready() AndAlso KeyPresserInput.TryClickBackground(window.Handle, window.Pid, point)
+                    End Function
+                Dim notice = Await check.RunAsync(_settings, schedule.FailedDrags, read, toggle, drag, toggleExtra)
                 If _potionCheck IsNot check Then Return
                 If notice IsNot Nothing Then schedule.Notice = notice
                 If check.OutOfStock AndAlso check.OpenedInventory Then schedule.CooldownUntil = Environment.TickCount64 + 60000

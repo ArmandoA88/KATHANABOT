@@ -92,11 +92,11 @@ Partial Friend NotInheritable Class DisconnectRecovery
                                             cancel As CancellationToken) As Task(Of FreezeState)
         Const queryAndWait As UInteger = &H1000UI Or &H100000UI ' QUERY_LIMITED_INFORMATION | SYNCHRONIZE
         Using handle = OpenProcess(queryAndWait, False, _window.Pid)
-            If Not IsFreezeTarget(handle, executable) Then Return FreezeState.Failed
+            If Not IsGameTarget(_window, handle, executable) Then Return FreezeState.Failed
             If Not FreezeMonitor.Confirms(FreezeMonitor.Probe(_window), trigger) Then Return FreezeState.Recovered
             SyncLock _freezeAction
                 cancel.ThrowIfCancellationRequested()
-                If Environment.TickCount64 - confirmedAt > MaximumDelayMs OrElse Not IsFreezeTarget(handle, executable) Then Return FreezeState.Recovered
+                If Environment.TickCount64 - confirmedAt > MaximumDelayMs OrElse Not IsGameTarget(_window, handle, executable) Then Return FreezeState.Recovered
                 ' A full message queue can itself be a consequence of the freeze.
                 ' Access-denied or other posting errors do not authorize escalation.
                 If Not NativeMethods.PostMessage(_window.Handle, &H10, IntPtr.Zero, IntPtr.Zero) AndAlso
@@ -109,7 +109,7 @@ Partial Friend NotInheritable Class DisconnectRecovery
             If Not KeyPresserInput.IsValidTarget(_window.Handle, _window.Pid) Then Return Await WaitForCloseAsync(handle, cancel).ConfigureAwait(False)
             ' A long scheduling/sleep gap invalidates the earlier evidence.
             If Environment.TickCount64 - requestedAt > MaximumDelayMs Then Return FreezeState.Recovered
-            If Not IsFreezeTarget(handle, executable) OrElse Not FreezeMonitor.Confirms(FreezeMonitor.Probe(_window), trigger) Then
+            If Not IsGameTarget(_window, handle, executable) OrElse Not FreezeMonitor.Confirms(FreezeMonitor.Probe(_window), trigger) Then
                 Return Await WaitForCloseAsync(handle, cancel).ConfigureAwait(False)
             End If
             ' Acquire only the additional right now required. The original handle stays
@@ -121,7 +121,7 @@ Partial Friend NotInheritable Class DisconnectRecovery
                     If WaitForSingleObject(handle, 0) = 0 Then Return FreezeState.Closed
                     If Environment.TickCount64 - requestedAt > MaximumDelayMs Then Return FreezeState.Recovered
                     If terminateHandle.IsInvalid Then Return FreezeState.Failed
-                    windowChanged = Not IsFreezeTarget(terminateHandle, executable)
+                    windowChanged = Not IsGameTarget(_window, terminateHandle, executable)
                     If Not windowChanged AndAlso Not TerminateProcess(terminateHandle, 1UI) AndAlso WaitForSingleObject(handle, 0) <> 0 Then Return FreezeState.Failed
                 End SyncLock
             End Using
@@ -150,17 +150,31 @@ Partial Friend NotInheritable Class DisconnectRecovery
         Return If(WaitForSingleObject(handle, 0) = 0, FreezeState.Closed, FreezeState.Failed)
     End Function
 
-    Private Function IsFreezeTarget(handle As SafeProcessHandle, executable As String) As Boolean
+    ' A user-confirmed close can include responsive games. Validate and terminate
+    ' on the same process handle so PID reuse cannot redirect the operation.
+    Friend Shared Function ForceCloseGame(window As LauncherWindowNumbering.NumberedLauncher, executable As String) As Boolean
+        If window Is Nothing OrElse window.Pid <= 0 OrElse window.Pid = Environment.ProcessId OrElse
+            String.IsNullOrWhiteSpace(executable) OrElse Not IO.Path.IsPathFullyQualified(executable) Then Return False
+        Const access As UInteger = &H1000UI Or &H100000UI Or 1UI ' QUERY_LIMITED_INFORMATION | SYNCHRONIZE | TERMINATE
+        Using handle = OpenProcess(access, False, window.Pid)
+            If Not IsGameTarget(window, handle, executable) Then Return False
+            If Not TerminateProcess(handle, 1UI) Then Return False
+            Return WaitForSingleObject(handle, 3000UI) = 0
+        End Using
+    End Function
+
+    Private Shared Function IsGameTarget(window As LauncherWindowNumbering.NumberedLauncher,
+                                         handle As SafeProcessHandle, executable As String) As Boolean
         If handle.IsInvalid OrElse WaitForSingleObject(handle, 0) <> 258UI OrElse
-            Not KeyPresserInput.IsValidTarget(_window.Handle, _window.Pid) OrElse GetAncestor(_window.Handle, 2UI) <> _window.Handle Then Return False
+            Not KeyPresserInput.IsValidTarget(window.Handle, window.Pid) OrElse GetAncestor(window.Handle, 2UI) <> window.Handle Then Return False
         Dim created, ended, kernel, user As Long
-        If Not GetProcessTimes(handle, created, ended, kernel, user) OrElse DateTime.FromFileTimeUtc(created).Ticks <> _window.Started Then Return False
+        If Not GetProcessTimes(handle, created, ended, kernel, user) OrElse DateTime.FromFileTimeUtc(created).Ticks <> window.Started Then Return False
         Dim path As New StringBuilder(32768)
         Dim count = path.Capacity
         If Not QueryFullProcessImageName(handle, 0, path, count) OrElse Not String.Equals(path.ToString(), executable, StringComparison.OrdinalIgnoreCase) Then Return False
         Try
-            Using current = Process.GetProcessById(_window.Pid)
-                Return LauncherWindowNumbering.ResolveGameHandle(current.MainWindowHandle, _window.Handle, _window.Pid) = _window.Handle
+            Using current = Process.GetProcessById(window.Pid)
+                Return LauncherWindowNumbering.ResolveGameHandle(current.MainWindowHandle, window.Handle, window.Pid) = window.Handle
             End Using
         Catch ex As Exception When TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is ComponentModel.Win32Exception
             Return False

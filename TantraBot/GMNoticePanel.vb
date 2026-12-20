@@ -48,11 +48,12 @@ Partial Friend NotInheritable Class MapNavigator
         Return If(NoticeLettering(pixels, w, i + 37 * w + 55, 56, GameNoticeTitle), bounds, Rectangle.Empty)
     End Function
 
-    Private Shared Function NoticeLettering(pixels As Integer(), w As Integer, row As Integer, width As Integer, masks As ULong()) As Boolean
+    Private Shared Function NoticeLettering(pixels As Integer(), w As Integer, row As Integer, width As Integer, masks As ULong(),
+                                            Optional inkColor As Integer = &HFFFFFF) As Boolean
         For Each expected In masks
             Dim ink As ULong = 0
             For x = 0 To width - 1
-                If (pixels(row + x) And &HFFFFFF) = &HFFFFFF Then ink = ink Or (1UL << x)
+                If (pixels(row + x) And &HFFFFFF) = inkColor Then ink = ink Or (1UL << x)
             Next
             If ink <> expected Then Return False
             row += w

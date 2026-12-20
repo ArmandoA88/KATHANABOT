@@ -3,6 +3,7 @@ Imports TantraBot
 
 Friend Module RespawnChecks
     Public Sub Run(check As Action(Of Boolean, String))
+        ReturnSurvivalChecks.Run(check)
         CheckWalkingWaypoints(check)
         FarmRouteStoreChecks.Run(check)
         JinaLandmarkChecks.Run(check)
@@ -14,6 +15,7 @@ Friend Module RespawnChecks
         MapRequestFrameChecks.Run(check)
         MapResizeChecks.Run(check)
         ReturnInventoryChecks.Run(check)
+        ReturnInventoryRecoveryChecks.Run(check)
         GMNoticeChecks.Run(check)
         CoveredGroundStepChecks.Run(check)
         GroundSteeringChecks.Run(check)
@@ -51,7 +53,7 @@ Friend Module RespawnChecks
         state = New RespawnState()
         walk()
         state.Observe(plan, 5000, "Test", 0, False, spawn)
-        check(state.Phase = RespawnPhase.Paused AndAlso state.Notice = "Died during return", "Second death leaves return paused")
+        check(state.Phase = RespawnPhase.ConfirmDeath AndAlso state.RetryingDeath, "Zero HP on the road suspends movement until the new death is confirmed")
         state = New RespawnState()
         dead()
         state.Observe(plan, 4000, "Test", 80, False, farm)
@@ -184,7 +186,8 @@ Friend Module RespawnChecks
             state.Observe(plan, 2200, "Test", 75, False, Nothing, "")
             state.Observe(plan, 770000, If(change = "character", "Other", "Test"), If(change = "death", 0, 75),
                           change = "death", middle, If(change = "map", "Other map", RespawnPlan.BuiltInMap))
-            check(state.Phase = RespawnPhase.Paused, $"A confirmed {change} during a long coordinate outage still stops recovery")
+            check(state.Phase = If(change = "death", RespawnPhase.ConfirmDeath, RespawnPhase.Paused),
+                  $"A {change} during a coordinate outage stops travel pending verification")
         Next
     End Sub
 
@@ -232,7 +235,9 @@ Friend Module RespawnChecks
             state.Observe(plan, 1800, If(change = "character", "Other", "Test"), If(change = "zero HP", 0, 1),
                           change = "death prompt", If(change = "outside farm", New Point(201, 819), nearby),
                           If(change = "map", RespawnPlan.BuiltInMap, map))
-            check(state.Phase = RespawnPhase.Paused, $"A confirmed change at arrival still pauses the return ({change})")
+            Dim possibleDeath = change = "zero HP" OrElse change = "death prompt"
+            check(state.Phase = If(possibleDeath, RespawnPhase.ConfirmDeath, RespawnPhase.Paused),
+                  $"A change at arrival keeps combat suspended ({change})")
         Next
     End Sub
 

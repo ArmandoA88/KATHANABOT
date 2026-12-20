@@ -96,7 +96,10 @@ Partial Friend NotInheritable Class MapNavigator
         _recordedLegOrigin = _targets.Dequeue()
         _stepFrom = Nothing
         CancelCoveredGroundStep()
+        Dim approach = _roadSteering
         _roadSteering = FarmRoadSteering.ForRoute(_transit.Owner, ShambalaRoute.MapName, _transit.Path)
+        _roadSteering?.UseSharedDetours(IO.Path.GetDirectoryName(_file), approach)
+        ResetFarmProgress()
         _transit = Nothing
         RouteStatus("Shambala landing confirmed. Following the river to 132 / 325.")
     End Sub

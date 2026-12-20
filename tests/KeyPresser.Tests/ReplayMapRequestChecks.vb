@@ -12,9 +12,11 @@ Partial Friend Module RespawnRouteRecordingChecks
         Dim spawn As New Point(310, 400), farm As New Point(325, 400)
         Dim plan As New RespawnPlan With {.Enabled = True, .Route = New List(Of Point) From {spawn, farm}, .ResumeHp = 65}
         File.WriteAllText(Path.Combine(folder, "return-9.json"), JsonSerializer.Serialize(plan))
-        File.WriteAllText(Path.Combine(folder, "map-9.json"), "{""Waypoints"":[]}")
+        ' This account formerly selected keyboard movement. Replay must ignore that legacy flag.
+        File.WriteAllText(Path.Combine(folder, "map-9.json"), "{""UseWasd"":true,""Waypoints"":[]}")
         Dim game = windows(0), other = windows(1)
         Dim otherKeys = other.MapKeyMessages.Count, startClicks = game.GroundClickCount
+        Dim otherClicks = other.GroundClickCount, startReleases = game.GroundReleases
         Dim otherWalkKeys = other.WalkKeyMessages.Count, startWalkKeys = game.WalkKeyMessages.Count
         Dim startZoom = game.ZoomNotches, otherZoom = other.ZoomNotches
         Dim foregroundWalks = game.ForegroundWalkDowns
@@ -102,8 +104,8 @@ Partial Friend Module RespawnRouteRecordingChecks
                 Dim wasMinimized = NativeMethods.IsIconic(game.Handle)
                 Dim restored = PumpUntil(windows, Function() Not NativeMethods.IsIconic(game.Handle))
                 check(wasMinimized AndAlso restored AndAlso NativeMethods.GetForegroundWindow() <> game.Handle AndAlso
-                      game.WalkKeyMessages.Count = startWalkKeys AndAlso game.MapKeyMessages.Count = 0,
-                      "A pending WASD return restores a minimized game to read the spawn without activating or walking it")
+                      game.WalkKeyMessages.Count = startWalkKeys AndAlso game.GroundClickCount = startClicks AndAlso game.MapKeyMessages.Count = 0,
+                      "A pending return restores a minimized game to read the spawn without activating or walking it")
                 game.View = MapView.Hidden
                 game.DeathDialog = Nothing
                 game.Hud = lowHp
@@ -119,13 +121,13 @@ Partial Friend Module RespawnRouteRecordingChecks
                 check(FindTrail(nav).AccessibleDescription.Contains($"Last verified X {spawn.X}, Y {spawn.Y}"),
                       "Automatic respawn playback starts the yellow trail at the character's observed spawn")
 
-                Dim firstStep = PumpUntil(windows, Function() game.WalkKeyMessages.Count >= startWalkKeys + 2)
+                Dim firstStep = PumpUntil(windows, Function() game.GroundReleases > startReleases)
                 check(firstStep AndAlso game.ZoomNotches = startZoom + 37 AndAlso other.ZoomNotches = otherZoom,
                       "Only the returning character receives the camera zoom before its first step")
                 check(firstStep AndAlso game.ForegroundWalkDowns = foregroundWalks AndAlso NativeMethods.GetForegroundWindow() <> game.Handle AndAlso
-                      game.WalkKeyMessages.Skip(startWalkKeys).SequenceEqual(keyPair) AndAlso game.GroundClickCount = startClicks AndAlso
+                      game.WalkKeyMessages.Count = startWalkKeys AndAlso game.GroundClickCount = startClicks + 1 AndAlso other.GroundClickCount = otherClicks AndAlso
                       game.View = MapView.Expanded AndAlso game.MapKeyMessages.Count = 4 AndAlso other.WalkKeyMessages.Count = otherWalkKeys,
-                      $"Saved replay posts a background movement key pair to its own game (down/up {String.Join(",", game.WalkKeyMessages.Skip(startWalkKeys))}, physical {game.ForegroundWalkDowns - foregroundWalks}, M {game.MapKeyMessages.Count}, other {other.WalkKeyMessages.Count - otherWalkKeys}, clicks {game.GroundClickCount - startClicks})")
+                      $"Legacy WASD replay sends one background mouse click to its own game (movement keys {game.WalkKeyMessages.Count - startWalkKeys}, M {game.MapKeyMessages.Count}, other clicks {other.GroundClickCount - otherClicks}, clicks {game.GroundClickCount - startClicks})")
                 If Not firstStep Then Return
                 ' Move partway along that step while closing the map in the mock game.
                 game.SetPosition(New Point(spawn.X + 2, spawn.Y))
@@ -149,11 +151,13 @@ Partial Friend Module RespawnRouteRecordingChecks
                       "An ignored M press shows its wait and destination in the dashboard reminder and route status")
                 game.View = MapView.Expanded
                 game.ToggleMapOnKey = True
-                Dim moved = PumpUntil(windows, Function() game.WalkKeyMessages.Count >= walkKeys + 2)
+                Dim releases = game.GroundReleases
+                Dim moved = PumpUntil(windows, Function() game.GroundReleases > releases)
                 check(moved AndAlso game.ZoomNotches = startZoom + 37 AndAlso other.ZoomNotches = otherZoom,
                       "Reopening the map mid-walk leaves both camera zoom levels alone")
-                check(moved AndAlso game.ForegroundWalkDowns = foregroundWalks AndAlso NativeMethods.GetForegroundWindow() <> game.Handle,
-                      "The next verified step keeps the character in the background")
+                check(moved AndAlso game.WalkKeyMessages.Count = startWalkKeys AndAlso game.ForegroundWalkDowns = foregroundWalks AndAlso
+                      other.GroundClickCount = otherClicks AndAlso NativeMethods.GetForegroundWindow() <> game.Handle,
+                      "The next verified ground click keeps the character in the background and sends no movement keys")
                 If Not moved Then Return
                 Dim edge = farm - New Size(7, 0)
                 game.SetPosition(edge)
@@ -198,8 +202,8 @@ Partial Friend Module RespawnRouteRecordingChecks
                 check(manualSpawn AndAlso nav.BlocksCombat AndAlso game.CombatPresses = manualAttacks AndAlso
                       game.View = MapView.Expanded, $"Manual respawn confirms the map and spawn before resuming movement ({state.Phase}, {nav.RecoveryNotice})")
                 If Not manualSpawn Then Return
-                Dim manualReturn = PumpUntil(windows, Function() nav.ReturningToFarm AndAlso game.WalkKeyMessages.Count >= keysBeforeManual + 2)
-                Dim progress = $"phase {state.Phase}, map {game.View}, zoom {game.ZoomNotches - startZoom}, movement {game.WalkKeyMessages.Count - keysBeforeManual}, {nav.RecoveryNotice}"
+                Dim manualReturn = PumpUntil(windows, Function() nav.ReturningToFarm AndAlso game.GroundClickCount > groundBeforeManual)
+                Dim progress = $"phase {state.Phase}, map {game.View}, zoom {game.ZoomNotches - startZoom}, clicks {game.GroundClickCount - groundBeforeManual}, {nav.RecoveryNotice}"
                 check(manualReturn AndAlso game.ZoomNotches = startZoom + 74 AndAlso other.ZoomNotches = otherZoom,
                       $"A new return after manual respawn repeats zoom only in the returning character's window ({progress})")
                 check(manualReturn AndAlso game.DeathClicks = clicksBeforeManual AndAlso game.CombatPresses = manualAttacks AndAlso Not nav.RecordingRespawnRoute,
@@ -207,9 +211,10 @@ Partial Friend Module RespawnRouteRecordingChecks
                 If manualReturn Then
                     waitForSamples()
                     check((state.Phase = RespawnPhase.Walking OrElse state.Phase = RespawnPhase.AwaitWaypoint) AndAlso
-                          nav.BlocksCombat AndAlso game.GroundClickCount = groundBeforeManual AndAlso game.CombatPresses = manualAttacks AndAlso
+                          nav.BlocksCombat AndAlso game.GroundClickCount > groundBeforeManual AndAlso game.CombatPresses = manualAttacks AndAlso
+                          game.WalkKeyMessages.Count = keysBeforeManual AndAlso other.GroundClickCount = otherClicks AndAlso
                           game.View = MapView.Expanded AndAlso other.WalkKeyMessages.Count = otherWalkKeys,
-                          $"Stationary background movement keeps the saved return active with combat held (phase {state.Phase}, {nav.RecoveryNotice})")
+                          $"Stationary background clicks keep the saved return active without combat or movement keys (phase {state.Phase}, {nav.RecoveryNotice})")
                 End If
             Finally
                 dialogTimer.Stop()

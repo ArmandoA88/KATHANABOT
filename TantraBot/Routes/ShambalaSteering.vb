@@ -124,11 +124,10 @@ Friend NotInheritable Class ShambalaSteering
         End If
         If Not NearRoute(previous) OrElse Not NearRoute(current) Then Return
         _crossingFrom = previous
-        If (_leg = 1 OrElse _leg = 2) AndAlso CameraMeasured AndAlso previous = current AndAlso current.X > _checkpoints(_leg).X Then
-            WidenTownDetour(current)
-        End If
         If previous <> current AndAlso _stalls = 0 AndAlso DistanceToLeg(previous) <= 2 Then _lastClear = previous
         MyBase.Observe(previous, current, moving)
+        If (_leg = 1 OrElse _leg = 2) AndAlso CameraMeasured AndAlso (previous = current OrElse RepeatingPositions) AndAlso
+            current.X > _checkpoints(_leg).X Then WidenTownDetour(current)
     End Sub
 
     Protected Overrides Function GroundChoices(current As MapPoint, mapPanel As Rectangle, hud As Rectangle) As List(Of (Click As MapPoint, Action As String))

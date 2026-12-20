@@ -15,17 +15,13 @@ Friend NotInheritable Class JinaSteering
         Return New JinaSteering(character, path)
     End Function
 
-    Protected Overrides Function RoadY(x As Integer) As Integer
-        Return CenterY
-    End Function
-
-    Protected Overrides Function LaneWidth(x As Integer) As Integer
+    Protected Overrides Function RecoveryLaneWidth(x As Integer) As Integer
         ' Keep detours narrow on the bridge.
-        Return If(x >= 221 AndAlso x <= 266, 2, MyBase.LaneWidth(x))
+        Return If(x >= 221 AndAlso x <= 266, 2, MyBase.RecoveryLaneWidth(x))
     End Function
 
     Protected Overrides Function TownProbe(deviation As Integer) As MapPoint?
-        If deviation >= 11 Then Return New MapPoint(499, 293)
+        If deviation >= 8 Then Return New MapPoint(499, 293)
         Return Nothing
     End Function
 End Class

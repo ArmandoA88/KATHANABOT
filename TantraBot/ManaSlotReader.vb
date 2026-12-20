@@ -18,6 +18,7 @@ Friend NotInheritable Class ManaSlotReading
     Friend Slot As ManaSlotState
     Friend Inventory As Rectangle
     Friend ExtraInventory As Rectangle
+    Friend ExtraTab As Pixel?
     Friend Bottle As Pixel?
     Friend BottleKind As ManaBottleKind
 End Class
@@ -84,18 +85,47 @@ Friend Module ManaSlotReader
     Private Function BottleAt(pixels As Integer(), center As Pixel, onBar As Boolean, health As Boolean) As ManaBottleKind
         Dim w = MapNavigator.GameSize.Width
         Dim i = center.Y * w + center.X
+        Dim first = If(onBar AndAlso center = Destination, NeckSamples, 0)
         For Each pattern In If(health, HealthPatterns, BottlePatterns)
             Dim matches = True
-            For n = If(onBar AndAlso Not health, NeckSamples, 0) To BottleMarks.Length - 1
+            For n = first To BottleMarks.Length - 1
                 Dim mark = BottleMarks(n)
                 If Not NearColor(pixels(i + mark.Y * w + mark.X), pattern.Colors(n), 12) Then
                     matches = False
                     Exit For
                 End If
             Next
-            If matches Then Return pattern.Kind
+            If matches OrElse MatchesShadedBottle(pixels, i, w, pattern.Colors, first, onBar) Then Return pattern.Kind
         Next
         Return ManaBottleKind.None
+    End Function
+
+    ' A shaded icon must still match every visible part of the same bottle.
+    ' Fit one brightness multiplier to the RGB samples, never one per channel.
+    ' Only the shortcut can be heavily dimmed by a cooldown.
+    Private Function MatchesShadedBottle(pixels As Integer(), center As Integer, stride As Integer,
+                                          colors As Integer(), first As Integer, onBar As Boolean) As Boolean
+        Dim cross = 0, energy = 0
+        For n = first To BottleMarks.Length - 1
+            Dim mark = BottleMarks(n)
+            Dim actual = pixels(center + mark.Y * stride + mark.X)
+            For shift = 0 To 16 Step 8
+                Dim expected = (colors(n) >> shift) And 255
+                cross += expected * ((actual >> shift) And 255)
+                energy += expected * expected
+            Next
+        Next
+        Dim scale = cross / energy
+        If scale < If(onBar, 0.36, 0.82) OrElse scale > 1.12 Then Return False
+        For n = first To BottleMarks.Length - 1
+            Dim mark = BottleMarks(n)
+            Dim actual = pixels(center + mark.Y * stride + mark.X)
+            For shift = 0 To 16 Step 8
+                Dim expected = Math.Min(255, CInt(((colors(n) >> shift) And 255) * scale))
+                If Math.Abs(((actual >> shift) And 255) - expected) > 10 Then Return False
+            Next
+        Next
+        Return True
     End Function
 
     Private Function HasSlotNumber(pixels As Integer(), centerY As Integer, hpSlot As Integer) As Boolean
@@ -138,6 +168,7 @@ Friend Module ManaSlotReader
             Not NearColor(pixels((center.Y - 3) * w + 38), &HC9AC85) OrElse
             Not HasSlotNumber(pixels, center.Y, hpSlot) Then Return ManaSlotState.Unclear
         If BottleAt(pixels, center, True, hpSlot <> 0) <> ManaBottleKind.None Then Return ManaSlotState.Bottle
+        If BottleAt(pixels, center, True, hpSlot = 0) <> ManaBottleKind.None Then Return ManaSlotState.Occupied
         ' Native skill icons share a dark top rail even when their animation
         ' or cooldown changes. Other inventory items have an opaque black base.
         Dim rail = (center.Y - 16) * w
@@ -178,6 +209,16 @@ Friend Module ManaSlotReader
         Return True
     End Function
 
+    ' The second bag shares the first bag's lower border. Both the refill
+    ' reader and the route reader need the same grid evidence to identify it.
+    Friend Function ExpandedInventory(frame As GameTextReading, panel As Rectangle) As Rectangle
+        If panel.IsEmpty OrElse frame.CapturedArea <> New Rectangle(Pixel.Empty, MapNavigator.GameSize) OrElse
+            frame.ClientSize <> MapNavigator.GameSize OrElse Not frame.CapturedArea.Contains(panel) Then Return Rectangle.Empty
+        Dim extra As New Rectangle(panel.X, panel.Bottom - 1, panel.Width, 180)
+        If frame.CapturedArea.Contains(extra) AndAlso GridVisible(frame, panel, True) Then Return extra
+        Return Rectangle.Empty
+    End Function
+
     Private Sub FindBottle(frame As GameTextReading, result As ManaSlotReading, extra As Boolean, health As Boolean)
         Dim panel = result.Inventory
         For row = 0 To 3
@@ -191,6 +232,40 @@ Friend Module ManaSlotReader
             Next
         Next
     End Sub
+
+    ' V2 starts with the second grid collapsed every time Inventario opens.
+    ' Verify the actual II control and the dated expansion label before offering a click.
+    Private ReadOnly TabMarks As (X As Integer, Y As Integer, Normal As Integer, Highlight As Integer)() = {
+        (240, 304, &H947972, &HF0CAC0), (246, 309, &HB6A59C, &HFFFFFC),
+        (246, 312, &HAE9B92, &HFFFAED), (248, 312, &H23040A, &H4F232C),
+        (250, 314, &HA18B84, &HFFE3D9), (253, 314, &H23040A, &H4F232C),
+        (250, 318, &HDDD2CB, &HFFFFFF), (261, 313, &H978F8B, &HF5E9E3)}
+    ' First two digits of the expansion year ("20") at native size.
+    Private ReadOnly YearPrefix As Integer() = {910, 1105, 81, 81, 145, 273, 529, 1998}
+
+    Private Function ExtraTabAt(frame As GameTextReading, panel As Rectangle) As Pixel?
+        Dim width = frame.ClientSize.Width
+        Dim origin = panel.Y * width + panel.X
+        Dim normal = True, highlighted = True
+        For Each mark In TabMarks
+            Dim pixelValue = frame.Pixels(origin + mark.Y * width + mark.X)
+            normal = normal AndAlso NearColor(pixelValue, mark.Normal)
+            highlighted = highlighted AndAlso NearColor(pixelValue, mark.Highlight)
+            If Not normal AndAlso Not highlighted Then Return Nothing
+        Next
+        For row = 0 To YearPrefix.Length - 1
+            Dim bits = 0
+            For column = 0 To 10
+                Dim ink = frame.Pixels(origin + (441 + row) * width + 136 + column)
+                bits = (bits << 1) Or If((ink And &HFFFFFF) = &HFFFFFF, 1, 0)
+            Next
+            If bits <> YearPrefix(row) Then Return Nothing
+        Next
+        Dim footer As New Rectangle(panel.X + 20, panel.Y + 434, 207, 22)
+        If Not CharacterSelectionReader.FindName(frame, "Expandir", footer).HasValue OrElse
+            Not CharacterSelectionReader.FindName(frame, "inventario", footer).HasValue Then Return Nothing
+        Return New Pixel(panel.X + 249, panel.Y + 313)
+    End Function
 
     Friend Function Inspect(frame As GameTextReading, owner As String, plan As RespawnPlan, Optional hpSlot As Integer = 0) As ManaSlotReading
         If frame Is Nothing OrElse frame.ClientSize <> MapNavigator.GameSize OrElse
@@ -209,7 +284,12 @@ Friend Module ManaSlotReader
                 Not GridVisible(frame, panel, False) Then Return Nothing
             ' The second inventory shares the bottom border of the first.
             Dim extra As New Rectangle(panel.X, panel.Bottom - 1, panel.Width, 180)
-            If frame.CapturedArea.Contains(extra) AndAlso GridVisible(frame, panel, True) Then result.ExtraInventory = extra
+            If frame.CapturedArea.Contains(extra) Then
+                result.ExtraInventory = ExpandedInventory(frame, panel)
+                If Not hud.IntersectsWith(extra) AndAlso Not extra.IntersectsWith(slotBounds) Then
+                    result.ExtraTab = ExtraTabAt(frame, panel)
+                End If
+            End If
             If hud.IntersectsWith(panel) OrElse (Not result.ExtraInventory.IsEmpty AndAlso
                 (hud.IntersectsWith(extra) OrElse extra.IntersectsWith(slotBounds))) Then Return Nothing
             FindBottle(frame, result, False, hpSlot <> 0)

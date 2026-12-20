@@ -2,7 +2,7 @@ Imports MapPoint = System.Drawing.Point
 
 ' Each factory validates the recorded road and creates fresh state for one
 ' return. Register a new map here without changing camera or click handling.
-Friend MustInherit Class FarmRoadSteering
+Partial Friend MustInherit Class FarmRoadSteering
     ' Older files store the recorder's name in RoadOwner. It marks a
     ' specialized road, while Owner always identifies this live walk.
     Friend Const SharedRoad As String = "*"
@@ -17,7 +17,7 @@ Friend MustInherit Class FarmRoadSteering
     End Function
 
     Friend Shared Function ForRoute(character As String, mapName As String, path As ReturnMap) As FarmRoadSteering
-        If Not KeyPresserSettings.IsCharacterName(character) OrElse Not IsRoad(mapName, path) OrElse Not path.HasRoute() Then Return Nothing
+        If Not KeyPresserSettings.IsCharacterName(character) OrElse Not IsRoad(mapName, path) OrElse Not path.HasRoute(mapName) Then Return Nothing
         Return Factories(mapName).Invoke(character, path)
     End Function
 
@@ -71,6 +71,7 @@ Friend MustInherit Class FarmRoadSteering
         _legStart = Array.IndexOf(Road, origin)
         _legEnd = Array.IndexOf(Road, target)
         If ReturningToRoad Then EndRejoin()
+        BeginRecoveryLeg()
     End Sub
 
     Friend MustOverride Function Passed(current As MapPoint, target As MapPoint) As Boolean
@@ -90,7 +91,7 @@ Friend MustInherit Class FarmRoadSteering
 
     Friend Overridable ReadOnly Property Recovering As Boolean
         Get
-            Return ReturningToRoad OrElse _stalls > 0 OrElse _round > 0
+            Return ReturningToRoad OrElse _stalls > 0 OrElse _round > 0 OrElse _recoveryStage > 0 OrElse _cycling
         End Get
     End Property
 
@@ -248,6 +249,7 @@ Friend MustInherit Class FarmRoadSteering
     End Sub
 
     Friend Overridable Sub Observe(previous As MapPoint, current As MapPoint, Optional moving As Boolean = False)
+        Dim measuredBefore = CameraMeasured
         MeasureCamera(previous, current, moving)
         Dim before = If(ReturningToRoad, RespawnPlan.Distance(previous, _rejoin.Value), Cost(previous))
         Dim remaining = If(ReturningToRoad, RespawnPlan.Distance(current, _rejoin.Value), Cost(current))
@@ -258,7 +260,8 @@ Friend MustInherit Class FarmRoadSteering
             ' Reverse the actual short click once before testing other angles.
             _backstep = New MapPoint(2 * 512 - _selected.Value.X, 2 * 397 - _selected.Value.Y)
         End If
-        If remaining < _best Then
+        ObserveRecovery(previous, current, moving, measuredBefore)
+        If remaining < _best AndAlso Not _cycling Then
             _best = remaining
             _stepsWithoutProgress = 0
             _stalls = 0
@@ -316,6 +319,7 @@ Friend MustInherit Class FarmRoadSteering
             Return Nothing
         End If
         Dim behindHud, behindNotice, behindMap, tried As Boolean
+        AddRecoveryChoices(choices, current)
         For Each candidate In choices
             Dim click = candidate.Click
             If Not New Rectangle(335, 158, 425, 459).Contains(click) OrElse click = New MapPoint(512, 397) OrElse
@@ -326,15 +330,17 @@ Friend MustInherit Class FarmRoadSteering
                 behindNotice = True
             ElseIf Not canExpose AndAlso mapPanel.Contains(click) Then
                 behindMap = True
-            ElseIf _tried.Contains((current, click)) Then
+            ElseIf _tried.Contains((current, click)) OrElse RecentlyBlocked(current, click) Then
                 tried = True
             Else
                 _selected = click
+                _usingDetour = If(candidate.Action = SharedDetourAction, _suggestion, Nothing)
                 _stepStatus = candidate.Action
                 If _stepsWithoutProgress > 0 Then
                     Dim reason = If(_lastStepMoved, "Moved without progress", "No movement")
                     _stepStatus = $"{reason} (retry {_stepsWithoutProgress}). {candidate.Action}"
                 End If
+                If _cycling Then _stepStatus = "Repeated route positions. " & _stepStatus
                 Return click
             End If
         Next

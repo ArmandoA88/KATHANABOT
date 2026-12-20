@@ -28,7 +28,7 @@ Partial Friend NotInheritable Class FarmRouteStore
         Public Property Message As PromptPattern
         Public Property Button As PromptPattern
         Public Property ResumeHp As Integer = 50
-        Public Property DefaultWasd As Boolean = True
+        Public Property DefaultWasd As Boolean
     End Class
 
     ' A route is self-contained, including its owner and the two settings
@@ -52,7 +52,7 @@ Partial Friend NotInheritable Class FarmRouteStore
         End Function
     End Class
 
-    Friend Sub New(planPath As String, Optional defaultWasd As Boolean = True)
+    Friend Sub New(planPath As String, Optional defaultWasd As Boolean = False)
         _legacy = Path.GetFullPath(planPath)
         Dim slot As Long
         Dim name = Path.GetFileNameWithoutExtension(_legacy)
@@ -92,7 +92,7 @@ Partial Friend NotInheritable Class FarmRouteStore
             (name <> RespawnPlan.BuiltInMap AndAlso name.Equals(RespawnPlan.BuiltInMap, StringComparison.OrdinalIgnoreCase)) OrElse
             item.SpawnRadius < 1 OrElse item.SpawnRadius > item.MaxSpawnRadius(name) OrElse item.FarmRadius < 1 OrElse item.FarmRadius > 15 OrElse
             item.ResumeHp.GetValueOrDefault(50) < 1 OrElse item.ResumeHp.GetValueOrDefault(50) > 100 OrElse
-            (item.Route.Count > 0 AndAlso Not item.HasRoute()) Then Throw New InvalidDataException($"Invalid route for {name}.")
+            (item.Route.Count > 0 AndAlso Not item.HasRoute(name)) Then Throw New InvalidDataException($"Invalid route for {name}.")
     End Sub
 
     Private Function SerializeRoute(plan As RespawnPlan, name As String) As String

@@ -13,6 +13,8 @@ Public Class KeyPresserSettings
     Friend Const MinRefillSeconds As Integer = 5
     Friend Const MaxRefillSeconds As Integer = 3600
     Friend Const MaxRefillAttempts As Integer = 10
+    Friend Const MinGameFps As Integer = 30
+    Friend Const MaxGameFps As Integer = 60
     Friend Shared ReadOnly NumberKeys As IReadOnlyList(Of String) =
         Array.AsReadOnly({"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"})
     Friend Shared ReadOnly LetterKeys As IReadOnlyList(Of String) = Array.AsReadOnly({"E", "R", "F"})
@@ -32,11 +34,13 @@ Public Class KeyPresserSettings
     Public Property DashboardColumnWidths As New Dictionary(Of String, Integer)
     Public Property PreviewGrid As Integer = 4
     Public Property PreviewRefreshMs As Integer = 1000
+    Public Property GameFpsLimit As Integer = MaxGameFps
     Public Property ShowMiniPanel As Boolean
     Public Property MiniPanelBounds As Rectangle
     Public Property LauncherAccounts As New Dictionary(Of Long, String)
     Public Property LauncherProcessNames As New Dictionary(Of Long, String)
     Public Property LoginLauncherPath As String = ""
+    Public Property LauncherPathConfirmed As Boolean
     Public Property ReopenDisconnectedAccounts As Boolean = True
     Public Property ReopenFrozenAccounts As Boolean = True
     Public Property ReopenMissingAccounts As Boolean = True
@@ -143,6 +147,7 @@ Public Class KeyPresserSettings
     End Function
 
     Public Sub Normalize()
+        If GameFpsLimit <> 0 AndAlso (GameFpsLimit < MinGameFps OrElse GameFpsLimit > MaxGameFps) Then GameFpsLimit = MaxGameFps
         If DashboardColumnOrder Is Nothing Then DashboardColumnOrder = Array.Empty(Of String)()
         If DashboardColumnWidths Is Nothing Then DashboardColumnWidths = New Dictionary(Of String, Integer)
         If TextWatch Is Nothing Then TextWatch = New TextWatchSettings()

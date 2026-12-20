@@ -37,6 +37,9 @@ Partial Friend NotInheritable Class MapNavigator
 
     Private Sub CancelCoveredGroundStep()
         _coveredStep = Nothing
+        _npcChatRead = Nothing
+        _npcEscapeAt = Nothing
+        _skillUnderMap = Rectangle.Empty
         _mapDockChosen = False
         _correctionTarget = Nothing
         _restoreMainDock = False
@@ -134,8 +137,17 @@ Partial Friend NotInheritable Class MapNavigator
                 Dim notice = GameNoticeBounds(frame, origin)
                 If notice.IsEmpty Then
                     If IsParkedMapHeader(frame, sample, origin) Then Continue For
+                    If sample.OtherPanelOpen Then
+                        ' Escape would act on whichever panel was opened last.
+                        sample.NpcChatOpen = False
+                        sample.SkillPanel = Rectangle.Empty
+                        Return
+                    End If
                     sample.OtherPanelOpen = True
-                    Return
+                    sample.NpcChatOpen = IsNpcChatPanel(frame, origin)
+                    If Not sample.NpcChatOpen Then sample.SkillPanel = FindRouteSkillPanel(frame, origin)
+                    If Not sample.NpcChatOpen AndAlso sample.SkillPanel.IsEmpty Then Return
+                    Continue For
                 End If
                 sample.NoticePanels.Add(notice)
             Next
@@ -376,7 +388,7 @@ Partial Friend NotInheritable Class MapNavigator
             End If
             CancelCoveredGroundStep()
             _stepFrom = Nothing
-            If Distance(sample.Position.Value, pending.Origin) > 20 Then
+            If Distance(sample.Position.Value, pending.Origin) > MaxFarmStep Then
                 HoldBlockedWaypoint("The character moved away from the pending ground step. Check the saved waypoint.", now)
             Else
                 RouteStatus("New position confirmed. Recalculating the ground click.")

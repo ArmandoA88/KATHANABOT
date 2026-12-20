@@ -16,6 +16,92 @@ Friend Module GameTabChecks
         End Sub
     End Class
 
+    Friend Sub CheckForceClose(check As Action(Of Boolean, String), render As Boolean)
+        Dim directory = IO.Directory.CreateTempSubdirectory("MancoClose-")
+        Try
+            Using one As New FreezeChecks.Fixture(ignoreClose:=True), two As New FreezeChecks.Fixture(),
+                  spare As New FreezeChecks.Fixture(), root As New SimpleKeyPresserForm()
+                Dim t = root.GetType()
+                t.GetField("_settingsPath", Members).SetValue(root, Path.Combine(directory.FullName, "settings.json"))
+                t.GetMethod("InitializeGameTabs", Members).Invoke(root, Nothing)
+                Dim tabs = DirectCast(t.GetField("_gameTabs", Members).GetValue(root), TabControl)
+                Dim settings = DirectCast(t.GetField("_settings", Members).GetValue(root), KeyPresserSettings)
+                Dim status = DirectCast(t.GetField("_status", Members).GetValue(root), Label)
+                Dim paused = t.GetField("_reconnectPaused", Members)
+                Dim expected = DirectCast(t.GetField("_expectedGames", Members).GetValue(root), HashSet(Of Long))
+                Dim button As Func(Of SimpleKeyPresserForm, Button) =
+                    Function(form) DirectCast(t.GetField("_forceCloseAll", Members).GetValue(form), Button)
+                Dim general = button(root)
+                check(Not general.Enabled, "Force close is disabled without numbered games")
+                one.Window.Number = 1
+                two.Window.Number = 7
+                spare.Window.Number = 7
+                Sync(root, one.Window, two.Window)
+                Dim first = DirectCast(tabs.TabPages(1).Tag, SimpleKeyPresserForm)
+                Dim click As Action(Of Button) = Sub(b) GetType(Button).GetMethod("OnClick", Members).Invoke(b, {EventArgs.Empty})
+                check(general.Enabled AndAlso button(first).Enabled, "Stopped games can be closed from General or a game tab")
+                expected.UnionWith({1L, 7L})
+                settings.LoginLauncherPath = Path.Combine(directory.FullName, "HTLauncher.exe")
+                click(general)
+                check(status.Text.Contains("game folder") AndAlso Not CBool(paused.GetValue(root)),
+                      "A different launcher folder prevents force close before any bot state changes")
+                settings.LoginLauncherPath = Path.Combine(AppContext.BaseDirectory, "HTLauncher.exe")
+                Dim respond As Action(Of Button, DialogResult, Boolean) = Sub(trigger, answer, replace)
+                    first.BeginInvoke(New Action(Sub()
+                        Dim dialog = Application.OpenForms.Cast(Of Form)().Single(Function(f) f.Modal)
+                        Try
+                            Dim controls = ModernUiChecks.Descendants(dialog).ToArray()
+                            Dim keep = controls.OfType(Of Button)().Single(Function(b) b.DialogResult = DialogResult.No)
+                            Dim yes = controls.OfType(Of Button)().Single(Function(b) b.DialogResult = DialogResult.Yes)
+                            Dim words = String.Join(" ", controls.OfType(Of Label)().Select(Function(label) label.Text))
+                            check(dialog.Text = general.Text AndAlso words.Contains("Are you sure") AndAlso words.Contains("all 2 games") AndAlso
+                                  words.Contains("1, 7") AndAlso words.Contains("Unsaved") AndAlso dialog.AcceptButton Is keep AndAlso
+                                  dialog.CancelButton Is keep AndAlso dialog.ActiveControl Is keep,
+                                  "Confirmation names both games, warns about loss and defaults to keeping them open")
+                            If render Then
+                                Dim folder = IO.Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "layout"))
+                                Using image As New Drawing.Bitmap(dialog.Width, dialog.Height)
+                                    dialog.DrawToBitmap(image, New Drawing.Rectangle(Drawing.Point.Empty, dialog.Size))
+                                    image.Save(Path.Combine(folder.FullName, "force-close.png"), Drawing.Imaging.ImageFormat.Png)
+                                End Using
+                            End If
+                            If replace Then Sync(root, one.Window, spare.Window)
+                            Select Case answer
+                                Case DialogResult.Yes
+                                    yes.PerformClick()
+                                Case DialogResult.No
+                                    keep.PerformClick()
+                                Case Else
+                                    dialog.Close()
+                            End Select
+                        Finally
+                            If dialog.DialogResult = DialogResult.None Then dialog.DialogResult = DialogResult.Cancel
+                        End Try
+                    End Sub))
+                    click(trigger)
+                End Sub
+                tabs.SelectedIndex = 1
+                respond(button(first), DialogResult.No, False)
+                respond(general, DialogResult.Cancel, False)
+                check(Not one.Child.HasExited AndAlso Not two.Child.HasExited AndAlso Not CBool(paused.GetValue(root)) AndAlso
+                      expected.Count = 2 AndAlso tabs.SelectedIndex = 1, "No and dismissing the prompt leave the clients, tab and recovery untouched")
+                respond(general, DialogResult.Yes, True)
+                check(status.Text.Contains("changed") AndAlso Not CBool(paused.GetValue(root)) AndAlso expected.Count = 2 AndAlso
+                      Not one.Child.HasExited AndAlso Not two.Child.HasExited AndAlso Not spare.Child.HasExited,
+                      "A replacement in the same numbered tab invalidates the confirmation")
+                Sync(root, one.Window, two.Window)
+                respond(button(first), DialogResult.Yes, False)
+                check(WaitFor(Function() status.Text.Contains("All games closed")) AndAlso one.Child.HasExited AndAlso two.Child.HasExited AndAlso
+                      Not spare.Child.HasExited AndAlso CBool(paused.GetValue(root)) AndAlso expected.Count = 0,
+                      "Yes from one tab suspends recovery and closes both confirmed clients while leaving the unrelated process running")
+                Sync(root)
+                check(Not general.Enabled, "The footer disables force close after the last game exits")
+            End Using
+        Finally
+            directory.Delete(recursive:=True)
+        End Try
+    End Sub
+
     Public Sub CheckOverview(check As Action(Of Boolean, String))
         Dim directory = IO.Directory.CreateTempSubdirectory("NeoOverview-")
         Try
@@ -23,6 +109,7 @@ Friend Module GameTabChecks
                 Dim t = root.GetType(), pathName = Path.Combine(directory.FullName, "settings.json")
                 t.GetField("_settingsPath", Members).SetValue(root, pathName)
                 t.GetMethod("InitializeGameTabs", Members).Invoke(root, Nothing)
+                t.GetMethod("LoadGameFps", Members).Invoke(root, Nothing)
                 t.GetField("_loadingUi", Members).SetValue(root, False)
                 Dim tabs = DirectCast(t.GetField("_gameTabs", Members).GetValue(root), TabControl)
                 Dim live = DirectCast(t.GetField("_livePage", Members).GetValue(root), LivePreviewPage)
@@ -42,6 +129,7 @@ Friend Module GameTabChecks
                       saved.MiniPanelBounds = settings.MiniPanelBounds AndAlso
                       area.Contains(SimpleKeyPresserForm.FitPanel(saved.MiniPanelBounds, New Drawing.Size(340, 198), area)),
                       "Grid and refresh preferences persist and an off-screen mini panel returns to the available monitor")
+                CheckGameFps(root, features.TabPages(0), settings, pathName, check)
                 Sync(root, Launcher(1, one.Handle), Launcher(2, two.Handle))
                 Dim first = DirectCast(tabs.TabPages(1).Tag, SimpleKeyPresserForm)
                 Dim second = DirectCast(tabs.TabPages(2).Tag, SimpleKeyPresserForm)
@@ -105,6 +193,42 @@ Friend Module GameTabChecks
         Finally
             directory.Delete(True)
         End Try
+    End Sub
+
+    Private Sub CheckGameFps(root As SimpleKeyPresserForm, dashboard As TabPage, settings As KeyPresserSettings,
+                             pathName As String, check As Action(Of Boolean, String))
+        Dim controls = ModernUiChecks.Descendants(dashboard).ToList()
+        Dim toggle = controls.OfType(Of CheckBox)().Single(Function(c) c.Text = "Game FPS cap")
+        Dim fps = controls.OfType(Of NumericUpDown)().Single(Function(c) c.AccessibleName = "Game FPS limit")
+        Dim status = controls.OfType(Of Label)().Single(Function(c) c.AccessibleName = "Game FPS status")
+        Dim t = root.GetType(), save = t.GetMethod("SaveSettings", Members)
+        t.GetMethod("LoadGameFps", Members).Invoke(root, Nothing)
+        check(toggle.Checked AndAlso fps.Enabled AndAlso fps.Value = 60 AndAlso fps.Minimum = 30 AndAlso fps.Maximum = 60 AndAlso
+              KeyPresserSettings.Load(pathName).GameFpsLimit = 60 AndAlso status.Text.Contains("launch"),
+              "Dashboard defaults to a 60 FPS game cap and offers the full 30 to 60 range")
+        fps.Value = 43
+        Dim wheel As New HandledMouseEventArgs(MouseButtons.None, 0, 0, 0, -120)
+        fps.GetType().GetMethod("OnMouseWheel", Members).Invoke(fps, {wheel})
+        check(wheel.Handled AndAlso fps.Value = 43 AndAlso settings.GameFpsLimit = 43,
+              "The game cap accepts intermediate values immediately and ignores accidental wheel changes")
+        fps.Value = 30
+        save.Invoke(root, Nothing)
+        Dim saved = KeyPresserSettings.Load(pathName)
+        check(saved.GameFpsLimit = 30 AndAlso saved.PreviewRefreshMs = 2000,
+              "The 30 FPS game limit persists independently of the live preview refresh interval")
+        toggle.Checked = False
+        save.Invoke(root, Nothing)
+        check(Not fps.Enabled AndAlso settings.GameFpsLimit = 0 AndAlso KeyPresserSettings.Load(pathName).GameFpsLimit = 0,
+              "Clearing the cap disables the editor and stores Off")
+        toggle.Checked = True
+        check(fps.Enabled AndAlso settings.GameFpsLimit = 30, "Re-enabling the game cap keeps the selected limit")
+        For Each invalid In {-1, 29, 61}
+            saved.GameFpsLimit = invalid
+            saved.Normalize()
+            check(saved.GameFpsLimit = 60, $"Invalid game limit {invalid} falls back to 60 FPS")
+        Next
+        fps.Value = 60
+        save.Invoke(root, Nothing)
     End Sub
 
     Private Sub CheckReturnCounters(nav As MapNavigator, totals As SessionStatistics.Totals, check As Action(Of Boolean, String))
@@ -230,7 +354,7 @@ Friend Module GameTabChecks
                 Dim bound = DirectCast(t.GetField("_boundLauncher", Members).GetValue(reopened), LauncherWindowNumbering.NumberedLauncher)
                 general.LoginLauncherPath = Environment.ProcessPath
                 bound.LaunchedPath = Path.Combine(Path.GetDirectoryName(general.LoginLauncherPath), "UnrelatedSlot.exe")
-                t.GetMethod("RunLauncherLogin", Members).Invoke(root, New Object() {reopened, "unused", Threading.CancellationToken.None, verify})
+                t.GetMethod("RunLauncherLogin", Members).Invoke(root, New Object() {reopened, "unused", Threading.CancellationToken.None, verify, False})
                 check(ModernUiChecks.Descendants(login).OfType(Of Label)().Any(Function(label) label.Text = "Launcher name belongs to a different slot"),
                       "An externally numbered named copy cannot receive credentials assigned to a different executable")
                 Sync(root)
@@ -704,12 +828,15 @@ Friend Module GameTabChecks
         Dim scope = DirectCast(t.GetField("_accountRunScope", Members).GetValue(root), Label)
         Dim row = startButton.Parent
         Dim launch = row.Controls.OfType(Of Button)().Single(Function(b) b.Text = "Launch all saved")
-        Dim buttons = {startButton, stopButton, launch}
+        Dim close = row.Controls.OfType(Of Button)().Single(Function(b) b.Text = "Force close all games")
+        Dim buttons = {startButton, stopButton, launch, close}
         Dim refresh As Action = Sub() t.GetMethod("RefreshAccountDashboard", Members).Invoke(root, Nothing)
         Dim balance = t.GetField("_oro", Members), readAt = t.GetField("_oroReadAt", Members)
+        Dim miniField = t.GetField("_miniPanel", Members), previousMini = miniField.GetValue(root)
 
         ' Exercise the real General layout without starting the main form or live captures.
-        Using host As New UserControl With {.Size = New Drawing.Size(960, 840), .Font = root.Font}
+        Using host As New UserControl With {.Size = New Drawing.Size(960, 840), .Font = root.Font},
+              mini As New MiniControlPanel(Nothing, Nothing, Nothing, Nothing, Nothing)
             host.Controls.Add(tabs)
             Try
                 host.CreateControl()
@@ -722,30 +849,45 @@ Friend Module GameTabChecks
                 refresh()
                 Dim expected = dashboardTotal.Text
                 features.SelectedTab = live
+                miniField.SetValue(root, mini)
+                Dim miniLabels = ModernUiChecks.Descendants(mini).OfType(Of Label)()
+                Dim miniTotal = miniLabels.Single(Function(l) l.AccessibleName = "Total Oro")
+                Dim miniRate = miniLabels.Single(Function(l) l.AccessibleName = "Oro/hour")
                 refresh()
                 check(live.Visible AndAlso total.Visible AndAlso Not dashboard.Visible AndAlso total.Text = expected AndAlso
                       total.Text.Contains("Total Oro  27,940") AndAlso total.Text.Contains("Oro/hora  5,400"),
                       "Live preview shows the same balance and combined hourly rate as Dashboard")
+                check(Not dashboard.Visible AndAlso miniTotal.Text = "27,940" AndAlso miniRate.Text = "5,400",
+                      "Mini panel shows both accounts' combined Oro and hourly rate with Dashboard hidden")
 
                 readAt.SetValue(first, Environment.TickCount64 - OroProgress.ReadingLifetimeMs - 1)
                 balance.SetValue(second, 0L)
                 refresh()
                 check(Not dashboard.Visible AndAlso total.Text.Contains("Total Oro  0") AndAlso total.Text.Contains("1 of 2") AndAlso
                       total.Text.Contains("Oro/hora  1,800"), "Live preview counts zero and excludes a stale balance and its hourly rate")
+                check(miniTotal.Text = "0" AndAlso miniRate.Text = "1,800",
+                      "Mini panel keeps a fresh zero and excludes the stale balance and its rate")
+                readAt.SetValue(second, readAt.GetValue(first))
+                refresh()
+                check(miniTotal.Text = "—" AndAlso miniRate.Text = "—",
+                      "Mini panel clears both numbers when no fresh Oro readings remain")
                 balance.SetValue(first, 30123L)
                 readAt.SetValue(first, Environment.TickCount64)
+                readAt.SetValue(second, Environment.TickCount64)
                 refresh()
                 check(Not dashboard.Visible AndAlso total.Text.Contains("Total Oro  30,123") AndAlso Not total.Text.Contains("1 of 2") AndAlso
                       total.Text.Contains("Oro/hora  5,400"), "Fresh balances and both hourly rates return without opening Dashboard")
+                check(Not dashboard.Visible AndAlso miniTotal.Text = "30,123" AndAlso miniRate.Text = "5,400",
+                      "Mini panel restores totals when both readings become fresh again")
 
                 For Each size In {New Drawing.Size(744, 601), New Drawing.Size(960, 840)}
                     host.Size = size
                     host.PerformLayout()
                     live.PerformLayout()
                     Dim visible = ModernUiChecks.Descendants(tabs.TabPages(0)).OfType(Of Button)().Where(
-                        Function(b) b.Visible AndAlso {"Start", "Stop", "Launch all saved"}.Contains(b.Text)).ToArray()
+                        Function(b) b.Visible AndAlso {"Start", "Stop", "Launch all saved", "Force close all games"}.Contains(b.Text)).ToArray()
                     Dim viewport = host.RectangleToScreen(host.ClientRectangle)
-                    Dim controls As Control() = {startButton, stopButton, launch, scope}
+                    Dim controls As Control() = {startButton, stopButton, launch, close, scope}
                     check(visible.SequenceEqual(buttons) AndAlso scope.Text.Contains("2/2 running") AndAlso
                           controls.All(Function(c) c.Visible AndAlso c.Parent Is row AndAlso row.ClientRectangle.Contains(c.Bounds) AndAlso
                               viewport.Contains(c.RectangleToScreen(c.ClientRectangle)) AndAlso
@@ -763,6 +905,7 @@ Friend Module GameTabChecks
                     End Using
                 End If
             Finally
+                miniField.SetValue(root, previousMini)
                 features.SelectedIndex = 0
                 root.Controls.Add(tabs)
             End Try

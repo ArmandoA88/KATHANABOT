@@ -7,7 +7,7 @@ Imports TantraBot
 Friend Module MobFilterCombatChecks
     Private Const Members As BindingFlags = BindingFlags.NonPublic Or BindingFlags.Instance
 
-    Private Class Receiver
+    Friend Class Receiver
         Inherits Form
         Public ReadOnly Received As New List(Of Keys)
         Protected Overrides Sub WndProc(ByRef m As Message)
@@ -16,7 +16,7 @@ Friend Module MobFilterCombatChecks
         End Sub
     End Class
 
-    Private Class Session
+    Friend Class Session
         Implements IDisposable
         Friend ReadOnly Game As New Receiver()
         Friend ReadOnly Root As New SimpleKeyPresserForm()
@@ -105,6 +105,7 @@ Friend Module MobFilterCombatChecks
     End Class
 
     Friend Sub Run(check As Action(Of Boolean, String))
+        CheckV2Combat(check)
         CheckLootOnDeath(check)
         CheckRetargetLock(check)
         CheckBlockedSkills(check)
@@ -203,6 +204,97 @@ Friend Module MobFilterCombatChecks
         Next
         Return frame
     End Function
+
+    Private Function V2Hud(sheet As Bitmap, sample As Integer, fillWidth As Integer) As GameTextReading
+        Dim frame = TargetHud(sheet, sample, fillWidth)
+        Dim w = frame.CapturedArea.Width
+        ' V2 changes the left rail and backing. Retain the native right rail,
+        ' glyphs, HP fill and the exposed mirror of the top border on row 73.
+        For Each mark In {(52, &HAB9C6C), (55, &HA09568), (58, &H978D65), (62, &H898160), (64, &H817C5D)}
+            frame.Pixels(mark.Item1 * w) = &HFF000000 Or mark.Item2
+        Next
+        For y = 54 To 64
+            For x = 1 To 166
+                Dim i = y * w + x
+                If (frame.Pixels(i) And &HFFFFFF) <> &HFFFFFF Then frame.Pixels(i) = Color.Black.ToArgb()
+            Next
+        Next
+        ' Sample 0 has only 149 red pixels. Use the full native strip from
+        ' sample 3 when testing the far right edge at maximum health.
+        If fillWidth = MobTargetReader.HealthWidth Then
+            For y = 65 To 73
+                For x = 3 To 167
+                    frame.Pixels(y * w + x) = sheet.GetPixel(x, 3 * 76 + y).ToArgb()
+                Next
+            Next
+        End If
+        For y = 65 To 72
+            For x = 3 + fillWidth To 166
+                frame.Pixels(y * w + x) = Color.Black.ToArgb()
+            Next
+        Next
+        Return frame
+    End Function
+
+    Private Sub CheckV2Combat(check As Action(Of Boolean, String))
+        Using stream = GetType(MobFilterCombatChecks).Assembly.GetManifestResourceStream("MobTargetHudSamples.png"),
+              sheet As New Bitmap(stream), s As New Session("xBLASTx")
+            Dim live = V2Hud(sheet, 0, 64), blank = V2Hud(sheet, 1, 0), covered = V2Hud(sheet, 0, 64)
+            Dim read As Func(Of GameTextReading, MobTargetReading) =
+                Function(frame) MobTargetReader.Read(frame, HudBarProposal.Find(frame))
+            check(read(blank).State = MobTargetState.Blank AndAlso read(blank).HealthPixels.Equals(0),
+                  "An exposed black V2 panel with an empty strip is a blank selection")
+            For Each width In {1, 36, 94, 165}
+                Dim matched = read(V2Hud(sheet, 0, width))
+                check(matched.IsCombatTarget AndAlso matched.Name = "Zaku Gosu" AndAlso matched.HealthPixels.Equals(width),
+                      $"A V2 target with {width} red pixels remains readable")
+            Next
+            Dim own = read(V2Hud(sheet, 3, 36))
+            check(own.Name = own.Character AndAlso own.State = MobTargetState.Named AndAlso Not own.IsCombatTarget,
+                  "The V2 player's own health strip cannot authorize a skill")
+            Dim damaged = V2Hud(sheet, 0, 64)
+            damaged.Pixels(58 * 170) = damaged.Pixels(58 * 170 + 167)
+            check(read(damaged).State = MobTargetState.Unreadable, "Mixed V2 and original left edges are rejected")
+            damaged = V2Hud(sheet, 0, 64)
+            damaged.Pixels(60 * 170 + 25) = &HFF123456
+            check(read(damaged).State = MobTargetState.Unreadable, "A colored overlay on the black V2 label is rejected")
+            damaged = V2Hud(sheet, 0, 64)
+            damaged.Pixels(70 * 170 + 21) = 0
+            check(read(damaged).State = MobTargetState.Unreadable, "A broken red strip cannot approve a V2 attack")
+            For y = 54 To 64
+                Array.Fill(covered.Pixels, Color.Black.ToArgb(), y * 170 + 60, 50)
+            Next
+            For Each rule In s.Rules.Rules
+                rule.Enabled = {"4", "5", "6", "R", "F3", "E", "F"}.Contains(rule.Key)
+            Next
+            Dim received = s.Game.Received
+            s.Due()
+            s.FeedHud(blank, 180)
+            s.FeedHud(blank, 110)
+            s.FeedHud(blank, 5)
+            check(received.Count = 2 AndAlso received.Contains(Keys.E) AndAlso received.Contains(Keys.F),
+                  "V2 keeps timed E and F available on an empty target panel and holds every skill")
+            received.Clear()
+            s.SkillsDue()
+            s.FeedHud(covered, 180)
+            s.FeedHud(covered, 120)
+            check(received.Count = 0, "A covered V2 label with live target HP cannot authorize attacks")
+            Dim target = s.FeedHud(live, 80)
+            check(target.Name = "Zaku Gosu" AndAlso target.HealthPixels.Equals(64) AndAlso received.Count = 0,
+                  "The first readable V2 target needs fresh confirmation before attacking")
+            s.FeedHud(live, 5)
+            Dim skills = {Keys.D4, Keys.D5, Keys.D6, Keys.R, Keys.F3}
+            check(received.Count = skills.Length AndAlso skills.All(Function(key) received.Contains(key)),
+                  "Two matching V2 captures release the pending 4, 5, 6, R and F3 repeats")
+            received.Clear()
+            s.CallMethod("ResetMobEvidence")
+            s.Rules.MobFilter.BlockedNames = {"Zaku Gosu"}
+            s.SkillsDue()
+            s.FeedHud(live, 120)
+            s.FeedHud(live, 5)
+            check(received.SequenceEqual({Keys.E}), "The same V2 mob on the block list gets only E")
+        End Using
+    End Sub
 
     Private Sub CheckLootOnDeath(check As Action(Of Boolean, String))
         Using stream = GetType(MobFilterCombatChecks).Assembly.GetManifestResourceStream("MobTargetHudSamples.png"),

@@ -66,10 +66,12 @@ Friend Module RouteCameraChecks
         Return sample
     End Function
 
-    Private Sub StartWalk(nav As MapNavigator, panel As Rectangle, keyboard As Boolean)
+    Private Sub StartWalk(nav As MapNavigator, panel As Rectangle)
         Frame(nav, panel)
-        Dim route = {Origin, New Point(105, 100), New Point(110, 100)}
-        NavType.GetMethod("BeginWalk", Members).Invoke(nav, New Object() {route, keyboard, route, Nothing})
+        ' Keep the first step on the exposed side so a map drag cannot count as movement.
+        Dim dx = If(panel.Left = 0, -5, 5)
+        Dim route = {Origin, New Point(Origin.X + dx, Origin.Y), New Point(Origin.X + 2 * dx, Origin.Y)}
+        NavType.GetMethod("BeginWalk", Members).Invoke(nav, New Object() {route, route, Nothing})
     End Sub
 
     Private Sub Advance(nav As MapNavigator, sample As Object, Optional pumpMs As Integer = 2)
@@ -102,11 +104,21 @@ Friend Module RouteCameraChecks
         Return previous.Y - startY = 400
     End Function
 
+    Private Function SingleGroundClick(messages As List(Of Message), panel As Rectangle) As Boolean
+        If messages.Any(Function(m) m.Msg = NativeMethods.WM_KEYDOWN OrElse m.Msg = NativeMethods.WM_KEYUP) Then Return False
+        Dim buttons = messages.Where(Function(m) m.Msg = PreviewInput.LeftDown OrElse m.Msg = PreviewInput.LeftUp).ToArray()
+        If buttons.Length <> 2 OrElse buttons(0).Msg <> PreviewInput.LeftDown OrElse buttons(1).Msg <> PreviewInput.LeftUp OrElse
+            buttons(0).LParam <> buttons(1).LParam Then Return False
+        Dim p As New Point(buttons(0).LParam.ToInt32())
+        Return New Rectangle(Point.Empty, MapNavigator.GameSize).Contains(p) AndAlso Not panel.Contains(p)
+    End Function
+
     Private Sub StartFarm(nav As MapNavigator, panel As Rectangle, automatic As Boolean)
-        Dim path As New ReturnMap With {.Route = New List(Of Point) From {Origin, New Point(120, 100)}, .UseWasd = automatic}
+        Dim destination As New Point(If(panel.Left = 0, 80, 120), Origin.Y)
+        Dim path As New ReturnMap With {.Route = New List(Of Point) From {Origin, destination}, .UseWasd = automatic}
         If Not automatic Then
             Frame(nav, panel)
-            NavType.GetMethod("BeginWalk", Members).Invoke(nav, New Object() {path.WalkingWaypoints(), False, path.Route, path})
+            NavType.GetMethod("BeginWalk", Members).Invoke(nav, New Object() {path.WalkingWaypoints(), path.Route, path})
             Return
         End If
         Dim plan = DirectCast(NavType.GetField("_returnPlan", Members).GetValue(nav), RespawnPlan)
@@ -186,10 +198,9 @@ Friend Module RouteCameraChecks
               $"The {scenario} farm walk sends 32 inward and five outward notches over exposed ground before movement")
         Threading.Thread.Sleep(125)
         Advance(nav, Frame(nav, panel))
-        Dim movement = If(automatic, NativeMethods.WM_KEYDOWN, PreviewInput.LeftDown)
         check(game.Notches = 37 AndAlso game.Messages.Where(Function(m) m.Msg = PreviewInput.RightDown).Count() = 1 AndAlso
-              game.Messages.Any(Function(m) m.Msg = movement AndAlso (Not automatic OrElse m.WParam.ToInt32() = CInt(Keys.W))),
-              $"A later frame releases {scenario} farm movement without repeating the tilt or zoom")
+              SingleGroundClick(game.Messages, panel),
+              $"A later frame sends one {scenario} farm ground click without keys or another tilt or zoom (legacy UseWasd={automatic})")
         nav.Halt("Navigation stopped.")
     End Sub
 
@@ -208,32 +219,31 @@ Friend Module RouteCameraChecks
                     Dim interrupted = False
                     nav.BindReturn(Function() False, Function() Rectangle.Empty, Function() 0, Function() interrupted, Function() False, Function() Player)
                     Dim messages = game.Messages
-                    For Each keyboard In {False, True}
-                        Dim panel As New Rectangle(If(keyboard, 0, 510), 0, 514, 520)
-                        Dim mode = If(keyboard, "WASD", "ground clicks")
+                    For Each panelX In {510, 0}
+                        Dim panel As New Rectangle(panelX, 0, 514, 520)
+                        Dim side = If(panelX = 0, "left", "right")
                         messages.Clear()
-                        StartWalk(nav, panel, keyboard)
+                        StartWalk(nav, panel)
                         Advance(nav, Frame(nav, panel, age:=2000))
                         Advance(nav, Frame(nav, panel, character:="OtherPlayer"))
                         Advance(nav, Frame(nav, panel, blocked:=True))
-                        check(messages.Count = 0, $"Stale, wrong-character and obstructed frames hold camera adjustment and {mode}")
+                        check(messages.Count = 0, $"Stale, wrong-character and obstructed frames hold camera adjustment and movement with the map on the {side}")
                         Advance(nav, Frame(nav, panel))
-                        check(IsVerticalDrag(messages, panel), $"A new manual walk with {mode} first drags straight down on exposed ground and releases right")
+                        check(IsVerticalDrag(messages, panel), $"A manual walk with the map on the {side} first drags down on exposed ground and releases right")
                         Threading.Thread.Sleep(250)
                         Advance(nav, Frame(nav, panel))
-                        Dim expected = If(keyboard, NativeMethods.WM_KEYDOWN, &H201)
-                        check(game.Notches = 0 AndAlso messages.Where(Function(m) m.Msg = &H204).Count() = 1 AndAlso messages.Any(Function(m) m.Msg = expected),
-                              $"Fresh coordinates allow ordinary {mode} without zooming or a second camera drag")
+                        check(game.Notches = 0 AndAlso messages.Where(Function(m) m.Msg = &H204).Count() = 1 AndAlso SingleGroundClick(messages, panel),
+                              $"Fresh coordinates allow one ground click without keys, zoom or a second tilt with the map on the {side}")
                     Next
 
                     messages.Clear()
                     Dim rightPanel As New Rectangle(510, 0, 514, 520)
-                    StartWalk(nav, rightPanel, False)
+                    StartWalk(nav, rightPanel)
                     Advance(nav, Frame(nav, rightPanel), pumpMs:=170)
                     check(IsVerticalDrag(messages, rightPanel), "A slow message loop still finishes the full downward stroke on one reading")
 
                     messages.Clear()
-                    StartWalk(nav, rightPanel, False)
+                    StartWalk(nav, rightPanel)
                     Dim covered = Frame(nav, rightPanel)
                     Reading.GetField("Inventory").SetValue(covered, New Rectangle(0, 0, 280, 466))
                     Reading.GetField("HudPanel").SetValue(covered, New Rectangle(280, 300, 170, 76))
@@ -256,7 +266,7 @@ Friend Module RouteCameraChecks
                           "A partial drag retries in the gap between inventory and map before any ground click")
 
                     messages.Clear()
-                    StartWalk(nav, rightPanel, False)
+                    StartWalk(nav, rightPanel)
                     game.OnDragMove = Sub() nav.Halt("Navigation stopped.")
                     Advance(nav, Frame(nav, rightPanel))
                     check(messages.Select(Function(m) m.Msg).SequenceEqual({&H200, &H204, &H200, &H205}) AndAlso

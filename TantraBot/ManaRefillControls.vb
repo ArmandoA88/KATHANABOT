@@ -51,8 +51,8 @@ Partial Public Class SimpleKeyPresserForm
         Friend ReadOnly Attempts As NumericUpDown = New RepeatIntervalEditor With {
             .AccessibleName = "Maximum refill attempts", .Width = 85,
             .Minimum = 1, .Maximum = KeyPresserSettings.MaxRefillAttempts}
-        Friend ReadOnly OpenInventory As CheckBox = New RefillOption With {.AutoSize = True, .Text = "Open inventory if closed (I)"}
-        Friend ReadOnly RestoreInventory As CheckBox = New RefillOption With {.AutoSize = True, .Text = "Close inventory only if the bot opened it"}
+        Friend ReadOnly OpenInventory As CheckBox = New RefillOption With {.AutoSize = True, .Text = "Open inventory (I) and check II if needed"}
+        Friend ReadOnly RestoreInventory As CheckBox = New RefillOption With {.AutoSize = True, .Text = "Close only panels the bot opened"}
 
         ' The default disabled label is almost black against the dialog background.
         Private Class RefillOption

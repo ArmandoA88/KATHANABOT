@@ -10,7 +10,7 @@ call "%toolset%\VC\Auxiliary\Build\vcvars64.bat" >nul
 if errorlevel 1 exit /b 1
 if not exist "%~1" mkdir "%~1"
 pushd "%~1"
-cl /nologo /LD /MT /O2 /EHsc /std:c++17 /permissive- /DUNICODE /D_UNICODE "%~dp0WindowPixels.cpp" /link /OUT:NeoWindowPixels.dll d3d11.lib dwmapi.lib windowsapp.lib user32.lib
+cl /nologo /LD /MT /O2 /EHsc /std:c++17 /permissive- /DUNICODE /D_UNICODE "%~dp0WindowPixels.cpp" "%~dp0GameFrameLimit.cpp" /link /OUT:NeoWindowPixels.dll d3d11.lib dwmapi.lib windowsapp.lib user32.lib
 set "compiled=%errorlevel%"
 popd
 exit /b %compiled%

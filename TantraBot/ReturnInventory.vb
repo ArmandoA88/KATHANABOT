@@ -2,7 +2,8 @@ Imports MapPoint = System.Drawing.Point
 
 Partial Friend NotInheritable Class MapNavigator
     Private _inventoryRequestedAt As Long?
-    Private _inventoryClearReads As Integer
+    Private _inventoryCandidate As NavigationReading
+    Private _inventoryClearAt As Long?
     Private _blockedLandmarkAt As Long?
     Private _blockedLandmark As Rectangle
 
@@ -41,6 +42,13 @@ Partial Friend NotInheritable Class MapNavigator
     Private Shared Sub InspectReturnPanels(frame As GameTextReading, sample As NavigationReading)
         sample.InventoryInspected = True
         sample.Inventory = FindReturnInventory(frame)
+        If Not sample.Inventory.IsEmpty Then
+            sample.ExtraInventory = ManaSlotReader.ExpandedInventory(frame, sample.Inventory)
+            If Not sample.ExtraInventory.IsEmpty Then
+                ' Existing ground, camera and map checks must avoid both bags.
+                sample.Inventory = Rectangle.Union(sample.Inventory, sample.ExtraInventory)
+            End If
+        End If
         Dim area = sample.ReadoutArea
         If area.IsEmpty AndAlso sample.MapPanelVisible Then
             If Not FindMapToolbar(frame, area) Then Return
@@ -55,34 +63,78 @@ Partial Friend NotInheritable Class MapNavigator
         End If
     End Sub
 
-    Private Function HoldForInventory(sample As NavigationReading, now As Long, click As MapPoint?) As Boolean
-        If _inventoryRequestedAt.HasValue Then
-            If sample.Prompt.GetValueOrDefault() OrElse sample.OrdinaryDeathPrompt OrElse (sample.Hp.HasValue AndAlso sample.Hp.Value = 0) Then
-                _inventoryRequestedAt = Nothing
-                _inventoryClearReads = 0
-                Return False
-            End If
-            If sample.InventoryInspected AndAlso sample.Inventory.IsEmpty Then
-                _inventoryClearReads += 1
-                If _inventoryClearReads >= 2 Then
-                    _inventoryRequestedAt = Nothing
-                    _inventoryClearReads = 0
-                    RouteStatus("Inventory closed. Rechecking the route.")
-                    Return False
-                End If
-            Else
-                _inventoryClearReads = 0
-            End If
-            Dim remaining = 4000 - (now - _inventoryRequestedAt.Value)
-            If remaining <= 0 Then
-                HaltReturn("Inventory still blocks the saved return. Close Inventario and retry.")
-            ElseIf _inventoryClearReads = 1 Then
-                RouteStatus("Inventario closed (1/2). Waiting for a second clear view.")
-            Else
-                RouteStatus($"Sent I. Waiting for Inventario to close ({Math.Ceiling(remaining / 1000.0)}s left).")
-            End If
+    Private Sub ResetInventoryClose()
+        _inventoryCandidate = Nothing
+        _inventoryRequestedAt = Nothing
+        _inventoryClearAt = Nothing
+    End Sub
+
+    ' At respawn the map can be completely hidden. Resolve a positively
+    ' identified inventory before trying M or looking for a map landmark.
+    Private Function HoldForRespawnInventory(sample As NavigationReading, now As Long) As Boolean
+        Dim previous = _inventoryCandidate
+        _inventoryCandidate = Nothing
+        If Not ReturnNeedsCoordinates OrElse _interrupted() Then Return False
+        If _inventoryRequestedAt.HasValue Then Return AwaitInventoryClose(sample, now)
+        If Not sample.InventoryInspected OrElse sample.Inventory.IsEmpty OrElse
+            (Not CheckingSpawn AndAlso sample.MapPanelVisible) OrElse
+            sample.CapturedAt <= 0 OrElse sample.CapturedAt > now OrElse now - sample.CapturedAt > 1500 OrElse
+            Not sample.Prompt.Equals(False) OrElse sample.RespawnButton.HasValue OrElse sample.Hp.GetValueOrDefault() <= 0 OrElse
+            RecordingOwner(sample) = "" OrElse Not _returnState.MatchesInventoryOwner(sample.Character, sample.MapName) OrElse
+            sample.OtherPanelOpen OrElse sample.NpcChatOpen OrElse Not sample.SkillPanel.IsEmpty OrElse
+            sample.MapLayoutAmbiguous OrElse sample.Portal <> PortalView.None OrElse _transit?.MenuOrigin IsNot Nothing OrElse
+            AwaitingShambalaLanding() OrElse _coveredStep IsNot Nothing OrElse _modifierPressed() Then Return False
+
+        ResetMapRequest()
+        If previous Is Nothing OrElse previous.Character <> sample.Character OrElse previous.Inventory <> sample.Inventory OrElse
+            previous.ExtraInventory <> sample.ExtraInventory OrElse sample.CapturedAt - previous.CapturedAt > 1500 Then
+            _inventoryCandidate = sample
+            RouteStatus("Inventario open (1/2). Confirming before pressing I to check the map.")
             Return True
         End If
+        If sample.CapturedAt <= previous.CapturedAt Then
+            _inventoryCandidate = previous
+            Return True
+        End If
+        Return CloseRouteInventory(sample, now, "Inventario open during return.")
+    End Function
+
+    Private Function AwaitInventoryClose(sample As NavigationReading, now As Long) As Boolean
+        If sample.Prompt.GetValueOrDefault() OrElse sample.OrdinaryDeathPrompt OrElse sample.Hp.Equals(0) Then
+            ResetInventoryClose()
+            Return False
+        End If
+        If sample.InventoryInspected AndAlso sample.Inventory.IsEmpty AndAlso sample.ExtraInventory.IsEmpty AndAlso
+            Not sample.OtherPanelOpen AndAlso LivingGroundSample(sample) AndAlso sample.Prompt.Equals(False) AndAlso
+            sample.CapturedAt > _inventoryRequestedAt.Value AndAlso sample.CapturedAt <= now AndAlso now - sample.CapturedAt <= 1500 Then
+            ' Each capture must be fresh on receipt. A slow game may only
+            ' deliver two separate clear views in the four-second window.
+            If Not _inventoryClearAt.HasValue Then
+                _inventoryClearAt = sample.CapturedAt
+            ElseIf sample.CapturedAt > _inventoryClearAt.Value Then
+                ResetInventoryClose()
+                ResetMapRequest()
+                _sentFromLayout = Nothing
+                _mapPressesWithoutChange = 0
+                RouteStatus("Inventory closed. Rechecking the route.")
+                Return False
+            End If
+        Else
+            _inventoryClearAt = Nothing
+        End If
+        Dim remaining = 4000 - (now - _inventoryRequestedAt.Value)
+        If remaining <= 0 Then
+            HaltReturn("Inventory still blocks the saved return. Close Inventario and retry.")
+        ElseIf _inventoryClearAt.HasValue Then
+            RouteStatus("Inventario closed (1/2). Waiting for a second clear view.")
+        Else
+            RouteStatus($"Sent I. Waiting for Inventario to close ({Math.Ceiling(remaining / 1000.0)}s left).")
+        End If
+        Return True
+    End Function
+
+    Private Function HoldForInventory(sample As NavigationReading, now As Long, click As MapPoint?) As Boolean
+        If _inventoryRequestedAt.HasValue Then Return AwaitInventoryClose(sample, now)
         If Not sample.InventoryInspected OrElse sample.Inventory.IsEmpty Then
             _blockedLandmarkAt = Nothing
             Return False
@@ -106,7 +158,19 @@ Partial Friend NotInheritable Class MapNavigator
             End If
             If sample.CapturedAt <= _blockedLandmarkAt.Value Then Return True
         End If
-        If sample.Hp.GetValueOrDefault() <= 0 OrElse sample.Prompt.GetValueOrDefault(True) OrElse sample.OrdinaryDeathPrompt Then Return False
+        Dim covered = If(blocksCoordinates, "X/Y", If(blocksGround, "the next click", "the map label"))
+        Return CloseRouteInventory(sample, now, $"Inventario covers {covered}.")
+    End Function
+
+    Private Function CloseRouteInventory(sample As NavigationReading, now As Long, message As String) As Boolean
+        If sample.Hp.GetValueOrDefault() <= 0 OrElse sample.Prompt.GetValueOrDefault(True) OrElse sample.OrdinaryDeathPrompt OrElse
+            sample.RespawnButton.HasValue Then Return False
+        If sample.OtherPanelOpen OrElse sample.NpcChatOpen OrElse Not sample.SkillPanel.IsEmpty OrElse
+            sample.Portal <> PortalView.None OrElse _transit?.MenuOrigin IsNot Nothing OrElse
+            sample.CapturedAt <= 0 OrElse sample.CapturedAt > now OrElse now - sample.CapturedAt > 1500 Then
+            RouteStatus("Waiting for a clear view of Inventario before pressing I.")
+            Return True
+        End If
         Dim reason As String = Nothing
         Dim bounds As NativeMethods.RECT
         If _recordingCharacter Is Nothing OrElse Not KeyPresserSettings.IsCharacterName(sample.Character) OrElse
@@ -120,9 +184,8 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         _inventoryRequestedAt = now
         _blockedLandmarkAt = Nothing
-        _inventoryClearReads = 0
-        Dim covered = If(blocksCoordinates, "X/Y", If(blocksGround, "the next click", "the map label"))
-        RouteStatus($"Inventario covers {covered}. Sent I to close it.")
+        _inventoryClearAt = Nothing
+        RouteStatus(message & " Sent I to close it.")
         Return True
     End Function
 
@@ -133,7 +196,7 @@ Partial Friend NotInheritable Class MapNavigator
         Dim names As IEnumerable(Of String) = {_returnState.ActiveMap}
         If _returnState.ActiveMap = "" Then names = _returnPlan.OtherMaps.Keys.Append(RespawnPlan.BuiltInMap)
         For Each routeMapName In names
-            If Not If(_returnPlan.ForMap(routeMapName)?.HasRoute(), False) Then Continue For
+            If Not If(_returnPlan.ForMap(routeMapName)?.HasRoute(routeMapName), False) Then Continue For
             Dim overlap = Rectangle.Intersect(sample.Inventory, RouteLandmarkArea(routeMapName, _returnPlan, sample.MapPanel))
             If overlap.Width > 0 AndAlso overlap.Height > 0 Then Return overlap
         Next

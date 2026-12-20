@@ -173,7 +173,9 @@ Partial Public Class SimpleKeyPresserForm
     Private Sub ApplyObservedHud()
         Dim hp = _healthWatch.ReadRule(), mp = _manaWatch.ReadRule()
         If SameHudBar(hp.Bar, _observedHud.Health) AndAlso SameHudBar(mp.Bar, _observedHud.Mana) AndAlso
-            hp.Bar.FillArgb = _observedHud.Health.FillArgb AndAlso mp.Bar.FillArgb = _observedHud.Mana.FillArgb Then Return
+            hp.Bar.FillArgb = _observedHud.Health.FillArgb AndAlso mp.Bar.FillArgb = _observedHud.Mana.FillArgb AndAlso
+            Nullable.Equals(hp.Bar.AlternateFillArgb, _observedHud.Health.AlternateFillArgb) AndAlso
+            Nullable.Equals(mp.Bar.AlternateFillArgb, _observedHud.Mana.AlternateFillArgb) Then Return
         Dim size = _observedHud.Frame.ClientSize
         _healthWatch.SetDetectedBar(_observedHud.Health, size)
         _manaWatch.SetDetectedBar(_observedHud.Mana, size)
@@ -330,7 +332,7 @@ Partial Public Class SimpleKeyPresserForm
         _deathAlertName = If(_characterAtDeath.Length > 0, _characterAtDeath,
                              If(_nickname.Text.Trim().Length > 0, _nickname.Text.Trim(), "Game " & _boundLauncher.Number))
         _deathStage = DeathAlertStage.Dead
-        If _running Then _map?.PrepareRespawnRecording(_characterAtDeath)
+        If _running AndAlso _map IsNot Nothing AndAlso Not _map.HandlingRouteDeath Then _map.PrepareRespawnRecording(_characterAtDeath)
         _deathPromptCleared = False
         _deathEvidenceSince = Environment.TickCount64
         _respawnNameConfirmation.Reset()
@@ -1036,11 +1038,14 @@ Partial Public Class SimpleKeyPresserForm
         _statistics.Observe(overview)
         _sessionPage.RefreshStatistics()
         _livePage.UpdateGames(overview)
+        ' Use the same readings for every view, independent of the visible page or Problems filter.
+        Dim totalText = If(balancesRead = 0, "—", oroTotal.ToString("N0", Globalization.CultureInfo.InvariantCulture))
+        Dim hourlyText = If(ratesRead = 0, "—", combinedRate.ToString("N0", Globalization.CultureInfo.InvariantCulture))
         _miniPanel?.UpdateGames(overview, _groupPaused)
-        ' Both pages show totals for all open accounts, even across preview pages.
-        Dim totalLabel = "Total Oro  " & If(balancesRead = 0, "—", oroTotal.ToString("N0", Globalization.CultureInfo.InvariantCulture))
+        _miniPanel?.UpdateOro(totalText, hourlyText, balancesRead, ratesRead, _sessions.Count)
+        Dim totalLabel = "Total Oro  " & totalText
         If balancesRead < _sessions.Count Then totalLabel &= $"   ·   {balancesRead} of {_sessions.Count} balances visible"
-        totalLabel &= "   |   Oro/hora  " & If(ratesRead = 0, "—", combinedRate.ToString("N0", Globalization.CultureInfo.InvariantCulture))
+        totalLabel &= "   |   Oro/hora  " & hourlyText
         If ratesRead > 0 AndAlso ratesRead < balancesRead Then totalLabel &= $" ({ratesRead}/{balancesRead})"
         _oroSummary.Text = totalLabel
         _previewOroSummary.Text = totalLabel

@@ -272,12 +272,12 @@ Friend Module CoveredGroundStepChecks
                     check(game.Drags = 1 AndAlso game.MapPresses = 0 AndAlso game.GroundClicks = 0,
                           $"A covered Jina step moves only the full map title bar in the {scenario} case")
                     If scenario = "moved while redrawing" Then
-                        game.Position += New Size(-2, 0)
+                        game.Position += New Size(-25, 0)
                         advance()
                         advance()
                         check(state.Phase = RespawnPhase.Walking AndAlso kind.GetField("_targets", Members).GetValue(nav) IsNot Nothing AndAlso
                               kind.GetField("_coveredStep", Members).GetValue(nav) Is Nothing AndAlso game.GroundClicks = 0 AndAlso game.MapPresses = 0,
-                              "A settled local move while the map redraws discards the stale ground click and preserves the route")
+                              "A 25-unit move while the map redraws discards the stale ground click and preserves the route")
                         Continue For
                     End If
                     If scenario = "changed map" OrElse scenario = "death while waiting" Then

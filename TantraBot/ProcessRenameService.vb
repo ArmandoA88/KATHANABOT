@@ -57,7 +57,7 @@ Public NotInheritable Class ProcessRenameService
         End Using
     End Function
 
-    Public Shared Function StartLauncher(source As String, destination As String, Optional arguments As String = "",
+    Public Shared Function StartLauncher(source As String, destination As String, Optional arguments As String = Nothing,
                                          Optional slot As Long = 0, Optional cancellation As Threading.CancellationToken = Nothing) As Process
         source = GetExecutablePath(source)
         If Not String.Equals(Path.GetDirectoryName(destination), Path.GetDirectoryName(source), StringComparison.OrdinalIgnoreCase) Then
@@ -76,7 +76,7 @@ Public NotInheritable Class ProcessRenameService
                     Throw New IOException("Process name already used by a different file. Choose a new name.")
                 End If
                 cancellation.ThrowIfCancellationRequested()
-                Return Process.Start(New ProcessStartInfo(destination, arguments) With {
+                Return Process.Start(New ProcessStartInfo(destination, If(arguments, ImperioLauncher.VersionArguments(source))) With {
                     .WorkingDirectory = Path.GetDirectoryName(source), .UseShellExecute = False, .CreateNoWindow = True})
             End Using
         End Using

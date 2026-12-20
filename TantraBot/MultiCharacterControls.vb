@@ -21,6 +21,11 @@ Partial Public Class SimpleKeyPresserForm
     Private _sessionPage As SessionPage
     Private _miniPanel As MiniControlPanel
     Private _showMini As CheckBox
+    Private _gameFpsEnabled As CheckBox
+    Private _gameFps As NumericUpDown
+    Private _gameFpsStatus As Label
+    Private Const GameFpsHelp As String = "NVIDIA limits the frame rate of the numbered HTLauncher-N.exe game copies on the next launch. " &
+        "Relaunch open games to use the new setting. Clear the checkbox to turn the cap off. Preview refresh is separate."
     Private _pauseAll As ModernButton
     Private _groupPaused As Boolean
     Private _disconnectCounted As Boolean
@@ -52,6 +57,40 @@ Partial Public Class SimpleKeyPresserForm
             QueueSettingsSave()
         End Sub
         actions.Controls.AddRange({_pauseAll, _showMini})
+
+        Dim limits As New FlowLayoutPanel With {.AutoSize = True, .WrapContents = False, .Margin = Padding.Empty, .Anchor = AnchorStyles.Left}
+        _gameFpsEnabled = New CheckBox With {.AutoSize = True, .Text = "Game FPS cap", .Checked = True, .Anchor = AnchorStyles.Left}
+        _gameFps = New RepeatIntervalEditor With {.AccessibleName = "Game FPS limit", .Width = 58, .Anchor = AnchorStyles.Left,
+            .Minimum = KeyPresserSettings.MinGameFps, .Maximum = KeyPresserSettings.MaxGameFps, .Value = KeyPresserSettings.MaxGameFps}
+        _gameFpsStatus = New Label With {.AccessibleName = "Game FPS status", .Width = 220, .TextAlign = ContentAlignment.MiddleLeft,
+            .AutoEllipsis = True, .Anchor = AnchorStyles.Left, .Tag = "muted"}
+        _optionTips.SetToolTip(_gameFpsEnabled, GameFpsHelp)
+        _optionTips.SetToolTip(_gameFps, GameFpsHelp)
+        AddHandler _gameFpsEnabled.CheckedChanged, Sub() ChangeGameFps()
+        AddHandler _gameFps.ValueChanged, Sub() ChangeGameFps()
+        limits.Controls.AddRange({_gameFpsEnabled, _gameFps, _gameFpsStatus})
+        actions.Controls.Add(limits)
+    End Sub
+
+    Private Sub LoadGameFps()
+        _gameFpsEnabled.Checked = _settings.GameFpsLimit <> 0
+        _gameFps.Enabled = _gameFpsEnabled.Checked
+        _gameFps.Value = If(_gameFpsEnabled.Checked, _settings.GameFpsLimit, KeyPresserSettings.MaxGameFps)
+        ShowGameFpsStatus(If(_gameFpsEnabled.Checked, "Next game launch", "Off"))
+    End Sub
+
+    Private Sub ChangeGameFps()
+        If _loadingUi OrElse Disposing OrElse IsDisposed Then Return
+        _gameFps.Enabled = _gameFpsEnabled.Checked
+        _settings.GameFpsLimit = If(_gameFpsEnabled.Checked, CInt(_gameFps.Value), 0)
+        ShowGameFpsStatus(If(_gameFpsEnabled.Checked, "Next game launch", "Off on next launch"))
+        QueueSettingsSave()
+    End Sub
+
+    Private Sub ShowGameFpsStatus(message As String)
+        If _gameFpsStatus.Text = message Then Return
+        _gameFpsStatus.Text = message
+        _optionTips.SetToolTip(_gameFpsStatus, message & vbCrLf & GameFpsHelp)
     End Sub
 
     Private Sub UpdateMiniPanel()
@@ -137,6 +176,14 @@ Partial Public Class SimpleKeyPresserForm
         SetGroupPause(False)
         _entryStoppedThrough = DateTime.UtcNow.Ticks
         _reconnectPaused = True
+        ' F10 also cancels walks whose clients are between disconnect and relaunch.
+        For Each slot In _expectedGames.Except(_sessions.Keys)
+            Try
+                IO.File.Delete(ReturnCheckpoint.FileFor(IO.Path.Combine(IO.Path.GetDirectoryName(_settingsPath), "games"), slot))
+            Catch ex As Exception When TypeOf ex Is IO.IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                _status.Text = $"Could not remove the saved return checkpoint for game {slot}."
+            End Try
+        Next
         ResetMissingGames()
         _launcherLogin?.SetNotice("Game recovery, party invitations and GM notices paused. Start a bot or launch an account to resume.")
         If _launcherWatch IsNot Nothing Then UpdateLauncherWatch()
@@ -144,6 +191,7 @@ Partial Public Class SimpleKeyPresserForm
         For Each game In _sessions.Values
             game._entryWaitingForCharacter = False
             game.ClearGameFlash()
+            game._map?.ClearReturnCheckpoint()
             game._map?.Halt("Navigation stopped.")
             If game._running OrElse game.LoginPending Then game.StopPressing(message)
         Next
@@ -160,11 +208,15 @@ Partial Public Class SimpleKeyPresserForm
     Private Sub ConfirmWindowName(character As String)
         If character = _confirmedWindowName Then Return
         If _confirmedWindowName <> "" Then
+            _map?.ClearReturnCheckpoint()
             _map?.CancelRespawnRecording()
             _experience = New ExperienceProgress()
         End If
         _workspace._statistics.ConfirmName(_boundLauncher.Number, If(_confirmedWindowName = "", SessionName(), ""), character)
         _confirmedWindowName = character
+        If _running AndAlso _map IsNot Nothing AndAlso _map.CheckpointNeedsOwner Then
+            _map.RestoreReturnCheckpoint(character, _settings.ExpectedCharacterName)
+        End If
     End Sub
 
     Private Sub RecordSessionEvent(kind As SessionEvent, Optional detail As String = "")

@@ -7,6 +7,7 @@ Friend Module CharacterSelectionReader
         Public ServerRow As Drawing.Point?
         Public ServerSelected As Boolean
         Public ServerAccept As Drawing.Point?
+        Public PickerVisible As Boolean
         Public CharacterButton As Drawing.Point?
         Public AcceptButton As Drawing.Point?
         Public BackToPicker As Drawing.Point?
@@ -21,15 +22,22 @@ Friend Module CharacterSelectionReader
         ' "Elegir personaje" remains visible when a character's details open.
         Dim footer As New Rectangle(size.Width - 230, size.Height - 101, 154, 26)
         If FindName(frame, "Elegir", footer).HasValue AndAlso FindName(frame, "personaje", footer).HasValue Then
+            result.PickerVisible = True
+            If String.IsNullOrWhiteSpace(expectedName) Then Return result
             Dim label = FindName(frame, "Nombre", New Rectangle(0, 0, cx, cy))
             If label.HasValue Then
                 Dim p = label.Value
                 Dim nameArea As New Rectangle(p.X - 86, p.Y + 15, 179, 20)
                 Dim name = FindName(frame, expectedName, nameArea)
-                Dim accept = FindName(frame, "Aceptar", New Rectangle(p.X - 118, p.Y + 332, 77, 30))
-                Dim remove = FindName(frame, "Borrar", New Rectangle(p.X - 37, p.Y + 332, 77, 30))
-                Dim cancel = FindName(frame, "Cancelar", New Rectangle(p.X + 51, p.Y + 332, 78, 30))
+                ' V2 adds a fourth button between Aceptar and Borrar. Read the labels,
+                ' keeping the destructive button strictly separate from either target.
+                Dim actions As New Rectangle(p.X - 148, p.Y + 329, 296, 35)
+                Dim accept = FindName(frame, "Aceptar", actions)
+                Dim remove = FindName(frame, "Borrar", actions)
+                Dim cancel = FindName(frame, "Cancelar", actions)
                 If Not accept.HasValue OrElse Not remove.HasValue OrElse Not cancel.HasValue Then Return result
+                If accept.Value.X >= p.X - 50 OrElse cancel.Value.X <= p.X + 50 OrElse
+                    remove.Value.X - accept.Value.X < 50 OrElse cancel.Value.X - remove.Value.X < 50 Then Return result
                 If name.HasValue Then
                     result.AcceptButton = accept
                 Else
@@ -41,34 +49,62 @@ Friend Module CharacterSelectionReader
                 End If
                 Return result
             End If
-            Dim area As New Rectangle(size.Width \ 5, size.Height \ 3, size.Width * 3 \ 5, size.Height \ 3)
+            ' In V2 the outer nameplates straddle the former 20% and 80% search limits.
+            Dim margin = size.Width \ 12
+            Dim area As New Rectangle(margin, size.Height \ 4, size.Width - 2 * margin, size.Height * 5 \ 12)
             Dim matchingName = FindName(frame, expectedName, area)
             If matchingName.HasValue Then
-                ' The white overhead label is above the character's head. Click the model.
-                result.CharacterButton = New Drawing.Point(matchingName.Value.X, matchingName.Value.Y + 30)
+                ' Aim inside the torso. The new outer platforms put the label well above the model.
+                Dim point = matchingName.Value
+                result.CharacterButton = New Drawing.Point(point.X, point.Y + Math.Clamp(cy - point.Y, 30, 90))
             End If
             Return result
         End If
         Dim heading As New Rectangle(cx - 76, cy - 189, 152, 30)
         If FindName(frame, "Seleccionar", heading).HasValue AndAlso FindName(frame, "Servidor", heading).HasValue Then
+            ' A V2 region menu must never fall back to the old "only online server" rule.
+            Dim regional As New Reading()
+            Dim hasRegions As Boolean
             For row = 0 To 4
                 Dim y = cy - 115 + 44 * row
                 Dim online As New Rectangle(cx + 56, y - 11, 60, 24)
+                Dim region As New Rectangle(cx - 118, y - 11, 164, 24)
+                Dim latin = ServerLabel(frame, "Latinoamerica", region)
+                Dim available = ServerLabel(frame, "Online", online)
+                If latin OrElse available OrElse ServerLabel(frame, "Global", region) Then
+                    hasRegions = True
+                    If latin Then
+                        If Not available OrElse regional.ServerRow.HasValue Then Return New Reading()
+                        regional.ServerRow = New Drawing.Point(cx - 36, y)
+                        regional.ServerSelected = IsHighlighted(frame, y)
+                    End If
+                    Continue For
+                End If
                 If Not FindName(frame, "En", online).HasValue OrElse Not FindName(frame, "línea", online).HasValue Then Continue For
                 If result.ServerRow.HasValue Then Return New Reading()
                 Dim name = ReadText(frame, New Rectangle(cx - 110, y - 9, 145, 19), gold:=True)
                 If String.IsNullOrWhiteSpace(name) Then Return New Reading()
                 result.ServerRow = New Drawing.Point(cx - 36, y)
-                ' Selected rows have a bright gold button face; an unselected online row is dark bronze.
-                result.ServerSelected = Enumerable.Range(0, 16).Count(Function(offset)
-                    Dim pixel = frame.Pixels(y * size.Width + cx - 110 + offset)
-                    Return ((pixel >> 16) And 255) >= 175 AndAlso ((pixel >> 8) And 255) >= 120
-                End Function) >= 12
+                result.ServerSelected = IsHighlighted(frame, y)
             Next
+            If hasRegions Then result = regional
             If result.ServerSelected Then result.ServerAccept = FindName(frame, "Aceptar", New Rectangle(cx - 90, cy + 153, 66, 31))
             Return result
         End If
         Return result
+    End Function
+
+    Private Function ServerLabel(frame As GameTextReading, text As String, area As Rectangle) As Boolean
+        Return FindName(frame, text, area, &HFFFF00).HasValue OrElse FindName(frame, text, area).HasValue
+    End Function
+
+    Private Function IsHighlighted(frame As GameTextReading, y As Integer) As Boolean
+        ' The V2 label can already be yellow before selection. Check the button face separately.
+        Dim width = frame.ClientSize.Width
+        Return Enumerable.Range(0, 16).Count(Function(offset)
+            Dim pixel = frame.Pixels(y * width + width \ 2 - 110 + offset)
+            Return ((pixel >> 16) And 255) >= 175 AndAlso ((pixel >> 8) And 255) >= 120
+        End Function) >= 12
     End Function
 
     Private Function BuildLetterColumns() As Dictionary(Of Char, Integer())
@@ -85,7 +121,7 @@ Friend Module CharacterSelectionReader
 
     ' Find an entire label at the native font baseline, with whitespace beyond both ends.
     ' Adjacent characters (including I/l) can share glyphs; two matching labels are ambiguous.
-    Friend Function FindName(frame As GameTextReading, expected As String, area As Rectangle) As Drawing.Point?
+    Friend Function FindName(frame As GameTextReading, expected As String, area As Rectangle, Optional ink As Integer = &HFFFFFF) As Drawing.Point?
         If String.IsNullOrWhiteSpace(expected) OrElse Not frame.CapturedArea.Contains(area) OrElse area.Height < 13 Then Return Nothing
         Dim letters As New List(Of Integer())
         For Each ch In expected
@@ -101,11 +137,11 @@ Friend Module CharacterSelectionReader
                 If y = area.Top Then
                     column = 0
                     For row = 0 To 12
-                        If (frame.Pixels((y + row) * frame.ClientSize.Width + area.X + x) And &HFFFFFF) = &HFFFFFF Then column = column Or (1 << row)
+                        If (frame.Pixels((y + row) * frame.ClientSize.Width + area.X + x) And &HFFFFFF) = ink Then column = column Or (1 << row)
                     Next
                 Else
                     column = columns(x) >> 1
-                    If (frame.Pixels((y + 12) * frame.ClientSize.Width + area.X + x) And &HFFFFFF) = &HFFFFFF Then column = column Or (1 << 12)
+                    If (frame.Pixels((y + 12) * frame.ClientSize.Width + area.X + x) And &HFFFFFF) = ink Then column = column Or (1 << 12)
                 End If
                 columns(x) = column
             Next

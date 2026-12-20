@@ -390,7 +390,7 @@ Friend NotInheritable Class MapGroundSteering
         Dim square = CDbl(dx) * dx + CDbl(dy) * dy
         ' Match the largest settled ground step accepted by navigation. The caller consumes this
         ' crossing once, and only for an intermediate waypoint.
-        If square = 0 OrElse square > 20 * 20 Then Return False
+        If square = 0 OrElse square > MapNavigator.MaxFarmStep * MapNavigator.MaxFarmStep Then Return False
         Dim t = ((target.X - previous.X) * dx + (target.Y - previous.Y) * dy) / square
         Return t > 0 AndAlso t < 1 AndAlso (previous.X + t * dx - target.X) ^ 2 + (previous.Y + t * dy - target.Y) ^ 2 <= radius ^ 2
     End Function

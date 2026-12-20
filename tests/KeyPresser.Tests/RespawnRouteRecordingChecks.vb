@@ -38,6 +38,8 @@ Partial Friend Module RespawnRouteRecordingChecks
         Public WalkKeyMessages As New List(Of Integer)
         Public ForegroundWalkDowns As Integer
         Public GroundClickCount As Integer
+        Public GroundReleases As Integer
+        Private _groundDown As IntPtr?
         Public CameraReleases As Integer
         Public ZoomNotches As Integer
 
@@ -134,7 +136,11 @@ Partial Friend Module RespawnRouteRecordingChecks
                     If accept.Contains(coords And &HFFFF, coords >> 16) Then DeathClicks += 1
                 Else
                     GroundClickCount += 1
+                    _groundDown = m.LParam
                 End If
+            ElseIf m.Msg = &H202 AndAlso _groundDown.HasValue Then
+                If _groundDown.Value = m.LParam Then GroundReleases += 1
+                _groundDown = Nothing
             End If
             If m.Msg = NativeMethods.WM_KEYDOWN AndAlso m.WParam.ToInt64() = Keys.D1 Then CombatPresses += 1
             If (m.Msg = NativeMethods.WM_KEYDOWN OrElse m.Msg = NativeMethods.WM_KEYUP) AndAlso
@@ -297,10 +303,10 @@ Partial Friend Module RespawnRouteRecordingChecks
                 Dim twoRoute = New FarmRouteStore(twoPlan).RoutePath(RespawnPlan.BuiltInMap)
                 Dim savedTwo = File.ReadAllText(twoRoute)
                 Dim plan = LoadPlan(twoPlan)
-                check(plan.Ready() AndAlso plan.Route.SequenceEqual(walk) AndAlso Not twoTrail.Recording AndAlso
+                check(plan.Ready() AndAlso plan.Route.SequenceEqual(walk) AndAlso plan.ForMap(RespawnPlan.BuiltInMap).UseWasd.Equals(False) AndAlso Not twoTrail.Recording AndAlso
                       twoTrail.BreadcrumbCount = walk.Length AndAlso twoTrail.LastBreadcrumb.GetValueOrDefault() = farm AndAlso
                       sixMap.RecordingRespawnRoute AndAlso File.ReadAllText(sixPlan) = oldSix,
-                      "Saving keeps the displayed straight-line samples, turns and revisits in order, and leaves slot six recording")
+                      "Saving a click-only walk keeps all samples, turns and revisits in order and leaves slot six recording")
                 sixMap.CancelRespawnRecording()
                 check(Not sixMap.RecordingRespawnRoute AndAlso Not sixTrail.Recording AndAlso sixTrail.LastBreadcrumb.GetValueOrDefault() = oldFarm AndAlso
                       LoadPlan(sixPlan).Route.Last() = oldFarm AndAlso File.ReadAllText(sixPlan) = oldSix,
@@ -343,21 +349,23 @@ Partial Friend Module RespawnRouteRecordingChecks
                 game.Show()
                 Dim target As New LauncherWindowNumbering.NumberedLauncher With {
                     .Number = 3, .Pid = instance.Id, .Started = instance.StartTime.ToUniversalTime().Ticks, .Handle = game.Handle}
-                Using nav As New MapNavigator(target, Path.Combine(directory.FullName, "map-3.json"), Function() True, Function() False)
+                Dim legacy = Path.Combine(directory.FullName, "map-3.json")
+                File.WriteAllText(legacy, "{""RouteMap"":""Mandara"",""UseWasd"":true,""Waypoints"":[]}")
+                Using nav As New MapNavigator(target, legacy, Function() True, Function() False)
                     nav.BindReturn(Function() False, Function() Rectangle.Empty, Function() 0, Function() False, Function() False, Function() "seiya")
                     Dim kind = GetType(MapNavigator), targets = kind.GetField("_targets", Members)
                     Dim destination As New Point(105, 196)
                     kind.GetMethod("StartWalk", Members).Invoke(nav, New Object() {New Point() {destination}})
                     Dim started = PumpUntil({game}, Function() targets.GetValue(nav) IsNot Nothing)
                     game.CoverCoordinates = True
-                    Dim moved = started AndAlso PumpUntil({game}, Function() game.GroundClickCount > 0 OrElse game.WalkKeyMessages.Count > 0)
+                    Dim moved = started AndAlso PumpUntil({game}, Function() game.GroundReleases > 0)
                     Dim pending = TryCast(targets.GetValue(nav), Queue(Of Point))
                     Dim status = DirectCast(kind.GetField("_notice", Members).GetValue(nav), Label).Text
                     Dim reading = DirectCast(kind.GetField("_reading", Members).GetValue(nav), Label).Text
-                    check(moved AndAlso game.View = MapView.Compact AndAlso game.CameraReleases = 1 AndAlso
+                    check(moved AndAlso game.WalkKeyMessages.Count = 0 AndAlso game.View = MapView.Compact AndAlso game.CameraReleases = 1 AndAlso
                           game.MapKeyMessages.SequenceEqual({&H100, &H101, &H100, &H101}) AndAlso
                           pending IsNot Nothing AndAlso pending.Peek() = destination,
-                          $"Manual walking recovers covered X/Y with two M presses and one camera drag before moving ({game.View}, {game.MapKeyMessages.Count} M events, {status}, {reading})")
+                          $"Manual walking with legacy WASD enabled recovers covered X/Y with two M presses and a camera drag, then clicks to move ({game.View}, {game.MapKeyMessages.Count} M events, {status}, {reading})")
                     nav.Halt("Navigation stopped.")
                     PumpUntil({game}, Function() Not CBool(kind.GetField("_busy", Members).GetValue(nav)))
                 End Using
@@ -882,9 +890,9 @@ Partial Friend Module RespawnRouteRecordingChecks
             Dim store = DirectCast(GetType(MapNavigator).GetField("_routeFiles", Members).GetValue(nav), FarmRouteStore)
             Dim file = store.ManualPath(RespawnPlan.BuiltInMap)
             Dim saved = JsonSerializer.Deserialize(Of MapNavigator.SavedRoute)(IO.File.ReadAllText(file))
-            check(saved.Waypoints.SequenceEqual({start, first, afterGap, last}) AndAlso
+            check(Not saved.UseWasd AndAlso saved.Waypoints.SequenceEqual({start, first, afterGap, last}) AndAlso
                   PumpUntil(windows, Function() game.View = MapView.Hidden),
-                  "Finish and save writes only observed manual waypoints on both sides and then hides the map")
+                  "Finish and save writes a click-only path with only observed manual waypoints on both sides and then hides the map")
         Finally
             pages.SelectedTab = nav
             game.CoverCoordinates = False
@@ -898,7 +906,7 @@ Partial Friend Module RespawnRouteRecordingChecks
         game.View = MapView.Hidden
         game.ToggleMapOnKey = True
         Dim controls = ModernUiChecks.Descendants(nav).ToList()
-        controls.OfType(Of CheckBox)().Single(Function(box) box.Text.StartsWith("Use WASD")).Checked = False
+        Dim startWalkKeys = game.WalkKeyMessages.Count
         controls.OfType(Of NumericUpDown)().Single(Function(field) field.AccessibleName = "Destination X").Value = spawn.X + 8
         controls.OfType(Of NumericUpDown)().Single(Function(field) field.AccessibleName = "Destination Y").Value = spawn.Y
         Dim startClicks = game.GroundClickCount, startKeys = game.MapKeyMessages.Count, startDrags = game.CameraReleases
@@ -906,7 +914,7 @@ Partial Friend Module RespawnRouteRecordingChecks
         Dim walking = PumpUntil(windows, Function() game.GroundClickCount > startClicks)
         Dim notice = DirectCast(GetType(MapNavigator).GetField("_notice", Members).GetValue(nav), Label)
         check(walking AndAlso game.View = MapView.Expanded AndAlso game.MapKeyMessages.Count = startKeys + 4 AndAlso
-              game.CameraReleases = startDrags + 1,
+              game.CameraReleases = startDrags + 1 AndAlso game.WalkKeyMessages.Count = startWalkKeys,
               $"Go to X/Y opens the large map and adjusts the camera before walking (view {game.View}, M events {game.MapKeyMessages.Count - startKeys}, drags {game.CameraReleases - startDrags}, clicks {game.GroundClickCount - startClicks}, {notice.Text})")
         If Not walking Then Return
 
@@ -952,7 +960,8 @@ Partial Friend Module RespawnRouteRecordingChecks
         check(closeIn AndAlso targets.GetValue(nav) IsNot Nothing, "One tile from the final coordinate navigation still requests a step")
         game.SetPosition(New Point(spawn.X + 8, spawn.Y))
         Dim arrived = PumpUntil(windows, Function() targets.GetValue(nav) Is Nothing AndAlso game.View = MapView.Hidden)
-        check(arrived AndAlso notice.Text.Contains($"Arrived at {spawn.X + 8} / {spawn.Y}"), "Only reaching the exact last coordinate completes manual navigation and closes the map")
+        check(arrived AndAlso game.WalkKeyMessages.Count = startWalkKeys AndAlso notice.Text.Contains($"Arrived at {spawn.X + 8} / {spawn.Y}"),
+              "Manual navigation reaches the exact last coordinate and closes the map without a movement key")
         game.SetPosition(spawn)
     End Sub
 

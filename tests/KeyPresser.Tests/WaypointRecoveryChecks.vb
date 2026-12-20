@@ -14,7 +14,7 @@ Friend Module WaypointRecoveryChecks
     Private ReadOnly Checkpoint As New Point(110, 112)
     Private ReadOnly Farm As New Point(122, 112)
 
-    Private Class Game
+    Friend Class Game
         Inherits Form
         Friend ReadOnly Nav As MapNavigator
         Friend ReadOnly Plan As RespawnPlan
@@ -27,6 +27,9 @@ Friend Module WaypointRecoveryChecks
         Friend ZoomInCount, ZoomOutCount As Integer
         Friend MapKeys As Integer
         Friend MapReleases As Integer
+        Friend MovementKeyEvents As Integer
+        Friend NpcFrame As GameTextReading
+        Friend EscapeKeys, EscapeReleases As Integer
         Friend PollMap As Boolean
         Friend TrackCoordinates As Boolean
         Friend ManualContinuity As Boolean?
@@ -139,7 +142,13 @@ Friend Module WaypointRecoveryChecks
                 _reading.GetField("CompactMapVisible").SetValue(sample, MapPanel.Size = MapNavigator.CompactMapSize)
                 _reading.GetField("CanRequestMap").SetValue(sample, True)
                 _reading.GetField("InventoryInspected").SetValue(sample, True)
+                If NpcFrame IsNot Nothing Then
+                    GetType(MapNavigator).GetMethod("InspectGroundPanels", BindingFlags.NonPublic Or BindingFlags.Static).Invoke(Nothing, {NpcFrame, sample})
+                End If
                 If TrackCoordinates Then
+                    If MapPanel.Size = New Size(514, 520) Then
+                        _reading.GetField("CoordinateStrip").SetValue(sample, New Rectangle(MapPanel.X + 6, MapPanel.Y + 503, 80, 13))
+                    End If
                     If MapPanel.Size = MapNavigator.CompactMapSize Then
                         ' The small panel supplies only raw X/Y. Only the tracker can bind them to the road.
                         _reading.GetField("MapName").SetValue(sample, "")
@@ -150,6 +159,10 @@ Friend Module WaypointRecoveryChecks
                     GetType(MapNavigator).GetMethod("TrackRoutePosition", Members).Invoke(Nav, {sample, Clock})
                 End If
                 GetType(MapNavigator).GetField("_latestReading", Members).SetValue(Nav, sample)
+                If CBool(GetType(MapNavigator).GetMethod("HoldForNpcChat", Members).Invoke(Nav, {sample, Clock})) Then
+                    Application.DoEvents()
+                    Return
+                End If
                 If road Then GetType(MapNavigator).GetField("_stepAt", Members).SetValue(Nav, Clock - 2100)
                 If PollMap Then GetType(MapNavigator).GetMethod("RequestMapIfNeeded", Members).Invoke(Nav, {sample, Clock})
             End If
@@ -177,7 +190,14 @@ Friend Module WaypointRecoveryChecks
         End Sub
 
         Protected Overrides Sub WndProc(ByRef message As Message)
-            If message.Msg = &H100 AndAlso message.WParam.ToInt32() = CInt(Keys.M) Then
+            If (message.Msg = NativeMethods.WM_KEYDOWN OrElse message.Msg = NativeMethods.WM_KEYUP) AndAlso
+                {Keys.W, Keys.A, Keys.S, Keys.D}.Contains(CType(message.WParam.ToInt32(), Keys)) Then
+                MovementKeyEvents += 1
+            ElseIf message.Msg = &H100 AndAlso message.WParam.ToInt32() = CInt(Keys.Escape) Then
+                EscapeKeys += 1
+            ElseIf message.Msg = &H101 AndAlso message.WParam.ToInt32() = CInt(Keys.Escape) Then
+                EscapeReleases += 1
+            ElseIf message.Msg = &H100 AndAlso message.WParam.ToInt32() = CInt(Keys.M) Then
                 MapKeys += 1
             ElseIf message.Msg = &H101 AndAlso message.WParam.ToInt32() = CInt(Keys.M) Then
                 MapReleases += 1
@@ -220,7 +240,6 @@ Friend Module WaypointRecoveryChecks
         CheckJinaRoad(check)
         CheckMandaraRoad(check)
         CheckShambalaRoad(check)
-        CheckStalledKeyboard(check)
         CheckRestartOrigin(check)
         CheckSavedGap(check)
         Using game As New Game()
@@ -815,6 +834,10 @@ Friend Module WaypointRecoveryChecks
     End Sub
 
     Friend Sub CheckJinaRoad(check As Action(Of Boolean, String))
+        RoadRecoveryChecks.Run(check)
+        CheckCustomJinaClicks(check)
+        CheckNpcChatRecovery(check)
+        CheckJinaStepLimit(check)
         CheckCompactJinaRoad(check)
         CheckJinaOffRoadRecovery(check)
         CheckSharedSpawn(check, ShambalaCharacter, ShambalaSlot, RespawnPlan.JinaMap, New Point(335, 819), New Point(193, 819), 55)
@@ -830,8 +853,8 @@ Friend Module WaypointRecoveryChecks
             For i = 1 To 6
                 game.Observe(start, map:=jina)
             Next
-            check(game.State.Phase = RespawnPhase.Walking AndAlso game.GroundClicks.Distinct().Count() = 3,
-                  "Jina tries fresh ground after two blocked clicks with background WASD selected")
+            check(game.State.Phase = RespawnPhase.Walking AndAlso game.GroundClicks.Distinct().Count() = 3 AndAlso game.MovementKeyEvents = 0,
+                  "Jina tries fresh ground after two blocked clicks without pressing movement keys")
             check(game.Nav.RecoveryNotice.Contains("No movement (retry 2)") AndAlso game.Nav.RecoveryNotice.Contains("311 / 820"),
                   "A stuck Jina return reports the actual retry count and the waypoint it is trying to reach")
             ' Feed back the actual displacement of each click in the rotated
@@ -912,6 +935,107 @@ Friend Module WaypointRecoveryChecks
         Next
         game.Observe(New Point(338, 831), map:=jina)
         game.Observe(New Point(340, 840), map:=jina)
+    End Sub
+
+    Private Sub CheckNpcChatRecovery(check As Action(Of Boolean, String))
+        ' Only the NPC Chatting lettering and frame edges from the Memory Maiden window.
+        Dim ink = {
+            "#....#.####....###.......###..#...........#..#..#............",
+            "##...#.#...#..#...#.....#...#.#...........#..#...............",
+            "#.#..#.#...#.#.........#......#.##...###..##.##.#.####...##.#",
+            "#.#..#.#...#.#.........#......##..#.#...#.#..#..#.#...#.#..##",
+            "#..#.#.####..#.........#......#...#..####.#..#..#.#...#.#...#",
+            "#..#.#.#.....#.........#......#...#.#...#.#..#..#.#...#.#...#",
+            "#...##.#......#...#.....#...#.#...#.#..##.#..#..#.#...#.#..##",
+            "#....#.#.......###.......###..#...#..##.#.##.##.#.#...#..##.#",
+            "............................................................#",
+            "........................................................####."}
+        Dim header As New GameTextReading With {.ClientSize = MapNavigator.GameSize, .CapturedArea = New Rectangle(50, 151, 330, 16),
+            .Pixels = Enumerable.Repeat(&H333333, 330 * 16).ToArray()}
+        For Each mark In {(6,7,&HC08B59), (8,8,&H855320), (327,0,&H8F7C75), (329,0,&HA0938D), (329,4,&H816F65)}
+            header.Pixels(mark.Item2 * 330 + mark.Item1) = mark.Item3
+        Next
+        For y = 0 To ink.Length - 1
+            For x = 0 To ink(y).Length - 1
+                If ink(y)(x) = "#"c Then header.Pixels((y + 6) * 330 + x + 45) = 0
+            Next
+        Next
+        Const jina As String = RespawnPlan.JinaMap
+        Dim start As New Point(334, 819)
+        Using game As New Game()
+            game.Plan.OtherMaps(jina) = JinaRoute.Create()
+            game.State.AwaitOrdinaryRespawn(CharacterName, game.Clock)
+            game.Observe(start, map:=jina)
+            game.Observe(start, map:=jina)
+            game.NpcFrame = header
+            header.Pixels(6 * 330 + 45) = &H333333
+            game.Observe(start, map:=jina)
+            game.Observe(start, map:=jina)
+            check(game.EscapeKeys = 0 AndAlso game.Clicks = 0, "An unidentified panel cannot trigger Escape or a ground click")
+            ' Reproduce the reported wait with a ground click already blocked by this panel.
+            Dim last = GetType(MapNavigator).GetField("_latestReading", Members).GetValue(game.Nav)
+            Dim held = GetType(MapNavigator).GetMethod("HoldForGroundPanel", Members).Invoke(game.Nav, {last, New Point(420, 405), start, game.Clock})
+            check(CBool(held), "The pending Jina ground click is held before NPC recognition")
+            header.Pixels(6 * 330 + 45) = 0
+            game.Observe(start, map:=jina, age:=2000)
+            game.Observe(start, map:=jina)
+            game.Observe(start, map:=jina, capturedAt:=game.Clock)
+            check(game.EscapeKeys = 0 AndAlso game.Nav.RecoveryNotice.Contains("NPC chat"), "Escape requires two fresh NPC chat images")
+            For frame = 1 To 4
+                game.Observe(start, map:=jina)
+            Next
+            check(game.EscapeKeys = 1 AndAlso game.EscapeReleases = 1 AndAlso game.Clicks = 0 AndAlso
+                  game.Remaining.FirstOrDefault() = New Point(311,820) AndAlso game.Nav.RecoveryNotice.Contains("Sent Escape"),
+                  $"NPC chat receives one Escape and holds the first Jina waypoint ({game.EscapeKeys} down, {game.EscapeReleases} up, {game.Nav.RecoveryNotice})")
+            header.Pixels(6 * 330 + 45) = &H333333
+            game.Observe(start, map:=jina)
+            game.Observe(start, map:=jina)
+            header.Pixels(6 * 330 + 45) = 0
+            game.Observe(start, map:=jina)
+            game.Observe(start, map:=jina)
+            check(game.EscapeKeys = 1 AndAlso game.Clicks = 0, "Obscured lettering cannot rearm Escape or release the covered click")
+            game.NpcFrame = Nothing
+            game.Observe(start, map:=jina)
+            check(game.Clicks = 0 AndAlso game.Nav.RecoveryNotice.Contains("1/2"), "One clear frame cannot restart movement")
+            For frame = 1 To 5
+                game.Observe(start, map:=jina)
+                If game.Clicks > 0 Then Exit For
+            Next
+            check(game.Clicks = 1 AndAlso game.EscapeKeys = 1 AndAlso game.Remaining.FirstOrDefault() = New Point(311,820),
+                  $"Jina resumes from 334/819 after NPC chat clears ({game.Nav.RecoveryNotice})")
+            game.NpcFrame = header
+            game.Observe(start, map:=jina, portal:=PortalView.Destination)
+            game.Observe(start, map:=jina, portal:=PortalView.Destination)
+            check(game.EscapeKeys = 1, "Escape leaves a portal menu alone")
+            game.Observe(start, map:=jina)
+            game.Observe(start, map:=jina)
+            check(game.EscapeKeys = 2 AndAlso game.EscapeReleases = 2, "A newly opened NPC chat can receive its own Escape")
+        End Using
+    End Sub
+
+    Private Sub CheckJinaStepLimit(check As Action(Of Boolean, String))
+        Const jina As String = RespawnPlan.JinaMap
+        Dim origin As New Point(227, 818)
+        ' Replay the reported step, exactly 25 units, and just over 25 units.
+        For Each landing As Point In {New Point(207, 814), New Point(202, 818), New Point(202, 817)}
+            Using game As New Game()
+                game.Plan.OtherMaps(jina) = JinaRoute.Create()
+                game.Restore(New Point(216, 817), map:=jina, origin:=origin)
+                DirectCast(GetType(MapNavigator).GetField("_timer", Members).GetValue(game.Nav), Timer).Stop()
+                For frame = 1 To 5
+                    game.Observe(origin, map:=jina)
+                    If game.Clicks > 0 Then Exit For
+                Next
+                game.Observe(landing, map:=jina)
+                If landing = New Point(202, 817) Then
+                    check(game.State.Phase = RespawnPhase.Paused AndAlso game.Nav.RecoveryNotice.Contains("limit 25"),
+                          $"Jina stops and explains a 25.02-unit jump ({game.Nav.RecoveryNotice})")
+                Else
+                    check(game.State.Phase = RespawnPhase.Walking AndAlso game.Clicks > 1,
+                          $"Jina continues clicking after 227/818 to {landing.X}/{landing.Y} ({game.Nav.RecoveryNotice})")
+                End If
+            End Using
+        Next
     End Sub
 
     Private Sub CheckJinaOffRoadRecovery(check As Action(Of Boolean, String))
@@ -1116,32 +1240,44 @@ Friend Module WaypointRecoveryChecks
         End Try
     End Sub
 
-    Private Sub CheckStalledKeyboard(check As Action(Of Boolean, String))
-        Using game As New Game With {.TrackCoordinates = True}
-            game.State.AwaitOrdinaryRespawn(CharacterName, game.Clock)
-            game.Observe(Spawn)
-            game.Observe(Spawn)
-            game.Observe(Spawn)
-            check(game.CameraReleases = 1, "An automatic WASD route starts with a camera drag")
-            Dim remaining = game.Remaining
-            Dim keyboard = DirectCast(GetType(MapNavigator).GetField("_steering", Members).GetValue(game.Nav), MapKeyboardSteering)
-            If remaining.Length = 0 OrElse keyboard Is Nothing Then
-                check(False, "A saved return has an active keyboard waypoint after confirming spawn")
-                Return
-            End If
-            Dim target = remaining.First()
-            keyboard.Choose(Spawn, target)
-            keyboard.Observe(Spawn, Spawn)
-            ' Only a completed key pulse sets _stepFrom. Present a second completed
-            ' pulse and its settled, fresh coordinate through the ordinary return loop.
-            keyboard.Choose(Spawn, target)
-            GetType(MapNavigator).GetField("_stepFrom", Members).SetValue(game.Nav, Spawn)
-            GetType(MapNavigator).GetField("_stepAt", Members).SetValue(game.Nav, game.Clock - 3200)
-            GetType(MapNavigator).GetField("_stillSince", Members).SetValue(game.Nav, game.Clock - 3200)
-            game.Observe(Spawn)
-            check(game.Nav.WaitingForWaypoint AndAlso game.Nav.BlocksCombat AndAlso game.Clicks = 0 AndAlso
-                  game.Remaining.SequenceEqual(remaining) AndAlso game.Nav.RecoveryNotice.Contains($"WASD made no progress toward {target.X} / {target.Y}"),
-                  "Two completed, settled WASD steps with no movement hold the same waypoint and explain the stall without ground clicks")
+    Private Sub CheckCustomJinaClicks(check As Action(Of Boolean, String))
+        Const player As String = "bartman", jina As String = RespawnPlan.JinaMap
+        Dim current As New Point(334, 826), start As New Point(319, 819)
+        Dim path As New ReturnMap With {.UseWasd = True, .SpawnRadius = 25, .FarmRadius = 7,
+            .Route = Enumerable.Range(0, 44).Select(Function(i) New Point(319 - CInt(123 * i / 43), 819)).ToList()}
+        Using game As New Game(player, 7) With {.TrackCoordinates = True, .MapPanel = New Rectangle(0, 0, 514, 520)}
+            game.Plan.SetMap(jina, path)
+            game.State.AwaitOrdinaryRespawn(player, game.Clock)
+            game.Observe(current, character:=player, map:=jina)
+            game.Observe(current, character:=player, map:=jina)
+            Dim pending = game.Remaining
+            check(game.Nav.ReturningToFarm AndAlso Not FarmRoadSteering.IsRoad(jina, path) AndAlso
+                  pending.FirstOrDefault() = start AndAlso pending.LastOrDefault() = New Point(196, 819) AndAlso game.Clicks = 0,
+                  "Game 7 accepts bartman at 334/826 and keeps 319/819 pending because the next turn is over 30 units away")
+            game.Observe(current, character:=player, map:=jina)
+            check(game.CameraReleases = 1 AndAlso game.ZoomInCount = 32 AndAlso game.ZoomOutCount = 5 AndAlso
+                  game.Clicks = 0 AndAlso game.MovementKeyEvents = 0,
+                  "The custom return finishes its camera drag and zoom before moving")
+            game.Observe(current, character:=player, map:=jina)
+            check(game.Clicks = 1 AndAlso game.MovementKeyEvents = 0, "A legacy UseWasd=true Jina return starts with a ground click")
+
+            ' Age only the sent click. The next frame still has to supply fresh, matching coordinates.
+            Dim stepAt = GetType(MapNavigator).GetField("_stepAt", Members)
+            stepAt.SetValue(game.Nav, game.Clock - 2100)
+            game.Observe(current, character:=player, map:=jina)
+            check(game.Nav.BlocksCombat AndAlso game.Remaining.SequenceEqual(pending) AndAlso game.Clicks = 2 AndAlso
+                  game.GroundClicks.Distinct().Count() = 2 AndAlso game.GroundClicks.All(Function(p) game.ClientRectangle.Contains(p) AndAlso
+                      Not game.MapPanel.Contains(p)) AndAlso game.MovementKeyEvents = 0,
+                  "A stalled click retries on different exposed ground without skipping the waypoint or pressing movement keys")
+            stepAt.SetValue(game.Nav, game.Clock - 2100)
+            game.Observe(start, character:=player, map:=jina)
+            check(game.Nav.ReturningToFarm AndAlso game.Remaining.SequenceEqual(pending.Skip(1)) AndAlso game.Clicks = 3 AndAlso
+                  game.CameraReleases = 1 AndAlso game.MovementKeyEvents = 0,
+                  "A 16.55-unit step onto 319/819 advances the custom walk with another click and no new tilt")
+            game.Observe(start - New Size(26, 0), character:=player, map:=jina)
+            check(game.State.Phase = RespawnPhase.Paused AndAlso game.Nav.RecoveryNotice.Contains("limit 25") AndAlso
+                  game.Clicks = 3 AndAlso game.MovementKeyEvents = 0,
+                  "The custom Jina return stops on a 26-unit jump without sending more movement")
         End Using
     End Sub
 

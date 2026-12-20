@@ -5,6 +5,9 @@ Friend NotInheritable Class MiniControlPanel
 
     Private ReadOnly _activateGame As Action(Of Long)
     Private ReadOnly _summary As New Label With {.Dock = DockStyle.Fill, .TextAlign = ContentAlignment.MiddleLeft, .AutoEllipsis = True}
+    Private ReadOnly _balanceTitle As New Label, _hourlyTitle As New Label
+    Private ReadOnly _balance As New Label With {.AccessibleName = "Total Oro"}
+    Private ReadOnly _hourly As New Label With {.AccessibleName = "Oro/hour"}
     Private ReadOnly _problems As New CheckBox With {.AutoSize = True, .Anchor = AnchorStyles.Left, .AccessibleName = "Show only games with problems"}
     Private ReadOnly _pause As New ModernButton With {.Dock = DockStyle.Fill}
     Private ReadOnly _rows As New ListBox With {.Dock = DockStyle.Fill, .BorderStyle = BorderStyle.None,
@@ -30,16 +33,18 @@ Friend NotInheritable Class MiniControlPanel
         Font = New Font("Segoe UI", 9.0F)
         _bold = New Font(Font, FontStyle.Bold)
         _summary.Font = _bold
-        MinimumSize = New Size(340, 198)
+        MinimumSize = New Size(340, 222)
         ClientSize = New Size(348, 352)
         Padding = New Padding(6)
 
-        Dim layout As New TableLayoutPanel With {.Dock = DockStyle.Fill, .ColumnCount = 3, .RowCount = 3}
+        Const oroHeight = 42
+        Dim layout As New TableLayoutPanel With {.Dock = DockStyle.Fill, .ColumnCount = 3, .RowCount = 4}
         For i = 1 To 3
             layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F / 3))
         Next
         layout.RowStyles.Add(New RowStyle(SizeType.Absolute, 40))
         layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
+        layout.RowStyles.Add(New RowStyle(SizeType.Absolute, oroHeight))
         layout.RowStyles.Add(New RowStyle(SizeType.Absolute, 40))
         Dim header As New TableLayoutPanel With {.Dock = DockStyle.Fill, .Margin = Padding.Empty, .ColumnCount = 3, .RowCount = 1}
         header.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
@@ -55,11 +60,20 @@ Friend NotInheritable Class MiniControlPanel
         body.Controls.AddRange({_rows, _empty})
         layout.Controls.Add(body, 0, 1)
         layout.SetColumnSpan(body, 3)
+        Dim totals As New TableLayoutPanel With {.Dock = DockStyle.Fill, .ColumnCount = 2, .RowCount = 2, .Tag = "card"}
+        For i = 1 To 2
+            totals.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 50))
+            totals.RowStyles.Add(New RowStyle(SizeType.Percent, 50))
+        Next
+        AddOroColumn(totals, 0, _balanceTitle, _balance, "Current Oro across open games with a recent balance.")
+        AddOroColumn(totals, 1, _hourlyTitle, _hourly, "Combined net Oro per hour. Each game needs 30 seconds of readable balances.")
+        layout.Controls.Add(totals, 0, 2)
+        layout.SetColumnSpan(totals, 3)
         Dim startButton As New ModernButton With {.Dock = DockStyle.Fill, .Text = "Start all", .Tag = "primary"}
         Dim stopButton As New ModernButton With {.Dock = DockStyle.Fill, .Text = "Stop all", .Tag = "danger"}
-        layout.Controls.Add(startButton, 0, 2)
-        layout.Controls.Add(_pause, 1, 2)
-        layout.Controls.Add(stopButton, 2, 2)
+        layout.Controls.Add(startButton, 0, 3)
+        layout.Controls.Add(_pause, 1, 3)
+        layout.Controls.Add(stopButton, 2, 3)
         Controls.Add(layout)
         UiTheme.Apply(Me)
         _tips.SetToolTip(startButton, "Start all open games.")
@@ -83,9 +97,34 @@ Friend NotInheritable Class MiniControlPanel
                                       ActivateRow(_rows.SelectedIndex)
                                   End Sub
         ResumeLayout(True)
-        _rows.ItemHeight = 2 * Font.Height + LogicalToDeviceUnits(12)
-        ClientSize = New Size(ClientSize.Width, 7 * _rows.ItemHeight + LogicalToDeviceUnits(98))
+        ' Keep seven two-line rows in the previously saved default window height.
+        _rows.ItemHeight = 2 * Font.Height + LogicalToDeviceUnits(6)
+        ClientSize = New Size(ClientSize.Width, 7 * _rows.ItemHeight + LogicalToDeviceUnits(98 + oroHeight))
         UpdateGames(_games, False)
+        UpdateOro("—", "—", 0, 0, 0)
+    End Sub
+
+    Private Sub AddOroColumn(table As TableLayoutPanel, column As Integer, title As Label, amount As Label, tip As String)
+        For Each field In {title, amount}
+            field.Dock = DockStyle.Fill
+            field.Margin = Padding.Empty
+            field.AutoEllipsis = True
+            _tips.SetToolTip(field, tip)
+        Next
+        title.TextAlign = ContentAlignment.BottomCenter
+        title.Tag = "muted"
+        amount.TextAlign = ContentAlignment.TopCenter
+        amount.Font = _bold
+        amount.Tag = "warning"
+        table.Controls.Add(title, column, 0)
+        table.Controls.Add(amount, column, 1)
+    End Sub
+
+    Friend Sub UpdateOro(total As String, hourly As String, balancesRead As Integer, ratesRead As Integer, openGames As Integer)
+        _balanceTitle.Text = _balance.AccessibleName & If(balancesRead < openGames, $" ({balancesRead}/{openGames})", "")
+        _hourlyTitle.Text = _hourly.AccessibleName & If(ratesRead < openGames, $" ({ratesRead}/{openGames})", "")
+        _balance.Text = total
+        _hourly.Text = hourly
     End Sub
 
     Protected Overrides ReadOnly Property ShowWithoutActivation As Boolean
@@ -176,8 +215,8 @@ Friend NotInheritable Class MiniControlPanel
         Dim slotRect As New Rectangle(rect.X + pad, rect.Y, slotWidth, rect.Height)
         TextRenderer.DrawText(e.Graphics, game.Slot.ToString(), _bold, slotRect, ink, flags Or TextFormatFlags.HorizontalCenter)
         Dim left = slotRect.Right, middle = rect.Right - rightWidth - pad, half = rect.Height \ 2
-        Dim title As New Rectangle(left, rect.Top + 2, middle - left, half)
-        Dim detail As New Rectangle(left, rect.Top + half - 2, middle - left, half)
+        Dim title As New Rectangle(left, rect.Top + 1, middle - left, half)
+        Dim detail As New Rectangle(left, rect.Top + half - 1, middle - left, half)
         Dim name = If(String.IsNullOrWhiteSpace(game.Name), $"Game {game.Slot}", game.Name)
         Dim status = If(String.IsNullOrWhiteSpace(game.Alert), game.Status, game.Alert)
         TextRenderer.DrawText(e.Graphics, name, _bold, title, If(game.Window Is Nothing, UiTheme.Muted, UiTheme.Text), flags)

@@ -39,6 +39,7 @@ Partial Friend NotInheritable Class MapNavigator
             End If
             Dim stepSeconds = (now - _waypointSince) \ 1000
             If stepSeconds >= 5 AndAlso seconds < 2 Then message &= $" · {stepSeconds}s on this waypoint"
+            If _farmProgress.Stage > 0 Then message &= $" · {_farmProgress.StalledSeconds}s without confirmed progress (limit 120s)"
         End If
         If ReturnRecoveryActive Then _returnState.Notice = message
         If _notice.Text <> message Then _notice.Text = message
@@ -116,9 +117,7 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Sub ReportStepWait(current As MapPoint, elapsed As Long)
-        If _steering IsNot Nothing AndAlso _steering.TurnInPlace Then
-            RouteStatus($"{_lastMovement} Waiting for the turn to finish.")
-        ElseIf _stepFrom.Equals(current) Then
+        If _stepFrom.Equals(current) Then
             RouteStatus($"{_lastMovement} X/Y unchanged for {elapsed / 1000.0:0.0}s. Checking for movement.")
         Else
             RouteStatus($"{_lastMovement} Waiting for X/Y to settle before the next step.")

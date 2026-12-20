@@ -1,117 +1,126 @@
-Imports System.Diagnostics
-Imports System.Threading
+Imports System.Drawing
+Imports System.Reflection
 Imports System.Threading.Tasks
 Imports System.Windows.Forms
 Imports TantraBot
 
 Friend Module BackgroundMovementChecks
+    Private ReadOnly SendStep As MethodInfo = GetType(MapNavigator).GetMethod("SendGroundStep", BindingFlags.Instance Or BindingFlags.NonPublic)
+
     Private Class Receiver
         Inherits Form
 
-        Public ReadOnly Presses As New List(Of Keys)
-        Public ReadOnly Releases As New List(Of Keys)
-        Public SystemPresses As Integer
+        Friend ReadOnly Messages As New List(Of Message)
+        Friend OnPress As Action
+        Friend OnRelease As Action
+        Friend MovementKeys As Integer
 
-        Public Sub New(caption As String)
-            Text = caption
+        Friend Sub New()
             ShowInTaskbar = False
-            ClientSize = New Drawing.Size(240, 60)
+            StartPosition = FormStartPosition.Manual
+            Location = New Point(-20000, -20000)
+            AutoScaleMode = AutoScaleMode.None
+            FormBorderStyle = FormBorderStyle.None
+            ClientSize = MapNavigator.GameSize
         End Sub
+
+        Protected Overrides ReadOnly Property ShowWithoutActivation As Boolean
+            Get
+                Return True
+            End Get
+        End Property
 
         Protected Overrides Sub WndProc(ByRef m As Message)
-            If m.Msg = NativeMethods.WM_KEYDOWN OrElse m.Msg = NativeMethods.WM_KEYUP Then
-                Dim key = CType(m.WParam.ToInt32(), Keys)
-                If {Keys.W, Keys.A, Keys.S, Keys.D}.Contains(key) Then
-                    If m.Msg = NativeMethods.WM_KEYDOWN Then
-                        Presses.Add(key)
-                        If NativeMethods.GetAsyncKeyState(CInt(key)) < 0 Then
-                            SystemPresses += 1
-                        End If
-                    Else
-                        Releases.Add(key)
-                    End If
-                End If
+            If m.Msg >= PreviewInput.MouseMove AndAlso m.Msg <= PreviewInput.Wheel Then
+                Messages.Add(m)
+                If m.Msg = PreviewInput.LeftDown Then OnPress?.Invoke()
+                If m.Msg = PreviewInput.LeftUp Then OnRelease?.Invoke()
+                Return
             End If
+            If (m.Msg = NativeMethods.WM_KEYDOWN OrElse m.Msg = NativeMethods.WM_KEYUP) AndAlso
+                {Keys.W, Keys.A, Keys.S, Keys.D}.Contains(CType(m.WParam.ToInt32(), Keys)) Then MovementKeys += 1
             MyBase.WndProc(m)
         End Sub
+
+        Friend Function OneClickAt(p As Point) As Boolean
+            Return Messages.Select(Function(m) m.Msg).SequenceEqual({PreviewInput.MouseMove, PreviewInput.LeftDown, PreviewInput.LeftUp}) AndAlso
+                Messages.All(Function(m) New Point(m.LParam.ToInt32()) = p AndAlso m.WParam.ToInt32() = If(m.Msg = PreviewInput.LeftDown, 1, 0))
+        End Function
     End Class
 
-    Private Function UntilTrue(ready As Func(Of Boolean)) As Boolean
-        Dim elapsed = Stopwatch.StartNew()
-        Do
-            Application.DoEvents()
-            If ready() Then Return True
-            Thread.Sleep(5)
-        Loop While elapsed.ElapsedMilliseconds < 5000
-        Return False
+    Private Function ClickGround(nav As MapNavigator, target As Point) As Task
+        Return DirectCast(SendStep.Invoke(nav, New Object() {New Point(334, 826), target, Environment.TickCount64, Nothing}), Task)
     End Function
 
-    Friend Sub Run(check As Action(Of Boolean, String))
-        Using first As New Receiver("NeoBot WASD test - first"), second As New Receiver("NeoBot WASD test - second"),
-              editor As New Receiver("Unrelated foreground window"), stopWalk As New CancellationTokenSource()
-            first.Show()
-            second.Show()
-            editor.Show()
-            editor.Activate()
-            Dim pid = Environment.ProcessId
-            Dim foreground = NativeMethods.GetForegroundWindow()
-            Dim invalid = MovementInput.PulseAsync(first.Handle, pid + 1, Keys.W, 150, stopWalk.Token, Function() True)
-            check(UntilTrue(Function() invalid.IsCompleted) AndAlso invalid.Result.Status <> MovementPulseStatus.Sent AndAlso first.Presses.Count = 0,
-                  "A stale window and PID pair cannot receive a movement key")
-            Dim a = MovementInput.PulseAsync(first.Handle, pid, Keys.W, 450, stopWalk.Token, Function() True)
-            Dim b = MovementInput.PulseAsync(second.Handle, pid, Keys.D, 300, stopWalk.Token, Function() True)
-            check(UntilTrue(Function() first.Presses.Contains(Keys.W) AndAlso second.Presses.Contains(Keys.D)) AndAlso
-                  first.Releases.Count = 0 AndAlso second.Releases.Count = 0 AndAlso foreground <> first.Handle AndAlso
-                  foreground <> second.Handle AndAlso NativeMethods.GetForegroundWindow() = foreground,
-                  "Two background walks can hold keys at once without changing the active window")
-            check(UntilTrue(Function() a.IsCompleted AndAlso b.IsCompleted AndAlso first.Releases.Contains(Keys.W) AndAlso second.Releases.Contains(Keys.D)) AndAlso
-                  a.Result.Status = MovementPulseStatus.Sent AndAlso b.Result.Status = MovementPulseStatus.Sent AndAlso
-                  first.Presses.SequenceEqual({Keys.W}) AndAlso first.Releases.SequenceEqual({Keys.W}) AndAlso
-                  second.Presses.SequenceEqual({Keys.D}) AndAlso second.Releases.SequenceEqual({Keys.D}) AndAlso
-                  first.SystemPresses = 0 AndAlso second.SystemPresses = 0 AndAlso NativeMethods.GetForegroundWindow() = foreground,
-                  "Each game receives its own key pair without changing system key state")
-
-            Dim active = MovementInput.PulseAsync(first.Handle, pid, Keys.A, 1500, stopWalk.Token, Function() True)
-            Dim started = UntilTrue(Function() first.Presses.Contains(Keys.A))
-            stopWalk.Cancel()
-            Dim canceled = MovementInput.PulseAsync(second.Handle, pid, Keys.W, 180, stopWalk.Token, Function() True)
-            check(started AndAlso UntilTrue(Function() active.IsCompleted AndAlso canceled.IsCompleted AndAlso first.Releases.Contains(Keys.A)) AndAlso
-                  active.IsCanceled AndAlso canceled.IsCanceled AndAlso first.Releases.SequenceEqual({Keys.W, Keys.A}) AndAlso
-                  Not second.Presses.Contains(Keys.W), "Stopping releases the held key exactly once and prevents new movement")
-            Dim walking = MovementInput.PulseAsync(first.Handle, pid, Keys.S, 350, CancellationToken.None, Function() True)
-            started = UntilTrue(Function() first.Presses.Contains(Keys.S))
-            second.Activate()
-            Dim afterSwitch = NativeMethods.GetForegroundWindow()
-            check(started AndAlso UntilTrue(Function() walking.IsCompleted AndAlso first.Releases.Contains(Keys.S)) AndAlso walking.Result.Status = MovementPulseStatus.Sent AndAlso
-                  NativeMethods.GetForegroundWindow() = afterSwitch AndAlso Not second.Presses.Contains(Keys.S) AndAlso Not second.Releases.Contains(Keys.S) AndAlso
-                  editor.Presses.Count = 0 AndAlso editor.Releases.Count = 0 AndAlso first.SystemPresses = 0,
-                  "Switching apps mid-step keeps both movement messages on the original game")
-            Dim stale = MovementInput.PulseAsync(first.Handle, pid, Keys.W, 120, CancellationToken.None, Function() False)
-            check(UntilTrue(Function() stale.IsCompleted) AndAlso stale.Result.Status <> MovementPulseStatus.Sent AndAlso
-                  NativeMethods.GetForegroundWindow() = afterSwitch AndAlso first.Presses.Count = 3,
-                  "An expired navigation reading cannot steal focus or start another step")
-            first.WindowState = FormWindowState.Minimized
+    Private Sub PumpUntil(done As Func(Of Boolean))
+        Dim deadline = Environment.TickCount64 + 5000
+        While Not done()
+            If Environment.TickCount64 > deadline Then Throw New TimeoutException("Background movement timed out.")
             Application.DoEvents()
-            Dim beforeRestore = NativeMethods.GetForegroundWindow()
-            MovementInput.RestoreForReading(first.Handle, pid)
-            check(UntilTrue(Function() Not NativeMethods.IsIconic(first.Handle)) AndAlso NativeMethods.GetForegroundWindow() = beforeRestore AndAlso beforeRestore <> first.Handle,
-                  $"An armed walk restores without taking focus (before {beforeRestore}, after {NativeMethods.GetForegroundWindow()}, game {first.Handle})")
-            Using chat As New TextBox()
-                first.Controls.Add(chat)
-                first.Activate()
-                chat.Focus()
-                Dim typing = MovementInput.PulseAsync(first.Handle, pid, Keys.W, 120, CancellationToken.None, Function() True)
-                check(chat.Focused AndAlso UntilTrue(Function() typing.IsCompleted) AndAlso typing.Result.Status <> MovementPulseStatus.Sent AndAlso
-                      chat.Text = "" AndAlso first.Presses.Count = 3, "A focused child text field cannot receive WASD movement as typed text")
-                check(typing.IsCompleted AndAlso typing.Result.Message.Contains("keyboard focus") AndAlso typing.Result.Message.Contains("chat"),
-                      "The movement hold explains which control needs to release keyboard focus")
+            Threading.Thread.Sleep(2)
+        End While
+        Application.DoEvents()
+    End Sub
+
+    Private Sub Complete(action As Task)
+        PumpUntil(Function() action.IsCompleted)
+        action.GetAwaiter().GetResult()
+    End Sub
+
+    Friend Sub Run(check As Action(Of Boolean, String))
+        Dim folder = IO.Directory.CreateTempSubdirectory("MANCO-movement-")
+        Try
+            Using first As New Receiver(), second As New Receiver()
+                first.Show()
+                second.Show()
+                Application.DoEvents()
+                Dim a As New LauncherWindowNumbering.NumberedLauncher With {.Number = 1, .Handle = first.Handle, .Pid = Environment.ProcessId}
+                Dim b As New LauncherWindowNumbering.NumberedLauncher With {.Number = 2, .Handle = second.Handle, .Pid = Environment.ProcessId}
+                Using left As New MapNavigator(a, IO.Path.Combine(folder.FullName, "map-1.json"), Function() True, Function() False),
+                      right As New MapNavigator(b, IO.Path.Combine(folder.FullName, "map-2.json"), Function() True, Function() False)
+                    Dim west As New Point(590, 298), east As New Point(420, 405)
+                    Dim foreground = NativeMethods.GetForegroundWindow()
+                    a.Pid += 1
+                    Complete(ClickGround(left, west))
+                    a.Pid -= 1
+                    check(first.Messages.Count = 0, "A stale PID blocks even the initial ground mouse move")
+
+                    Complete(Task.WhenAll(ClickGround(left, west), ClickGround(right, east)))
+                    check(first.OneClickAt(west) AndAlso second.OneClickAt(east) AndAlso
+                          foreground <> first.Handle AndAlso foreground <> second.Handle AndAlso NativeMethods.GetForegroundWindow() = foreground,
+                          "Two background walks each send one matching move, press and release without taking focus")
+
+                    first.Messages.Clear()
+                    Dim pending = ClickGround(left, west)
+                    left.Halt("Navigation stopped.")
+                    Complete(pending)
+                    check(first.Messages.Select(Function(m) m.Msg).SequenceEqual({PreviewInput.MouseMove}),
+                          "Stopping after aiming cancels the pending button press")
+
+                    first.Messages.Clear()
+                    Dim held As Task = Nothing, earlyRelease = False
+                    first.OnPress = Sub() left.Halt("Navigation stopped.")
+                    first.OnRelease = Sub() earlyRelease = Not held.IsCompleted
+                    held = ClickGround(left, west)
+                    Complete(held)
+                    check(earlyRelease AndAlso first.OneClickAt(west) AndAlso second.OneClickAt(east),
+                          "Stopping during a press releases it immediately and exactly once in its original window")
+
+                    first.WindowState = FormWindowState.Minimized
+                    PumpUntil(Function() NativeMethods.IsIconic(first.Handle))
+                    first.Messages.Clear()
+                    Complete(ClickGround(left, west))
+                    check(first.Messages.Count = 0, "A minimized window cannot receive a ground click")
+                    Dim beforeRestore = NativeMethods.GetForegroundWindow()
+                    Dim restored = MovementInput.RestoreForReading(first.Handle, a.Pid)
+                    PumpUntil(Function() Not NativeMethods.IsIconic(first.Handle))
+                    check(restored AndAlso beforeRestore <> first.Handle AndAlso NativeMethods.GetForegroundWindow() = beforeRestore,
+                          "The window restores for fresh readings without taking focus")
+                    check(first.MovementKeys = 0 AndAlso second.MovementKeys = 0, "Background movement sends no WASD presses or releases")
+                End Using
             End Using
-            Dim interrupted = MovementInput.PulseAsync(second.Handle, pid, Keys.A, 1500, CancellationToken.None, Function() True)
-            started = UntilTrue(Function() second.Presses.Contains(Keys.A))
-            second.Hide()
-            check(started AndAlso UntilTrue(Function() interrupted.IsCompleted AndAlso second.Releases.Contains(Keys.A)) AndAlso
-                  interrupted.Result.Status = MovementPulseStatus.Retry AndAlso interrupted.Result.Message.Contains("visible"),
-                  "A game hidden mid-step releases its held key and explains the wait for visibility")
-        End Using
+        Finally
+            folder.Delete(recursive:=True)
+        End Try
     End Sub
 End Module

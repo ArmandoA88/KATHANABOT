@@ -60,8 +60,10 @@ Friend Module GroundSteeringChecks
         check(MapGroundSteering.PassedWaypoint(gateStart, gateEnd, gate, 1.5) AndAlso
               Not MapGroundSteering.PassedWaypoint(gateStart, gateEnd, New Point(216, 820), 1.5) AndAlso
               Not MapGroundSteering.PassedWaypoint(gateEnd, New Point(210, 817), gate, 1.5) AndAlso
-              Not MapGroundSteering.PassedWaypoint(gateStart, New Point(204, 817), gate, 1.5),
+              Not MapGroundSteering.PassedWaypoint(gateStart, New Point(199, 817), gate, 1.5),
               "An eleven-unit ground step crosses its intermediate waypoint, while missed corners, backtrack targets behind the step and unexpected jumps do not")
+        check(MapGroundSteering.PassedWaypoint(gateStart, New Point(200, 817), gate, 1.5),
+              "A ground step of exactly 25 units can cross an intermediate waypoint")
         Dim wideLeft As New Point(430, 375), wideRight As New Point(590, 375)
         Dim before As New Point(220,819), after As New Point(209,819), roadStart As New Point(240,818), roadPoint As New Point(216,817)
         check(MapGroundSteering.PassedRoutePoint(before, after, roadStart, roadPoint, New Point(202,816), 1.5) AndAlso

@@ -40,7 +40,7 @@
     <Compile Include="ReturnInventory.vb" />
     <Compile Include="CoveredGroundStep.vb" />
     <Compile Include="GMNoticePanel.vb" />
-    <Compile Include="MapKeyboardSteering.vb" />
+    <Compile Include="NpcChatPanel.vb" />
     <Compile Include="MovementInput.vb" />
     <Compile Include="MapGroundSteering.vb" />
     <Compile Include="FarmRoadSteering.vb" />
@@ -70,6 +70,9 @@
     <Compile Include="ProfileBackup.vb" />
     <Compile Include="CtrlShiftShortcut.vb" />
     <Compile Include="KeyPresserSettings.vb" />
+    <Compile Include="ImperioLauncher.vb" />
+    <Compile Include="GameFrameLimit.vb" />
+    <Compile Include="ImperioLoginPanel.vb" />
     <Compile Include="LauncherWindowNumbering.vb" />
     <Compile Include="DisconnectRecovery.vb" />
     <Compile Include="FreezeMonitor.vb" />
@@ -99,7 +102,7 @@
   <ItemGroup>
     <Content Include="$(NativePixelDir)\NeoWindowPixels.dll" Link="NeoWindowPixels.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
-  <Target Name="BuildWindowPixels" BeforeTargets="PrepareForBuild" Inputs="native\WindowPixels.cpp;native\build.cmd" Outputs="$(NativePixelDir)\NeoWindowPixels.dll">
+  <Target Name="BuildWindowPixels" BeforeTargets="PrepareForBuild" Inputs="native\WindowPixels.cpp;native\GameFrameLimit.cpp;native\build.cmd" Outputs="$(NativePixelDir)\NeoWindowPixels.dll">
     <Exec Command="&quot;$(MSBuildProjectDirectory)\native\build.cmd&quot; &quot;$(NativePixelDir)&quot;" />
   </Target>
 

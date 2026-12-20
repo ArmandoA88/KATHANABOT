@@ -38,6 +38,7 @@ Friend Module ManaRefillChecks
 
     Friend Sub Run(check As Action(Of Boolean, String))
         CheckFrames(check)
+        SecondInventoryChecks.Run(check)
         Dim closed As New ManaSlotReading With {.Slot = ManaSlotState.Empty}
         Dim available As New ManaSlotReading With {.Slot = ManaSlotState.Empty, .Inventory = Bag, .Bottle = Source, .BottleKind = ManaBottleKind.Straight}
         Dim emptyBag As New ManaSlotReading With {.Slot = ManaSlotState.Empty, .Inventory = Bag}
@@ -146,7 +147,7 @@ Friend Module ManaRefillChecks
         End Sub
     End Class
 
-    Private Sub Stamp(frame As GameTextReading, name As String, p As Point, height As Integer)
+    Friend Sub Stamp(frame As GameTextReading, name As String, p As Point, height As Integer)
         Using stream = GetType(ManaRefillChecks).Assembly.GetManifestResourceStream(name), bitmap As New Bitmap(stream)
             For y = 0 To Math.Min(height, bitmap.Height) - 1
                 For x = 0 To bitmap.Width - 1
@@ -164,7 +165,7 @@ Friend Module ManaRefillChecks
         If p = ManaSlotReader.Destination Then px(i - 6 * W) = &HFFFFFF
     End Sub
 
-    Private Sub PutGrid(px As Integer(), origin As Point, extra As Boolean)
+    Friend Sub PutGrid(px As Integer(), origin As Point, extra As Boolean)
         Dim top = origin.Y + If(extra, 485, 285)
         Dim ink = If(extra, {&H8D7E64, &HC5B67A, &HBDA268, &H84714E, &H606152, &H5D6C67, &H83A7A4},
                             {&H564D46, &H988055, &H856D45, &H5B4C33, &H484639, &H47524E, &H799692})
@@ -267,6 +268,7 @@ Friend Module ManaRefillChecks
         Stamp(frame, "InventoryTitleSamples.png", Bag.Location + New Size(58, 35), 12)
         check(read() Is Nothing, "An inventory title without the native grid is insufficient")
         PutGrid(px, Bag.Location, False)
+        CheckV2Graphics(check, frame, plan)
         CheckBottleVariants(check, frame, plan)
         CheckHpBottles(check, frame, plan)
         PutBottle(px, Source, Straight)
@@ -291,6 +293,73 @@ Friend Module ManaRefillChecks
         check(ManaSlotReader.ReadSlot(px) = ManaSlotState.Occupied, "A red shortcut stays occupied")
         PutBottle(px, ManaSlotReader.Destination, Straight)
         check(ManaSlotReader.ReadSlot(px) = ManaSlotState.Bottle, "The assigned shortcut confirms the drop")
+    End Sub
+
+    Private Function Shaded(colors As Integer(), factor As Double) As Integer()
+        Return colors.Select(Function(value)
+            Dim rgb = 0
+            For shift = 0 To 16 Step 8
+                rgb = rgb Or (Math.Min(255, CInt(((value >> shift) And 255) * factor)) << shift)
+            Next
+            Return rgb
+        End Function).ToArray()
+    End Function
+
+    Private Sub CheckV2Graphics(check As Action(Of Boolean, String), blank As GameTextReading, plan As RespawnPlan)
+        Dim px = DirectCast(blank.Pixels.Clone(), Integer())
+        Dim frame As New GameTextReading With {.ClientSize = blank.ClientSize, .CapturedArea = blank.CapturedArea, .Pixels = px}
+        Dim hp = ManaSlotReader.DestinationFor(1), mana = ManaSlotReader.Destination
+        For Each pair In {(Red:=RedStraight, Blue:=Straight), (Red:=RedTeardrop, Blue:=Teardrop), (Red:=RedFlask, Blue:=Flask)}
+            Dim other As New Point(Source.X + 35, Source.Y)
+            PutBottle(px, Source, Shaded(pair.Red, 0.88))
+            PutBottle(px, other, Shaded(pair.Blue, 0.89))
+            check(ManaSlotReader.Inspect(frame, "seiya", plan, 1).Bottle.Equals(Source) AndAlso
+                  ManaSlotReader.Inspect(frame, "seiya", plan).Bottle.Equals(other),
+                  "Shaded HP and mana in adjacent cells retain the correct color and bottle shape")
+            PutBottle(px, hp, Shaded(pair.Red, 0.4))
+            PutBottle(px, mana, Shaded(pair.Blue, 0.4))
+            check(ManaSlotReader.ReadSlot(px, 1) = ManaSlotState.Bottle AndAlso ManaSlotReader.ReadSlot(px) = ManaSlotState.Bottle,
+                  "A dimmed shortcut still confirms the correct bottle")
+            PutBottle(px, hp, Shaded(pair.Blue, 0.4))
+            PutBottle(px, mana, Shaded(pair.Red, 0.4))
+            check(ManaSlotReader.ReadSlot(px, 1) = ManaSlotState.Occupied AndAlso ManaSlotReader.ReadSlot(px) = ManaSlotState.Occupied,
+                  "Dimmed opposite-color bottles cannot be overwritten")
+            px((Source.Y - 6) * W + Source.X) = &H00FF00
+            px((other.Y - 6) * W + other.X) = &H00FF00
+            check(Not ManaSlotReader.Inspect(frame, "seiya", plan, 1).Bottle.HasValue AndAlso
+                  Not ManaSlotReader.Inspect(frame, "seiya", plan).Bottle.HasValue,
+                  "Shading cannot excuse a damaged neck on either inventory bottle")
+        Next
+
+        Array.Copy(blank.Pixels, px, px.Length)
+        Dim origin = Bag.Y * W + Bag.X
+        Dim read As Func(Of ManaSlotReading) = Function() ManaSlotReader.Inspect(frame, "seiya", plan, 1)
+        Dim tab As New Point(Bag.X + 249, Bag.Y + 313)
+        ' The unhovered II button and the expansion year as read in V2.
+        For Each p In {(240, 304, &H947972), (246, 309, &HB6A59C), (246, 312, &HAE9B92), (248, 312, &H23040A),
+                       (250, 314, &HA18B84), (253, 314, &H23040A), (250, 318, &HDDD2CB), (261, 313, &H978F8B)}
+            px(origin + p.Item2 * W + p.Item1) = p.Item3
+        Next
+        check(Not read().ExtraTab.HasValue, "An II button without the dated expansion label stays untouched")
+        For Each word In {("Expandir", 30), ("inventario", 86), ("2026", 136)}
+            Dim x = word.Item2
+            For Each letter In word.Item1
+                Dim ch = letter
+                Dim glyph = CharacterNameReader.Glyphs.Value.Single(Function(entry) entry.Value.Contains(ch)).Key
+                For i = 0 To glyph.Length - 1 Step 4
+                    Dim bits = Convert.ToInt32(glyph.Substring(i, 4), 16)
+                    For y = 0 To 12
+                        If (bits And (1 << y)) <> 0 Then px(origin + (438 + y) * W + x) = &HFFFFFF
+                    Next
+                    x += 1
+                Next
+                x += 1
+            Next
+        Next
+        check(read().ExtraTab.Equals(tab) AndAlso read().ExtraInventory.IsEmpty,
+              "The verified collapsed II control follows a moved V2 inventory")
+        px(origin + 312 * W + 246) = 0
+        check(Not read().ExtraTab.HasValue, "An obscured second tab cannot authorize a click")
     End Sub
 
     Private Sub CheckBottleVariants(check As Action(Of Boolean, String), blank As GameTextReading, plan As RespawnPlan)
