@@ -208,7 +208,7 @@ Partial Friend NotInheritable Class MapNavigator
         _setup.Controls.AddRange({mapRow, limits})
         If _sharedRoutes IsNot Nothing Then
             _setup.Controls.Add(New Label With {.AutoSize = True, .MaximumSize = New Size(660, 0), .Tag = "accent",
-                .Text = "All characters share farm routes and radii. Saving a walk replaces this map’s route for everyone."})
+                .Text = "All characters share routes and radii. Save farming route replaces the primary. Alternatives use the same spawn and farm."})
         End If
         layout.Controls.AddRange({_setup, _planLabel})
         AddHandler _enableReturn.CheckedChanged, Sub()
@@ -545,6 +545,7 @@ Partial Friend NotInheritable Class MapNavigator
         Public MapPanel As Rectangle
         Public CoordinateStrip As Rectangle
         Public CapturedAt As Long
+        Public GameFrame As GameTextReading
     End Class
 
     Private Shared Function ReadNavigation(capture As BackgroundPixelCapture, readMap As Boolean, returning As Boolean,
@@ -568,6 +569,7 @@ Partial Friend NotInheritable Class MapNavigator
         Dim reading As New NavigationReading()
         reading.CapturedAt = Environment.TickCount64
         If readMap Then
+            reading.GameFrame = frame
             reading.ReadoutArea = FindMapReadout(frame, reading.MapPanelVisible, reading.CompactMapVisible, reading.MapLayoutAmbiguous)
             InspectReturnPanels(frame, reading)
             If readPortal Then InspectShambalaPortal(frame, reading, plan)
@@ -730,6 +732,7 @@ Partial Friend NotInheritable Class MapNavigator
             ClearReturnCheckpoint()
         End If
         If previousPhase <> RespawnPhase.Paused AndAlso _returnState.Phase = RespawnPhase.Paused Then
+            EndFarmDiagnostics(False, _returnState.Notice)
             If wasTraveling AndAlso ((sample.Character <> "" AndAlso sample.Character <> _playbackOwner) OrElse
                 (sample.MapName <> "" AndAlso sample.MapName <> _returnState.ActiveMap)) Then ClearReturnCheckpoint()
             RaiseEvent ReturnFailed(_returnState.Notice)
@@ -794,8 +797,7 @@ Partial Friend NotInheritable Class MapNavigator
                 _extraBreadcrumb = False
                 If _targets.Count = 0 Then
                     _targets = Nothing
-                    _arrivalSteering = _roadSteering
-                    _returnState.Arrived(now)
+                    AwaitFarmArrival(now)
                 Else
                     RouteStatus("Waypoint confirmed. Resuming the saved route.")
                 End If
@@ -811,6 +813,11 @@ Partial Friend NotInheritable Class MapNavigator
         If _returnState.Phase = RespawnPhase.Paused Then _targets = Nothing
         If BlocksCombat Then _notice.Text = RecoveryNotice
         If previousPhase = RespawnPhase.AwaitArrival AndAlso _returnState.Phase = RespawnPhase.Monitoring Then
+            EndFarmDiagnostics(True, "Confirmed living arrival")
+            _arrivalCamera?.ConfirmArrival()
+            _arrivalCamera = Nothing
+            _arrivalObstacles?.ConfirmArrival()
+            _arrivalObstacles = Nothing
             _arrivalSteering?.ConfirmArrival()
             _arrivalSteering = Nothing
             ClearReturnCheckpoint()
@@ -853,11 +860,20 @@ Partial Friend NotInheritable Class MapNavigator
 
     ' The account owner has already matched the same live process, start time, slot and verified character.
     Friend Function RestoreInterruptedWaypoint(character As String, mapName As String, waypoint As MapPoint,
-                                               Optional origin As MapPoint? = Nothing, Optional savedIndex As Integer = -1) As Boolean
+                                               Optional origin As MapPoint? = Nothing, Optional savedIndex As Integer = -1,
+                                               Optional checkpointRoute As ReturnMap = Nothing) As Boolean
         If Not ReturnEnabledForSession() OrElse _returnState.Phase <> RespawnPhase.Monitoring OrElse
             Not KeyPresserSettings.IsCharacterName(character) OrElse _recordingCharacter Is Nothing OrElse
             Not String.Equals(character, _recordingCharacter(), StringComparison.Ordinal) Then Return False
+        If savedIndex < 0 AndAlso checkpointRoute Is Nothing AndAlso _sharedRoutes IsNot Nothing Then
+            Dim restored = RestoreAlternativeHandoff(character, mapName, waypoint)
+            If restored.HasValue Then Return restored.Value
+        End If
         Dim path = _returnPlan.ForMap(mapName)
+        If checkpointRoute IsNot Nothing Then
+            If If(checkpointRoute.PrimaryRoute, checkpointRoute) IsNot path Then Return False
+            path = checkpointRoute
+        End If
         If _interrupted() OrElse path Is Nothing OrElse Not path.HasRoute(mapName) Then
             HaltReturn($"Could not restore the saved return on {mapName}. Check this character's game and saved route.")
             Return False

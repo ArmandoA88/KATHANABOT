@@ -28,8 +28,10 @@ Friend Module SpawnApproachChecks
             Next
             check(game.Nav.ReturningToFarm AndAlso game.Clicks = 1 AndAlso game.MovementKeyEvents = 0,
                   $"A 60-unit approach sends a mouse step instead of rejecting the first point ({game.Nav.RecoveryNotice})")
-            check(game.GroundClicks.SingleOrDefault() = New Point(856, 401),
-                  $"The long westbound step doubles the original offset from 684/399 ({game.GroundClicks.SingleOrDefault()})")
+            Dim probe = game.GroundClicks.SingleOrDefault()
+            check(FarmGround.Clear(probe) AndAlso Not game.MapPanel.Contains(probe) AndAlso
+                  RespawnPlan.Distance(probe, FarmGround.Feet) <= 110,
+                  $"The initial camera probe clears the character and stays on exposed ground ({probe})")
             For Each distance In {40, 20, 0}
                 GetType(MapNavigator).GetField("_stepAt", Members).SetValue(game.Nav, game.Clock - 2100)
                 game.Observe(start + New Size(distance, 0), map:=Jina)

@@ -34,7 +34,7 @@ Friend NotInheritable Class FarmRouteJoin
         End If
 
         Dim best As FarmRouteJoin = Nothing, distance As Double = Radius
-        Dim raw = source(first)
+        Dim raw = source(first), bestRaw = -1
         For i = first To last
             ' An inserted midpoint has no original index. Other waypoints
             ' terminate runs of one or more actual saved breadcrumbs.
@@ -46,10 +46,24 @@ Friend NotInheritable Class FarmRouteJoin
                 If d = distance AndAlso best IsNot Nothing AndAlso
                     (pending < 0 OrElse Math.Abs(i - pending) >= Math.Abs(best.Index - pending)) Then Continue For
                 distance = d
+                bestRaw = If(generated, -1, j)
                 best = New FarmRouteJoin(points, p, i)
             Next
             If Not generated Then raw = source(i) + 1
         Next
+        ' On a restart a compressed leg can have two almost equally close
+        ' breadcrumbs on either side of the player. Prefer the one ahead,
+        ' without leaving this leg, widening the join radius or skipping a turn.
+        If pending >= 0 AndAlso bestRaw >= 0 AndAlso bestRaw < source(best.Index) AndAlso
+            String.IsNullOrEmpty(path.RoadOwner) AndAlso distance > 1.5 Then
+            Dim nextPoint = path.Route(bestRaw + 1)
+            Dim dx = nextPoint.X - best.Anchor.X, dy = nextPoint.Y - best.Anchor.Y
+            Dim along = (position.X - best.Anchor.X) * dx + (position.Y - best.Anchor.Y) * dy
+            If along > 0 AndAlso along <= dx * dx + dy * dy AndAlso dx * dx + dy * dy <= 36 AndAlso
+                RespawnPlan.Distance(position, nextPoint) <= Math.Min(Radius, distance + 2.5) Then
+                Return New FarmRouteJoin(points, nextPoint, best.Index)
+            End If
+        End If
         Return best
     End Function
 End Class
@@ -90,8 +104,9 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         _retriedFrom = current
         CancelCoveredGroundStep()
-        _groundSteering = New MapGroundSteering(farmRoute:=True)
+        _groundSteering = New MapGroundSteering(farmRoute:=True) With {.Camera = _groundSteering.Camera}
         JoinFarmRoute(entry, current)
+        _farmProgress.Retarget(_targets.Peek(), _targets.Count)
         RouteStatus(reason & $" Rejoining the nearest breadcrumb at {entry.Anchor.X} / {entry.Anchor.Y}.")
     End Sub
 

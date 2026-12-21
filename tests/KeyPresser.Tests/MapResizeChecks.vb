@@ -43,7 +43,8 @@ Friend Module MapResizeChecks
 
     ' The expanded toolbar identifies the panel even when chat obscures the digits.
     ' Only a readable expanded frame supplies the map name and verified position.
-    Private Function Observe(nav As MapNavigator, stamp As Long, view As String, Optional handleReturn As Boolean = False) As Object
+    Private Function Observe(nav As MapNavigator, stamp As Long, view As String, Optional handleReturn As Boolean = False,
+                             Optional unreadableRight As Boolean = False) As Object
         Dim sample = Activator.CreateInstance(Reading, True)
         Dim field As Action(Of String, Object) = Sub(name, value) Reading.GetField(name).SetValue(sample, value)
         field("CapturedAt", stamp)
@@ -64,11 +65,11 @@ Friend Module MapResizeChecks
             field("CoordinateStrip", New Rectangle(6, 164, 68, 8))
             field("DisplayPosition", Nearby)
         ElseIf view <> "hidden" Then
-            Dim x = If(view = "right dock", 510, 0)
+            Dim x = If(view = "right dock" OrElse unreadableRight, 510, 0)
             field("MapPanel", New Rectangle(x, 0, 514, 520))
             field("CoordinateStrip", New Rectangle(x + 6, 503, 80, 13))
             If view = "inventory" Then field("Inventory", New Rectangle(0, 80, 280, 466))
-            If view <> "unreadable" AndAlso view <> "inventory" AndAlso view <> "ambiguous" Then
+            If Not unreadableRight AndAlso view <> "unreadable" AndAlso view <> "inventory" AndAlso view <> "ambiguous" Then
                 field("ReadoutArea", New Rectangle(x, 230, 136, 290))
                 field("DisplayPosition", Spawn)
                 field("Position", Spawn)
@@ -142,6 +143,74 @@ Friend Module MapResizeChecks
         Next
     End Sub
 
+    Private Sub CheckUnreadableWalk(check As Action(Of Boolean, String), game As Receiver, nav As MapNavigator)
+        Dim start = PrepareSpawn(game, nav)
+        Dim plan = DirectCast(NavType.GetField("_returnPlan", Members).GetValue(nav), RespawnPlan)
+        plan.OtherMaps(RespawnPlan.JinaMap).RoadOwner = Nothing
+        Observe(nav, start, "right dock", handleReturn:=True)
+        Observe(nav, start + 125, "right dock", handleReturn:=True)
+        If Not nav.ReturningToFarm OrElse NavType.GetField("_roadSteering", Members).GetValue(nav) IsNot Nothing Then
+            Throw New InvalidOperationException("The recorded Jina walk was not confirmed.")
+        End If
+        NavType.GetField("_routeCameraPending", Members).SetValue(nav, False)
+        Dim targets = DirectCast(NavType.GetField("_targets", Members).GetValue(nav), Queue(Of Point))
+        Dim pending = targets.ToArray()
+        Dim progress = DirectCast(NavType.GetField("_farmProgress", Members).GetValue(nav), FarmProgress)
+        progress.Check(targets.Peek(), targets.Count, start - 2750)
+        progress.Check(targets.Peek(), targets.Count, start + 249)
+        Observe(nav, start + 180, "unreadable", unreadableRight:=True)
+        Observe(nav, start + 249, "unreadable", unreadableRight:=True)
+        check(game.OnlyMapPairs(0), "Unreadable X/Y away from chat leaves a recorded walk alone before three stalled seconds")
+
+        progress.Check(targets.Peek(), targets.Count, start + 250)
+        Dim stamp = start + 250
+        For Each blocked In {"wrong owner", "inventory", "dialog", "ambiguous"}
+            Observe(nav, stamp, blocked, unreadableRight:=True)
+            Observe(nav, stamp + 30, blocked, unreadableRight:=True)
+            stamp += 60
+        Next
+        check(game.OnlyMapPairs(0), "A stalled recorded walk cannot resize for another character, an open panel or an ambiguous toolbar")
+
+        Dim first = Observe(nav, stamp, "unreadable", unreadableRight:=True)
+        Observe(nav, stamp, "unreadable", unreadableRight:=True)
+        check(game.OnlyMapPairs(0) AndAlso CBool(Reading.GetField("HoldForResize").GetValue(first)),
+              "A duplicate unreadable right-dock frame cannot confirm a map toggle")
+        Observe(nav, stamp + 75, "unreadable", unreadableRight:=True)
+        Observe(nav, stamp + 75, "unreadable", unreadableRight:=True)
+        Observe(nav, stamp + 150, "unreadable", unreadableRight:=True)
+        check(game.OnlyMapPairs(1), "Two distinct unreadable right-dock frames send M once while the panel closes")
+
+        For Each view In {"hidden", "compact"}
+            stamp += 225
+            Observe(nav, stamp, view)
+            Observe(nav, stamp, view)
+            Dim held = game.OnlyMapPairs(If(view = "hidden", 1, 2))
+            Observe(nav, stamp + 75, view)
+            check(held AndAlso game.OnlyMapPairs(If(view = "hidden", 2, 3)),
+                  $"The {view} transition needs a second fresh frame after losing the full map landmark")
+        Next
+        Dim reopened = Observe(nav, stamp + 100, "unreadable", unreadableRight:=True)
+        Dim duplicate = Observe(nav, stamp + 100, "unreadable", unreadableRight:=True)
+        Dim move = Observe(nav, stamp + 175, "unreadable", unreadableRight:=True)
+        check(game.OnlyMapPairs(3) AndAlso Not CBool(Reading.GetField("MoveMapOffChat").GetValue(reopened)) AndAlso
+              Not CBool(Reading.GetField("MoveMapOffChat").GetValue(duplicate)) AndAlso CBool(Reading.GetField("MoveMapOffChat").GetValue(move)),
+              "Only a second fresh unreadable expanded panel can authorize a fallback drag")
+        Dim drag = DirectCast(NavType.GetMethod("MoveMapOffChat", Members).Invoke(nav, {move}), Task)
+        While Not drag.IsCompleted
+            Application.DoEvents()
+            Threading.Thread.Sleep(2)
+        End While
+        drag.GetAwaiter().GetResult()
+        Application.DoEvents()
+        Dim eventCount = game.Inputs.Count
+        Observe(nav, stamp + 225, "unreadable", unreadableRight:=True)
+        Observe(nav, stamp + 275, "unreadable", unreadableRight:=True)
+        Observe(nav, stamp + 300, "right dock")
+        check(game.Inputs.Count = eventCount AndAlso game.DragPoints.SequenceEqual({New Point(602, 7), New Point(522, 7)}) AndAlso
+              targets.SequenceEqual(pending) AndAlso nav.ReturningToFarm AndAlso nav.BlocksCombat,
+              "Right-dock recovery drags only the title once, leaves the recorded leg pending and keeps combat on hold")
+    End Sub
+
     Private Sub CheckCoveredSpawn(check As Action(Of Boolean, String), game As Receiver, nav As MapNavigator)
         Dim start = PrepareSpawn(game, nav)
         Dim sample As Object = Nothing
@@ -183,10 +252,12 @@ Friend Module MapResizeChecks
                 Application.DoEvents()
                 Dim slot As New LauncherWindowNumbering.NumberedLauncher With {.Number = 3, .Handle = game.Handle,
                     .Pid = self.Id, .Started = self.StartTime.ToUniversalTime().Ticks}
-                For Each view In {"readable", "unreadable", "right dock", "ambiguous", "wrong owner", "inventory", "dialog", "before drag", "spawn"}
+                For Each view In {"readable", "unreadable", "right dock", "ambiguous", "wrong owner", "inventory", "dialog", "before drag", "spawn", "recorded"}
                     Using nav As New MapNavigator(slot, IO.Path.Combine(folder.FullName, "map-3.json"), Function() False, Function() False)
                         If view = "spawn" Then
                             CheckCoveredSpawn(check, game, nav)
+                        ElseIf view = "recorded" Then
+                            CheckUnreadableWalk(check, game, nav)
                         Else
                             CheckWalk(check, game, nav, view)
                         End If

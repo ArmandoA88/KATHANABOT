@@ -10,6 +10,7 @@ Friend NotInheritable Class ReturnCheckpoint
     Public Property Character As String
     Public Property MapName As String
     Public Property Revision As String
+    Public Property AlternativeSlot As Integer = 1
     Public Property NextIndex As Integer = -1
     Public Property Position As MapPoint?
     <System.Text.Json.Serialization.JsonRequired>
@@ -36,7 +37,7 @@ Friend NotInheritable Class ReturnCheckpoint
     Friend Function Fresh(slotNumber As Long, now As DateTime) As Boolean
         Return Slot = slotNumber AndAlso Slot > 0 AndAlso KeyPresserSettings.IsCharacterName(Character) AndAlso
             Not String.IsNullOrWhiteSpace(MapName) AndAlso MapName.Length <= 256 AndAlso Not String.IsNullOrEmpty(Revision) AndAlso
-            NextIndex >= 0 AndAlso Position.HasValue AndAlso New Rectangle(0, 0, 10000, 10000).Contains(Position.Value) AndAlso
+            AlternativeSlot >= 1 AndAlso AlternativeSlot <= 3 AndAlso NextIndex >= 0 AndAlso Position.HasValue AndAlso New Rectangle(0, 0, 10000, 10000).Contains(Position.Value) AndAlso
             SavedUtc.Kind = DateTimeKind.Utc AndAlso
             SavedUtc <= now AndAlso now - SavedUtc <= TimeSpan.FromMinutes(15)
     End Function
@@ -152,6 +153,7 @@ Partial Friend NotInheritable Class MapNavigator
                 (elapsed < TimeSpan.FromSeconds(30) AndAlso _lastCheckpoint.Position.Equals(sample.Position)) Then Return
         End If
         Dim saved As New ReturnCheckpoint With {.Slot = _window.Number, .Character = _playbackOwner, .MapName = sample.MapName,
+            .AlternativeSlot = route.AlternativeSlot,
             .Revision = If(_lastCheckpoint?.Revision, ReturnCheckpoint.Signature(route)),
             .NextIndex = index, .Position = sample.Position, .Hold = WaitingForWaypoint, .SavedUtc = utc}
         Try
@@ -189,17 +191,44 @@ Partial Friend NotInheritable Class MapNavigator
             ClearReturnCheckpoint()
             Return
         End If
+        RestoreCheckpointRoute(saved)
+    End Sub
+
+    ' Legacy update arguments carry coordinates but no path number. Only a
+    ' matching, recent checkpoint can disambiguate an alternative at startup.
+    Private Function RestoreAlternativeHandoff(character As String, mapName As String, waypoint As MapPoint) As Boolean?
+        Dim fileName = CheckpointFile()
+        If Not File.Exists(fileName) Then Return Nothing
+        Dim saved As ReturnCheckpoint
+        Try
+            saved = ReturnCheckpoint.Load(fileName)
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is JsonException
+            HaltReturn("Could not check which farm route was active before the update.")
+            Return False
+        End Try
+        If saved Is Nothing OrElse saved.AlternativeSlot = 1 OrElse saved.MapName <> mapName OrElse saved.Character <> character OrElse
+            Not saved.Fresh(_window.Number, DateTime.UtcNow) Then Return Nothing
+        Return RestoreCheckpointRoute(saved, waypoint)
+    End Function
+
+    Private Function RestoreCheckpointRoute(saved As ReturnCheckpoint, Optional handoff As MapPoint? = Nothing) As Boolean
         Dim route = _returnPlan.ForMap(saved.MapName)
+        If saved.AlternativeSlot <> 1 Then route = _sharedRoutes?.ReadAlternative(saved.MapName, route, saved.AlternativeSlot)
         If route Is Nothing OrElse Not route.HasRoute(saved.MapName) OrElse
             (Not saved.MatchesRoute(route) AndAlso Not saved.MatchesRoute(route, True)) Then
             ClearReturnCheckpoint()
             HaltReturn("The saved return route changed. Check your position and restart the account.")
-            Return
+            Return False
         End If
         Dim points = route.WalkingWaypoints()
-        If saved.NextIndex >= points.Count OrElse Not RestoreInterruptedWaypoint(character, saved.MapName, points(saved.NextIndex), savedIndex:=saved.NextIndex) Then
+        If saved.NextIndex >= points.Count OrElse (handoff.HasValue AndAlso points(saved.NextIndex) <> handoff.Value) Then
             ClearReturnCheckpoint()
-            Return
+            HaltReturn("The interrupted waypoint does not match the saved return. Check your position before resuming.")
+            Return False
+        End If
+        If Not RestoreInterruptedWaypoint(saved.Character, saved.MapName, points(saved.NextIndex), savedIndex:=saved.NextIndex, checkpointRoute:=route) Then
+            ClearReturnCheckpoint()
+            Return False
         End If
         _checkpointRoute = route
         _checkpointPoints = points
@@ -207,7 +236,8 @@ Partial Friend NotInheritable Class MapNavigator
         _checkpointObservedAt = Environment.TickCount64
         _pendingCheckpoint = saved
         RouteStatus($"Restoring {saved.MapName}. Waiting for two fresh, matching positions.")
-    End Sub
+        Return True
+    End Function
 
     ' Reuse the existing waypoint state's two-frame stationary check. A new
     ' candidate resets the pair, including after an unreadable or covered frame.
@@ -220,7 +250,9 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         If Not saved.Fresh(_window.Number, DateTime.UtcNow) OrElse _recordingCharacter?.Invoke() <> saved.Character OrElse
             (sample.Character <> "" AndAlso sample.Character <> saved.Character) OrElse
-            (sample.MapName <> "" AndAlso sample.MapName <> saved.MapName) OrElse _returnPlan.ForMap(saved.MapName) IsNot _checkpointRoute Then
+            (sample.MapName <> "" AndAlso sample.MapName <> saved.MapName) OrElse
+            _returnPlan.ForMap(saved.MapName) IsNot If(_checkpointRoute.PrimaryRoute, _checkpointRoute) OrElse
+            (saved.AlternativeSlot <> 1 AndAlso Not CurrentAlternative(saved.MapName, _checkpointRoute)) Then
             ClearReturnCheckpoint()
             HaltReturn("Checkpoint expired or the character, map or route changed. Check the saved return.")
             Return True

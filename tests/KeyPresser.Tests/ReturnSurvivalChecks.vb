@@ -112,10 +112,14 @@ Friend Module ReturnSurvivalChecks
             session.Rules.BuffPixel.Enabled = True
             session.Rules.BuffPixel.Key = "F3"
             session.Due()
+            Dim lastFrame As Long
             Dim tick As Action = Sub()
-                put("CapturedAt", Environment.TickCount64)
+                ' These calls represent fresh frames. Three milliseconds can
+                ' still fall within the same Windows TickCount64 interval.
+                If Not Threading.SpinWait.SpinUntil(Function() Environment.TickCount64 > lastFrame, 1000) Then Throw New TimeoutException()
+                lastFrame = Environment.TickCount64
+                put("CapturedAt", lastFrame)
                 session.Tick()
-                Threading.Thread.Sleep(3)
             End Sub
             Dim received = session.Game.Received
             tick()

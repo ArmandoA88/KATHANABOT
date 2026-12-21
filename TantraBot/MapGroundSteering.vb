@@ -74,6 +74,7 @@ Friend NotInheritable Class MapGroundSteering
                             (New MapPoint(624, 277), New MapPoint(-3, 3)),
                             (New MapPoint(668, 481), New MapPoint(-4, -2))}).ToArray()
     Private ReadOnly _farmRoute As Boolean
+    Friend Property Camera As FarmCameraGuide
     Private _planning As Boolean
     Private ReadOnly _failedClicks As New Dictionary(Of MapPoint, Integer)
     Private ReadOnly Choices As (Click As MapPoint, Delta As MapPoint)()
@@ -275,6 +276,7 @@ Friend NotInheritable Class MapGroundSteering
     End Sub
 
     Friend Sub RecalibrateFarm()
+        Camera?.ResetView()
         ' Relearn the camera, retaining the count of unsuccessful clicks on this leg.
         _measured.Clear()
         _triedWestProbes.Clear()
@@ -450,6 +452,10 @@ Friend NotInheritable Class MapGroundSteering
             If _withoutProgress > 0 Then Return $"No clear direction left after {_withoutProgress} unsuccessful " & If(_withoutProgress = 1, "click", "clicks")
             Return "No clear direction toward the waypoint"
         End If
+        If Camera IsNot Nothing Then
+            If _withoutProgress > 0 AndAlso Not _lastStepMoved Then Return $"No movement (retry {_withoutProgress}). {Camera.Status}"
+            Return Camera.Status
+        End If
         Dim action As String
         If _correctionAim.HasValue Then
             action = "Rejoining the road"
@@ -514,7 +520,9 @@ Friend NotInheritable Class MapGroundSteering
         Else
             ClearShortMoves()
         End If
-        If current <> previous Then
+        If Camera IsNot Nothing Then
+            Camera.Observe(previous, current, click)
+        ElseIf current <> previous Then
             Dim actual As New SizeF(current.X - previous.X, current.Y - previous.Y)
             Dim prior As SizeF
             If _measured.TryGetValue(click, prior) AndAlso Math.Abs(prior.Width - actual.Width) <= 1 AndAlso Math.Abs(prior.Height - actual.Height) <= 1 Then

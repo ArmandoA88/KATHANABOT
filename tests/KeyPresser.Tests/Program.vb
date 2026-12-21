@@ -84,6 +84,20 @@ Friend Module Program
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If
+        If args.Contains("--farm-obstacles") OrElse args.Contains("--farm-diagnostics") OrElse args.Contains("--farm-alternatives") OrElse
+            args.Contains("--farm-control") Then
+            If args.Contains("--farm-control") Then FarmControlChecks.Run(AddressOf Check)
+            If args.Contains("--farm-obstacles") Then FarmObstacleChecks.Run(AddressOf Check)
+            If args.Contains("--farm-diagnostics") Then FarmDiagnosticChecks.Run(AddressOf Check)
+            If args.Contains("--farm-alternatives") Then FarmAlternativeChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--rotating-farm") Then
+            RotatingFarmChecks.Run(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--farm-ground") Then
             ShortStepChecks.Run(AddressOf Check)
             GroundSteeringChecks.Run(AddressOf Check)

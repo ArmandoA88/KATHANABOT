@@ -139,21 +139,24 @@ If **Inventario** is open at respawn, MANCO-BOT confirms the same character and 
 - If the large map puts X/Y over chat, MANCO-BOT uses **M** to switch to the small map. It waits for each map change and resumes the same waypoint only after reading fresh coordinates. If it needs the large map again and chat still covers X/Y, it tries moving the map to the right. The large map verifies spawn, the Shambala portal and landing, and arrival at the farm.
 - Manual and automatic farm walks stop inside **Farm radius**, a circle centered on the final saved X/Y. The default radius is **7 coordinate units**, including the boundary. For example, Jina’s 193/819 farm includes both 196/819 and 200/819. After a respawn, two fresh readings must show the same living character inside the circle on the correct map with no death prompt. MANCO-BOT then hides the map and resumes hunting even at 1% HP. If the display is unreadable, confirmation restarts when the readings return. **Stop** or **F10** cancels recovery.
 - On the included Jina, Mandara and Shambala roads, a nearby detour triggers short steps back toward the current section of the saved road. The status bar shows the return coordinates, distance and retry count. If a step leads farther away, the bot tries to reverse it. If blocked, it tries alternate angles and keeps the pending waypoint until the character rejoins the route.
-- On a recorded walk, MANCO-BOT tries **at least 10 ground clicks** before giving up on a direction while clear ground is available. It tries other exposed spots before repeating clicks. After ten unsuccessful clicks it checks the position twice and tries to rejoin at the nearest breadcrumb. If a second set of attempts leaves the character at the same spot, it waits for the position to change. Attacks stay paused until the bot confirms arrival.
-- A **short step** of up to three map units counts as movement, even if the next step reverses it. On recorded routes the bot prefers a new ground target at least 150 pixels from the character when that click can bring it closer. After a reversal it avoids both recent clicks when another direction is available. Turns, obstacles and the final approach can require a shorter click.
+- On a recorded walk, MANCO-BOT tries **at least 10 ground clicks** while clear ground is available before giving up on a direction. It can then rejoin at the nearest breadcrumb after two matching readings. Attacks stay paused until the bot confirms arrival.
+- A **short step** of up to three map units counts as movement. At close zoom, two matching short movements can confirm the camera direction. One sideways slide cannot reverse the heading. The bot tracks up to 15 recent positions to catch loops and measures how quickly the character moves and new map readings arrive.
+- On a straight recorded stretch, a forward step up to six units beside the road can confirm that the character passed an intermediate waypoint. Farther out, MANCO-BOT aims back onto the road ahead and checks the crossing again. During recovery, it favors a nearby breadcrumb ahead on the same leg when two points are nearly tied. Bends, gaps, portals and the final farm circle keep their own arrival checks.
 
 **If a farm walk gets stuck**, the status bar shows how long the character has gone without confirmed progress. Two fresh readings must show the character at least half a map unit closer than its previous best distance to the waypoint. This allows a one-unit step toward a diagonal target to count. Repeatedly walking between the same two spots cannot keep extending the timer.
 
-| Time without progress | Recovery on the included roads |
+| Time without progress | Recovery when the ground and map can be verified |
 | --- | --- |
-| 5 seconds | Try another angle and avoid recent failed directions. |
+| 3 seconds | Try another forward angle. If the expanded map loses X/Y, verify its position twice before resizing it with M. |
+| 6 seconds | Try a diagonal step around the obstruction. |
 | 10 seconds | Back up where there is room and try the other side. |
-| 20 seconds | Recheck the view and recalibrate the camera when the ground is clear. |
-| 30 seconds | Look for a reachable point on the same continuous section of road. |
-| 60 seconds | Step toward the last verified safe position on that section if available. |
+| 15 seconds | Save a stall report and measure the camera again. |
+| 25 seconds | Look for a reachable point on the same stretch. On a straight recording, aim a few units past a blocked waypoint and verify the crossing before advancing. |
+| 40 seconds | Save another report. A custom walk can switch to a recorded alternative or try a previously successful detour. |
+| 60 seconds | Recheck X/Y twice and restart a recorded walk from the nearest reachable breadcrumb on this section. Included roads can step back toward the last safe point. |
 | 120 seconds | Stop movement and report the map and pending waypoint. An automatic return stays paused on the dashboard. |
 
-The bot keeps each movement subject to fresh position and window checks. It waits for separate confirmation at a portal or a recorded gap. The timer applies to active farm walks, including custom paths. An explicit wait for a manual waypoint stays in place until verified.
+Switching paths or rejoining does not reset the timer. The bot checks the character, window and map before moving. Portals and unrecorded gaps need separate confirmation. An explicit wait for a manual waypoint stays in place until verified.
 
 **Route camera.** Before the first step of each manual walk, automatic return or restored route, MANCO-BOT holds the right mouse button and drags straight down in that character’s game window. On farm routes it then scrolls in toward the closest view and backs out eight wheel notches to expose more ground around the character. It waits for fresh coordinates before moving. Two matching images of NPC chat or the V2 skill book can authorize Escape. If the map closes first, the same uncovered skill book needs two new images before another Escape. Move unidentified panels aside manually. Recording a route leaves the camera alone.
 
@@ -165,13 +168,20 @@ For other walks, **Save this spot** saves a destination, **Go to X/Y** walks the
 
 ### Shared farm routes
 
-Every game tab uses one shared farm route per map. After death, the verified map selects the route, even if the editor shows another map. Changing a path, landmark, **Spawn radius**, or **Farm radius** updates that map in all tabs. A character already walking keeps its current path until the next return. Each game slot keeps its own **Return after death** and recording settings.
+Every game tab uses the same primary farm route for each map. After death, the verified map selects the route, even if the editor shows another map. Changing a path, landmark, **Spawn radius**, or **Farm radius** updates that map in all tabs. Each game slot keeps its own **Return after death** and recording settings.
+
+**Backup paths.** For a continuous custom route, choose **Record from here** inside the same spawn area, walk a different way to the same farm circle, select **Alternative 2** or **Alternative 3**, then choose **Save alternative**. The ordinary **Save farming route** button replaces the primary. Use **Follow alternative** to test a path or **Remove alternative** to delete it for all characters. Switching requires two matching readings near a valid path. The bot tries each later slot at most once per walk, with at least 40 seconds between switches. Changing the primary path or landmark invalidates its backups. Included roads, portal crossings and manual gaps use their own recovery rules.
+
+**Review a walk.** In **Farm route**, choose the map and open **Route report** for the primary or **Report** beside the selected alternative. Check recurring trouble spots and the reason for each stop. Use **Replay** or drag the slider to inspect positions, targets, mouse clicks and predicted landings without sending inputs. **Screenshot** is available when a stall or failure had a fresh, verified game image. Chat and lower controls are masked. Reports stay on this PC and include the character name.
 
 MANCO-BOT stores these files under `%LOCALAPPDATA%\NeoimperioKeyPresser\games\routes\`.
 
 | File | Contents |
 | --- | --- |
 | `shared\route-Mandara.json`, `shared\route-Jina.json`, `shared\route-Shambala.json` | Separate paths, landmarks, steering mode, and radii. New maps get their own shared file. |
+| `shared\alternative-<slot>-<map>.json` | Optional backup paths for the current primary recording. |
+| `camera\*.json` | Movement scales from completed walks, checked against the character, map, path and a fresh measurement. |
+| `diagnostics\` | Up to 48 recent reports across all characters, with up to 256 observations per report, optional game screenshots and route summaries. |
 | `shared\detours-<map>-<path hash>.json` | Up to 32 short detours per road, shared after a successful return to the road and confirmed farm arrival. They expire in seven days. A failed detour is discarded. Changing the path selects a separate file. |
 | `<slot>\preferences-<map>.json` | Legacy movement and HP fields, retained for compatibility |
 | `<slot>\manual-<map>.json` | This game’s general navigation recording and saved spot |
@@ -183,7 +193,7 @@ The included roads use background clicks and separate obstacle recovery. Mandara
 
 The **Spawn radius** defaults to 60 units for included roads and recorded farm routes, including existing shared routes when first upgraded. Stand still within that distance of the first saved point for two fresh, matching readings. Exactly 60 units counts. Short routes use a smaller limit to keep the spawn and farm areas separate. You can lower the radius for any map. **Farm radius** controls arrival separately.
 
-Recorded farm walks double the distance from the character to each mouse target. The included roads also double camera probes and close clicks, then use measured movement to aim at turns and the farm. Every farm movement click stays at least 80 pixels from the character’s feet and clear of the chat and hotkeys. When a final correction is too close, the bot can step aside and check X/Y again before approaching.
+Every farm walk starts by measuring the current camera direction with a short ground click. That first step can go sideways or backward when the view has rotated. A previous walk can refine the movement scale only after a matching fresh measurement. MANCO-BOT compares the predicted landing with actual X/Y, aims farther along straight stretches and shortens steps near turns or after a camera change. Farm clicks stay at least 80 pixels from the character’s feet and clear of chat and hotkeys.
 
 The Shambala return starts after two matching readings inside the saved spawn radius around 122/512. From a nearby spawn such as 129/512, MANCO-BOT joins the road toward 115/512. If an NPC or building blocks the way, it tries other directions, backs up when needed, and follows the side of the obstruction until it can rejoin the road.
 

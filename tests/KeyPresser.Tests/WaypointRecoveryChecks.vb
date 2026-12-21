@@ -230,7 +230,12 @@ Friend Module WaypointRecoveryChecks
         End Sub
 
         Protected Overrides Sub Dispose(disposing As Boolean)
-            If disposing Then Nav?.Dispose()
+            If disposing AndAlso Nav IsNot Nothing Then
+                Nav.Dispose()
+                ' The temporary profile may be deleted immediately after this
+                ' fake window closes. Wait for its asynchronous report writes.
+                Nav.FarmReportsSaved.GetAwaiter().GetResult()
+            End If
             MyBase.Dispose(disposing)
         End Sub
     End Class
@@ -1073,7 +1078,7 @@ Friend Module WaypointRecoveryChecks
                   pending.FirstOrDefault() = turn AndAlso game.Remaining.SequenceEqual(pending) AndAlso
                   status.Contains("Off road", StringComparison.OrdinalIgnoreCase) AndAlso status.Contains("returning", StringComparison.OrdinalIgnoreCase) AndAlso
                   status.Contains("340 / 843") AndAlso status.Contains("311 / 820"),
-                  "Jina at 340/843 reports its recovery and keeps 311/820 pending while steering back")
+                  $"Jina at 340/843 reports its recovery and keeps 311/820 pending while steering back ({before} to {game.Clicks} clicks, {status})")
 
             Dim held = game.Clicks
             game.Observe(stuck, map:=jina, age:=2000)

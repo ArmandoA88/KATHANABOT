@@ -207,7 +207,9 @@ Partial Friend NotInheritable Class MapNavigator
         actions.Controls.AddRange({_startFarm, _saveFarm, _cancelFarm, _toggleGameMap})
         Dim optionsRow As New FlowLayoutPanel With {.AutoSize = True}
         optionsRow.Controls.AddRange({_enableReturn, _recordOnRespawn})
-        layout.Controls.AddRange({optionsRow, actions, _farmTrail})
+        layout.Controls.AddRange({optionsRow, actions})
+        If _sharedRoutes IsNot Nothing Then AddAlternativeActions(layout)
+        layout.Controls.Add(_farmTrail)
         AddHandler _recordOnRespawn.CheckedChanged, Sub()
             If _syncingFarm Then Return
             If Not SetRecordAfterRespawn(_recordOnRespawn.Checked) Then
@@ -228,6 +230,11 @@ Partial Friend NotInheritable Class MapNavigator
         _startFarm.Enabled = Not _farmRecording OrElse (_farmDraft Is Nothing AndAlso _confirmSpawnManually)
         _cancelFarm.Enabled = _farmRecording
         _saveFarm.Enabled = CanFinishRespawnRoute
+        If _saveAlternative IsNot Nothing Then
+            _saveAlternative.Enabled = _saveFarm.Enabled
+            _followAlternative.Enabled = Not _farmRecording
+            _removeAlternative.Enabled = Not _farmRecording
+        End If
         _toggleGameMap.Visible = _farmRecording AndAlso (Not MapPanelVisible OrElse
             (_compactMapVisible AndAlso Not If(_latestReading?.CompactRouteConfirmed, False)))
         _toggleGameMap.Enabled = _mapPressesWithoutChange >= 2
@@ -258,6 +265,10 @@ Partial Friend NotInheritable Class MapNavigator
         _statusRemaining = 0
         _lastMovement = ""
         _playbackOwner = If(KeyPresserSettings.IsCharacterName(character), character, _recordingCharacter?.Invoke())
+        _alternativeCheckAt = 0
+        _alternativePosition = Nothing
+        _switchedAt = 0
+        If _walkingFarm IsNot Nothing Then BeginFarmDiagnostics(mapName, route, _playbackOwner)
         _traveled = New List(Of MapPoint?)
         _travelReadGap.Reset()
         _travelBreak = False
@@ -571,9 +582,11 @@ Partial Friend NotInheritable Class MapNavigator
             Return
         End If
         If _mapPressesWithoutChange >= 2 Then
-            If Not open OrElse _roadSteering Is Nothing OrElse _returnState.Phase <> RespawnPhase.Walking OrElse
-                RecordingOwner(sample) <> _roadSteering.Owner OrElse sample.Hp.GetValueOrDefault() <= 0 OrElse
-                sample.OtherPanelOpen OrElse Not sample.Inventory.IsEmpty OrElse Not CanDragMap() Then
+            Dim owner = If(_roadSteering?.Owner, If(_groundSteering.Camera IsNot Nothing, _playbackOwner, ""))
+            If Not open OrElse String.IsNullOrEmpty(owner) OrElse _returnState.Phase <> RespawnPhase.Walking OrElse
+                RecordingOwner(sample) <> owner OrElse sample.Hp.GetValueOrDefault() <= 0 OrElse
+                sample.OtherPanelOpen OrElse Not sample.Inventory.IsEmpty OrElse Not CanDragMap() OrElse
+                sample.Portal <> PortalView.None OrElse sample.NoticePanels.Count > 0 Then
                 sample.MapWait = "Map unchanged after two M presses. Close any panels and open the full map with M."
                 Return
             End If

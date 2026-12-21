@@ -138,6 +138,7 @@ Partial Friend NotInheritable Class MapNavigator
                     Halt("Navigation stopped manually.")
                 End If
             End Sub)})
+        actions.Controls.Add(ActionButton("Route report", AddressOf ShowFarmDiagnostics))
         layout.Controls.AddRange({coords, actions, New Label With {.AutoSize = True, .MaximumSize = New Size(690, 0), .Tag = "muted",
             .Text = "Movement uses background mouse clicks only. The large map confirms the route. Both map sizes show X/Y in the 1024 × 768 game window."}})
         ' Keep the current action and coordinates visible even while the editor is scrolled.
@@ -703,7 +704,12 @@ Partial Friend NotInheritable Class MapNavigator
         _retriedFrom = Nothing
         _roadSteering = FarmRoadSteering.ForRoute(character, mapName, path)
         _roadSteering?.UseSharedDetours(IO.Path.GetDirectoryName(_file))
+        _roadSteering?.UseCameraHistory(New FarmCameraHistory(IO.Path.GetDirectoryName(_file), character, mapName, path))
+        _obstacles = Nothing
+        If path IsNot Nothing AndAlso _roadSteering Is Nothing Then InitializeRecordedFarm(character, mapName, path)
         _arrivalSteering = Nothing
+        _arrivalObstacles = Nothing
+        _arrivalCamera = Nothing
         ResetFarmProgress()
         _transit = Nothing
         If _roadSteering IsNot Nothing AndAlso mapName = ShambalaRoute.MapName Then
@@ -750,7 +756,16 @@ Partial Friend NotInheritable Class MapNavigator
 
     Public Sub Halt(reason As String)
         ResetFarmProgress()
-        If _returnState.Phase <> RespawnPhase.AwaitArrival Then _arrivalSteering = Nothing
+        If _returnState.Phase <> RespawnPhase.AwaitArrival Then
+            _arrivalSteering = Nothing
+            _arrivalCamera = Nothing
+            _arrivalObstacles = Nothing
+            If reason = "" OrElse reason = "Navigation stopped." OrElse reason.Contains("stopped manually") Then
+                _farmDiagnostics = Nothing
+            Else
+                EndFarmDiagnostics(False, reason)
+            End If
+        End If
         _lastStatus = ""
         _captureStarted = 0
         _awaitingRecordingRespawn = False
@@ -788,6 +803,8 @@ Partial Friend NotInheritable Class MapNavigator
         _roadSteering = Nothing
         _transit = Nothing
         _groundSteering.ResetLeg()
+        _groundSteering.Camera = Nothing
+        _obstacles = Nothing
         _recordedLegOrigin = Nothing
         If _targets IsNot Nothing OrElse _draft IsNot Nothing OrElse reason <> "Navigation stopped." Then _notice.Text = reason
         _targets = Nothing
@@ -844,6 +861,9 @@ Partial Friend NotInheritable Class MapNavigator
             If Not ShouldPoll() OrElse generation <> _generation Then Return
             TrackRoutePosition(sample, Environment.TickCount64)
             _latestReading = sample
+            NoteFarmReading(sample)
+            sample.GameFrame = Nothing
+            If _groundSteering.Camera IsNot Nothing Then _farmPace.Frame(sample.CapturedAt)
             If Not sample.HudPanel.IsEmpty Then _lastMapHud = sample.HudPanel
             _readoutArea = sample.ReadoutArea
             _mapPanelDetected = sample.MapPanelVisible
@@ -947,7 +967,8 @@ Partial Friend NotInheritable Class MapNavigator
                 If Not IsDisposed AndAlso Not Disposing Then _timer.Stop()
                 ReleaseCapture()
             Else
-                Dim onRoad = _roadSteering IsNot Nothing AndAlso _targets IsNot Nothing AndAlso Not WaitingForWaypoint
+                Dim onRoad = (_roadSteering IsNot Nothing OrElse _groundSteering.Camera IsNot Nothing) AndAlso
+                    _targets IsNot Nothing AndAlso Not WaitingForWaypoint
                 Dim checkingRoadSpawn = _returnState.Phase = RespawnPhase.AwaitSpawn AndAlso
                     Not String.IsNullOrEmpty(_latestReading?.Character) AndAlso
                     FarmRoadSteering.IsRoad(_latestReading.MapName, _returnPlan.ForMap(_latestReading.MapName))
@@ -1035,7 +1056,8 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         If _transit IsNot Nothing AndAlso Await HandleShambalaPortal(sample, current, now) Then Return
         Dim continuing As Boolean = False
-        Dim settleMs = If(_roadSteering Is Nothing, 500, 230)
+        Dim guided = _groundSteering.Camera IsNot Nothing
+        Dim settleMs = If(guided, _farmPace.SettleMs, If(_roadSteering Is Nothing, 500, 230))
         If _stepFrom.HasValue Then
             Dim stepDistance = Distance(current, _stepFrom.Value)
             If stepDistance > MaxFarmStep Then
@@ -1046,7 +1068,7 @@ Partial Friend NotInheritable Class MapNavigator
             continuing = _roadSteering IsNot Nothing AndAlso _roadSteering.CanContinueMoving(_stepFrom.Value, current, elapsed) AndAlso
                 ReadyForRoadStep(sample, current)
             If Not continuing Then
-                If elapsed < If(_roadSteering Is Nothing, 900, 400) OrElse (now - _stillSince < settleMs AndAlso elapsed < 6000) Then
+                If elapsed < If(guided, _farmPace.MinimumMs, If(_roadSteering Is Nothing, 900, 400)) OrElse (now - _stillSince < settleMs AndAlso elapsed < 6000) Then
                     ReportStepWait(current, elapsed)
                     Return
                 End If
@@ -1058,7 +1080,7 @@ Partial Friend NotInheritable Class MapNavigator
                     HoldBlockedWaypoint("Movement did not settle after the last step.", now)
                     Return
                 End If
-                If current = _stepFrom.Value AndAlso elapsed < If(_roadSteering IsNot Nothing, 950, 1800) Then
+                If current = _stepFrom.Value AndAlso elapsed < If(guided, _farmPace.NoMoveMs, If(_roadSteering IsNot Nothing, 950, 1800)) Then
                     ReportStepWait(current, elapsed)
                     Return
                 End If
@@ -1068,6 +1090,10 @@ Partial Friend NotInheritable Class MapNavigator
             Else
                 groundStepFrom = _stepFrom
                 _groundSteering.Observe(_stepFrom.Value, current)
+                If guided Then
+                    _farmPace.Landed(stepDistance, elapsed)
+                    _obstacles.Observe(_stepFrom.Value, current)
+                End If
             End If
             _stepFrom = Nothing
         End If
@@ -1082,8 +1108,9 @@ Partial Friend NotInheritable Class MapNavigator
                 WaitForRecordedGap(sample, current, target, now) Then Return
             If (_targets.Count = 1 OrElse LastRoadBend()) AndAlso AtWalkDestination(current) Then
                 If _returnState.Phase = RespawnPhase.Walking Then
-                    _arrivalSteering = _roadSteering
-                    _returnState.Arrived(now)
+                    AwaitFarmArrival(now)
+                Else
+                    EndFarmDiagnostics(True, "Manual walk reached the farm")
                 End If
                 Halt($"Arrived at {current.X} / {current.Y}.")
                 Return
@@ -1092,9 +1119,14 @@ Partial Friend NotInheritable Class MapNavigator
             If Distance(current, target) > WaypointRadius() Then
                 If _roadSteering IsNot Nothing Then
                     If Not _roadSteering.Passed(current, target) Then Exit Do
-                ElseIf Not groundStepFrom.HasValue OrElse Not MapGroundSteering.PassedRoutePoint(
-                    groundStepFrom.Value, current, _recordedLegOrigin, target, _targets.ElementAt(1), ArrivalRadius) Then
-                    Exit Do
+                Else
+                    If Not groundStepFrom.HasValue Then Exit Do
+                    Dim previous = groundStepFrom.Value, following = _targets.ElementAt(1)
+                    Dim beyond As MapPoint? = Nothing
+                    If guided AndAlso _targets.Count > 2 Then beyond = _targets.ElementAt(2)
+                    Dim joined = guided AndAlso FarmCameraGuide.Passed(previous, current, _recordedLegOrigin, target, following, beyond)
+                    If Not joined AndAlso Not MapGroundSteering.PassedRoutePoint(
+                        previous, current, _recordedLegOrigin, target, following, ArrivalRadius) Then Exit Do
                 End If
             End If
             ' One measured crossing cannot count again for a later breadcrumb on a backtrack.
@@ -1112,6 +1144,8 @@ Partial Friend NotInheritable Class MapNavigator
         Dim length = Distance(current, target)
         ' The verified spawn approach is not a recorded gap. Keep the usual
         ' 30-unit leg limit and 10-unit probe allowance everywhere else.
+        If guided AndAlso TrySwitchFarmAlternative(current, sample, now) Then Return
+        If guided AndAlso RestartStalledFarm(current, sample, now) Then Return
         Dim limit = 30
         If _walkingFarm IsNot Nothing AndAlso _joinTarget.Equals(target) Then limit = FarmRouteJoin.Radius
         If _roadSteering Is Nothing AndAlso length > limit AndAlso (Not _groundSteering.Tracking(target) OrElse length > limit + 10) Then
@@ -1153,6 +1187,10 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         If _groundSteering.FarmAttemptsExhausted Then
             RejoinAfterStall(current, sample, now)
+            Return
+        End If
+        If guided Then
+            Await AdvanceRecordedFarm(sample, current, target, now, hudCover)
             Return
         End If
         If _groundAfterDrag Is Nothing AndAlso sample IsNot Nothing AndAlso Not mapCover.IsEmpty Then
@@ -1285,6 +1323,9 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Function ReadyForRoadStep(sample As NavigationReading, current As MapPoint) As Boolean
+        If _groundSteering.Camera IsNot Nothing Then
+            Return ReadyForRouteDrag(sample, current, _playbackOwner) AndAlso sample.Portal = PortalView.None
+        End If
         Return _roadSteering IsNot Nothing AndAlso ReadyForRouteDrag(sample, current, _roadSteering.Owner) AndAlso
             sample.MapName = _roadSteering.MapName
     End Function
@@ -1438,6 +1479,13 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         _stepFrom = current
         If _roadSteering Is Nothing Then _groundSteering.Sent(groundClick)
+        If _groundSteering.Camera IsNot Nothing Then
+            Dim guide = _groundSteering.Camera, predicted = guide.Predict(current, groundClick)
+            _farmPace.Sent(If(predicted.HasValue, Distance(current, predicted.Value), 5.0))
+            NoteFarmClick(current, groundClick, now, predicted, guide.Angle, If(guide.Angle.HasValue, guide.Scale, CType(Nothing, Double?)))
+        ElseIf _roadSteering IsNot Nothing Then
+            NoteFarmClick(current, groundClick, now, _roadSteering.Predict(current, groundClick), _roadSteering.LiveAngle, _roadSteering.LiveScale)
+        End If
         _stepAt = now
         RouteStatus(_lastMovement & " Click sent. Checking movement.")
     End Function

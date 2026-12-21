@@ -56,6 +56,9 @@ Friend Class PromptPattern
 End Class
 
 Friend Class ReturnMap
+    ' A live alternate walk is never written back as the primary map.
+    Friend Property AlternativeSlot As Integer = 1
+    Friend Property PrimaryRoute As ReturnMap
     Friend Const DefaultSpawnRadius As Integer = 60
     Friend Const DefaultFarmRadius As Integer = 7
     Public Property Landmark As PromptPattern

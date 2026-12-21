@@ -48,6 +48,28 @@ Partial Friend MustInherit Class FarmRoadSteering
     Private _selected As MapPoint?
     Private _cameraAngle As Double?
     Private _cameraScale As Double = 1
+    Private Const CloseScale As Double = 0.52
+    Private _confirmedSteps As FarmCameraGuide
+
+    Friend Sub UseCameraHistory(history As FarmCameraHistory)
+        _confirmedSteps = New FarmCameraGuide(history)
+    End Sub
+
+    Friend ReadOnly Property LiveAngle As Double?
+        Get
+            Return _cameraAngle
+        End Get
+    End Property
+
+    Friend ReadOnly Property LiveScale As Double?
+        Get
+            Return If(_cameraAngle.HasValue, _cameraScale, CType(Nothing, Double?))
+        End Get
+    End Property
+
+    Friend Function Predict(current As MapPoint, click As MapPoint) As MapPoint?
+        Return FarmProjection.Landing(current, click, _cameraAngle, _cameraScale)
+    End Function
     Private _alternateAngle As Double?
     Private _minimumScale As Double?
     Private _probeLength As Double
@@ -260,26 +282,40 @@ Partial Friend MustInherit Class FarmRoadSteering
         If Not _selected.HasValue Then Return
         Dim west = previous.X - current.X, lateral = current.Y - previous.Y
         Dim distance = Math.Sqrt(west * west + lateral * lateral)
-        Dim dx = _selected.Value.X - FarmGround.Feet.X, dy = _selected.Value.Y - FarmGround.Feet.Y
         ' Invert the reference projection in Ground. Comparing directions
         ' also works partway through a long stride, before its endpoint.
-        Dim aimWest = (2 * dx + 19 * dy) / 374.75
-        Dim aimLateral = (19.5 * dx - 2.125 * dy) / 374.75
+        Dim axes = FarmProjection.Axes(_selected.Value)
+        Dim aimWest = axes.West, aimLateral = axes.Side
         Dim expected = Math.Sqrt(aimWest * aimWest + aimLateral * aimLateral)
         Dim shortProbe = _minimumScale.HasValue AndAlso Not CameraMeasured AndAlso expected <= _probeLength
         ' A four-unit recovery probe can round down to a 2-by-2 displacement
         ' at a closer zoom. Learn its direction before probing farther away.
         Dim minimum = If(ReturningToRoad AndAlso Not CameraMeasured, 2.0, If(shortProbe, _probeTravel, 3.0))
-        If distance < minimum OrElse distance < expected * 0.45 OrElse distance > expected * 1.65 Then Return
+        If distance < minimum OrElse expected < 1 Then Return
+        Dim ratio = distance / expected
+        ' A settled, sufficiently long probe can still travel only a third of
+        ' its projected distance at close zoom. Never infer this from a partial
+        ' movement or replace a normal calibration on a single short slide.
+        Dim closeView = If(CameraMeasured, _cameraScale <= CloseScale AndAlso ratio < 0.65, ratio <= CloseScale)
+        If ratio > 1.65 OrElse ratio < FarmCameraGuide.MinimumScale OrElse
+            (ratio < 0.45 AndAlso Not closeView) OrElse (closeView AndAlso (moving OrElse distance <= 3)) Then Return
         Dim measured = Math.Atan2(aimWest * lateral - aimLateral * west, aimWest * west + aimLateral * lateral)
+        If Not moving AndAlso Not Recovering AndAlso distance > 3 AndAlso expected >= 4 AndAlso
+            (closeView OrElse (ratio >= 0.75 AndAlso ratio <= 1.45)) Then
+            _confirmedSteps?.Observe(previous, current, _selected.Value)
+        End If
         ' A moving sample or a wall slide gives a direction, not a full stride.
-        If _minimumScale.HasValue AndAlso Not moving AndAlso expected >= 3 AndAlso
+        If (_minimumScale.HasValue OrElse closeView) AndAlso Not moving AndAlso expected >= 3 AndAlso
             (Not _cameraAngle.HasValue OrElse Math.Abs(Math.IEEERemainder(measured - _cameraAngle.Value, 2 * Math.PI)) < 0.32) Then
-            Dim scale = Math.Clamp(distance / expected, _minimumScale.Value, 1.45)
+            Dim scale = If(closeView, Math.Min(ratio, CloseScale), Math.Clamp(ratio, _minimumScale.GetValueOrDefault(0.75), 1.45))
             _cameraScale = If(_cameraAngle.HasValue, (_cameraScale + scale) / 2, scale)
         End If
         If Not _cameraAngle.HasValue Then
             _cameraAngle = measured
+            If _confirmedSteps IsNot Nothing AndAlso _confirmedSteps.Angle.HasValue Then
+                _cameraScale = If(closeView, Math.Clamp(_confirmedSteps.Scale, FarmCameraGuide.MinimumScale, CloseScale),
+                                  Math.Clamp(_confirmedSteps.Scale, _minimumScale.GetValueOrDefault(0.75), 1.45))
+            End If
         Else
             ' Avoid learning a wall slide as a camera turn. Smooth tile rounding.
             Dim errorAngle = Math.IEEERemainder(measured - _cameraAngle.Value, 2 * Math.PI)
@@ -289,6 +325,8 @@ Partial Friend MustInherit Class FarmRoadSteering
             ElseIf _alternateAngle.HasValue AndAlso Math.Abs(Math.IEEERemainder(measured - _alternateAngle.Value, 2 * Math.PI)) < 0.32 Then
                 ' Two independent displacements agree that the view has rotated.
                 _cameraAngle = measured
+                _cameraScale = If(closeView, Math.Min(ratio, CloseScale), 1.0)
+                _confirmedSteps?.ResetView()
                 _alternateAngle = Nothing
             Else
                 _alternateAngle = measured
@@ -312,7 +350,12 @@ Partial Friend MustInherit Class FarmRoadSteering
             _backstep = New MapPoint(2 * FarmGround.Feet.X - _selected.Value.X, 2 * FarmGround.Feet.Y - _selected.Value.Y)
         End If
         ObserveRecovery(previous, current, moving, measuredBefore)
-        If remaining < _best AndAlso Not _cycling Then
+        ' A pair of close-view calibration probes may carry the character
+        ' away from spawn. Judge the first steered move from the actual
+        ' landing, without spending the obstacle budget on calibration.
+        Dim calibrated = Not measuredBefore AndAlso CameraMeasured AndAlso _cameraScale <= CloseScale AndAlso
+            _stepsWithoutProgress = 0 AndAlso Not ReturningToRoad
+        If (remaining < _best OrElse calibrated) AndAlso Not _cycling Then
             _best = remaining
             _stepsWithoutProgress = 0
             _stalls = 0
@@ -347,16 +390,25 @@ Partial Friend MustInherit Class FarmRoadSteering
         _stalls = 0
         _tried.Clear()
         _cameraAngle = Nothing
+        _confirmedSteps?.ResetView()
         _cameraScale = 1
         _alternateAngle = Nothing
     End Sub
 
     ' Rotate the desired world displacement into this respawn's camera.
     Protected Function Ground(west As Integer, lateral As Integer) As MapPoint
-        Dim angle = _cameraAngle.GetValueOrDefault()
-        Dim ahead = (west * Math.Cos(angle) + lateral * Math.Sin(angle)) / _cameraScale
-        Dim across = (lateral * Math.Cos(angle) - west * Math.Sin(angle)) / _cameraScale
-        Return New MapPoint(FarmGround.Feet.X + CInt(2.125 * ahead + 19 * across), FarmGround.Feet.Y + CInt(19.5 * ahead - 2 * across))
+        Dim pixel = FarmProjection.Ground(west, lateral, _cameraAngle.GetValueOrDefault(), _cameraScale)
+        If _cameraScale > CloseScale OrElse FarmGround.Clear(pixel) Then Return pixel
+        ' Shorten an off-screen stride along the same bearing. Without this,
+        ' a perfectly good forward choice is dropped in favor of a side step.
+        Dim distance = RespawnPlan.Distance(pixel, FarmGround.Feet)
+        For reach = 300 To FarmGround.MinimumClearance Step -10
+            If reach >= distance Then Continue For
+            Dim scale = _cameraScale * distance / reach
+            Dim shorter = FarmProjection.Ground(west, lateral, _cameraAngle.GetValueOrDefault(), scale)
+            If FarmGround.Clear(shorter) Then Return shorter
+        Next
+        Return pixel
     End Function
 
     Protected Overridable Function ApproachTarget(current As MapPoint) As MapPoint?
@@ -409,6 +461,12 @@ Partial Friend MustInherit Class FarmRoadSteering
         Dim behindHud, behindNotice, behindMap, tried As Boolean
         AddApproach(choices, current, mapPanel, hud, canExpose)
         AddRecoveryChoices(choices, current)
+        If Not CameraMeasured AndAlso _shortStep Then
+            ' A probe that moved only one to three tiles is inconclusive.
+            ' Use wider ground once before trying the ordinary alternatives.
+            choices.Insert(0, (New MapPoint(379, 397), CameraProbe))
+            choices.Insert(1, (New MapPoint(645, 397), CameraProbe))
+        End If
         For Each candidate In choices
             Dim click = candidate.Click
             If candidate.Action = CameraProbe OrElse RespawnPlan.Distance(click, FarmGround.Feet) < FarmGround.MinimumClearance Then
@@ -434,6 +492,9 @@ Partial Friend MustInherit Class FarmRoadSteering
                     _stepStatus = $"{reason} (retry {_stepsWithoutProgress}). {candidate.Action}"
                 End If
                 If _cycling AndAlso Not _shortStep Then _stepStatus = "Repeated route positions. " & _stepStatus
+                If ReturningToRoad AndAlso Not candidate.Action.StartsWith("Off road", StringComparison.Ordinal) Then
+                    _stepStatus = $"Off road. Returning to {_rejoin.Value.X} / {_rejoin.Value.Y}. " & _stepStatus
+                End If
                 Return click
             End If
         Next

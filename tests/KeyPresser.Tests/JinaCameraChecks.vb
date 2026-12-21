@@ -14,6 +14,50 @@ Friend Module JinaCameraChecks
         Next
         CheckWallRecovery(check)
         CheckOffRoadRecovery(check)
+        CheckCloseViews(check, RespawnPlan.JinaMap, JinaRoute.Create())
+        CheckCloseViews(check, RespawnPlan.BuiltInMap, MandaraRoute.Create())
+        CheckCloseViews(check, ShambalaRoute.MapName, ShambalaRoute.Create())
+        CheckCloseTurn(check)
+    End Sub
+
+    Private Sub CheckCloseTurn(check As Action(Of Boolean, String))
+        Dim steering = NewSteering()
+        Dim current As New Point(335, 821)
+        For Each angle In {0.0, Math.PI / 2, Math.PI / 2}
+            Dim click = steering.Choose(current, Panel, canExpose:=True)
+            If Not click.HasValue Then Exit For
+            Dim nextPoint = Landing(current, click.Value, angle, 0.42)
+            steering.Observe(current, nextPoint)
+            current = nextPoint
+        Next
+        check(Math.Abs(steering.LiveAngle.GetValueOrDefault() - Math.PI / 2) < 0.22 AndAlso
+              Math.Abs(steering.LiveScale.GetValueOrDefault() - 0.42) < 0.08,
+              "Two agreeing steps after a camera turn retain close zoom on an included road")
+    End Sub
+
+    Private Sub CheckCloseViews(check As Action(Of Boolean, String), name As String, path As ReturnMap)
+        Dim points = path.WalkingWaypoints()
+        For Each scale In {0.3, 0.36, 0.42, 0.5}
+            For degrees = 0 To 345 Step 15
+                Dim steering = FarmRoadSteering.ForRoute("ScoutOne", name, path)
+                Dim current = points.First()
+                steering.SetLeg(current, points(1))
+                For stepNumber = 1 To 14
+                    Dim click = steering.Choose(current, Panel, canExpose:=True)
+                    If Not click.HasValue OrElse Not FarmGround.Clear(click.Value) Then Exit For
+                    Dim nextPoint = Landing(current, click.Value, degrees * Math.PI / 180, scale)
+                    steering.Observe(current, nextPoint)
+                    current = nextPoint
+                    If RespawnPlan.Distance(current, points(1)) <= 1.5 OrElse steering.Passed(current, points(1)) Then Exit For
+                Next
+                If Not steering.LiveAngle.HasValue OrElse
+                    (RespawnPlan.Distance(current, points(1)) > 1.5 AndAlso Not steering.Passed(current, points(1))) Then
+                    check(False, $"{name} close view failed at {degrees} degrees, scale {scale}, last {current} targeting {points(1)}. {steering.StepStatus}")
+                    Return
+                End If
+            Next
+        Next
+        check(True, $"{name} calibrates and reaches its first waypoint across 24 directions at four close camera scales")
     End Sub
 
     Private Sub CheckOffRoadRecovery(check As Action(Of Boolean, String))

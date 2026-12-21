@@ -4,6 +4,7 @@ Partial Friend MustInherit Class FarmRoadSteering
     Private _recoveryStage As Integer
     Private _cycling As Boolean
     Private Const SharedDetourAction As String = "Taking a previously verified detour"
+    Protected Const StraightAhead As String = "Aiming farther along the road"
     Private _usingDetour, _suggestion As RoadDetour
     Private _madeProgress As Boolean
     Private _bestDistance As Double = Double.PositiveInfinity
@@ -40,7 +41,7 @@ Partial Friend MustInherit Class FarmRoadSteering
 
     Friend Sub ApplyRecoveryStage(seconds As Integer, current As MapPoint)
         If seconds = _recoveryStage Then Return
-        Dim recalibrate = seconds >= 20 AndAlso _recoveryStage < 20
+        Dim recalibrate = seconds >= 15 AndAlso _recoveryStage < 15
         _recoveryStage = seconds
         _stageOrigin = current
         If seconds = 0 Then
@@ -49,11 +50,12 @@ Partial Friend MustInherit Class FarmRoadSteering
             ' Invalidate the old camera transform once, keeping the obstruction
             ' and failed bearings until the new camera produces displacement.
             _cameraAngle = Nothing
+            _confirmedSteps?.ResetView()
             _cameraScale = 1
             _alternateAngle = Nothing
             _backstep = Nothing
         End If
-        If seconds >= 30 AndAlso ReturningToRoad Then
+        If seconds >= 25 AndAlso ReturningToRoad Then
             Dim nearest = ClosestGround(current)
             If nearest.HasValue Then _rejoin = nearest
         End If
@@ -69,6 +71,7 @@ Partial Friend MustInherit Class FarmRoadSteering
     End Sub
 
     Friend Sub ConfirmArrival()
+        _confirmedSteps?.ConfirmArrival()
         If _detours Is Nothing OrElse _verified.Count = 0 Then Return
         _detours.Update(_verified)
         _verified.Clear()
@@ -91,7 +94,7 @@ Partial Friend MustInherit Class FarmRoadSteering
         _cycling = previous <> current AndAlso _recent.Contains(current)
         If previous <> current Then
             _recent.Enqueue(previous)
-            If _recent.Count > 8 Then _recent.Dequeue()
+            If _recent.Count > 15 Then _recent.Dequeue()
         End If
         Dim before = RespawnPlan.Distance(previous, LegTarget)
         Dim after = RespawnPlan.Distance(current, LegTarget)
@@ -159,7 +162,7 @@ Partial Friend MustInherit Class FarmRoadSteering
     End Property
 
     Private Function RecentlyBlocked(current As MapPoint, click As MapPoint) As Boolean
-        If Not _cycling AndAlso _recoveryStage < 5 Then Return False
+        If Not _cycling AndAlso _recoveryStage < 3 Then Return False
         ' The camera may have moved a few pixels. Reject that same short
         ' bearing near the same obstruction, even across a sweep reset.
         Return _failed.Any(Function(f) _attempt - f.Attempt <= 14 AndAlso RespawnPlan.Distance(current, f.Origin) <= 1.5 AndAlso
@@ -169,11 +172,11 @@ Partial Friend MustInherit Class FarmRoadSteering
     Private Sub AddRecoveryChoices(choices As List(Of (Click As MapPoint, Action As String)), current As MapPoint)
         _attempt += 1
         _suggestion = Nothing
-        If Not _obstruction.HasValue AndAlso Not _cycling AndAlso _recoveryStage < 5 Then Return
+        If Not _obstruction.HasValue AndAlso Not _cycling AndAlso _recoveryStage < 3 Then Return
         Dim closest = ClosestGround(current)
         If Not closest.HasValue OrElse RejoinLimit() <= 0 Then Return
         If Not CameraMeasured Then
-            If _recoveryStage >= 20 Then
+            If _recoveryStage >= 15 Then
                 For i = 0 To 7
                     Dim angle = i * Math.PI / 4 + _round * Math.PI / 12
                     choices.Insert(i, (Ground(CInt(4 * Math.Cos(angle)), CInt(4 * Math.Sin(angle))), CameraProbe))
@@ -190,7 +193,8 @@ Partial Friend MustInherit Class FarmRoadSteering
                 extra.Add((Ground(current.X - _suggestion.Via.X, _suggestion.Via.Y - current.Y), SharedDetourAction))
             End If
         End If
-        If _cycling OrElse _recoveryStage >= 5 Then
+        Dim straight = _shortStep AndAlso choices.Count > 0 AndAlso choices(0).Action = StraightAhead
+        If (_cycling AndAlso Not straight) OrElse _recoveryStage >= 3 Then
             Dim side = If((_failed.Count + _round) Mod 2 = 0, 1, -1)
             Dim goal = If(ReturningToRoad, closest.Value, LegTarget)
             Dim aim = Math.Atan2(goal.Y - current.Y, current.X - goal.X)
@@ -198,7 +202,7 @@ Partial Friend MustInherit Class FarmRoadSteering
                 Dim safe = _lastSafe.Value, scale = Math.Min(1.0, 5 / RespawnPlan.Distance(current, safe))
                 extra.Add((Ground(CInt((current.X - safe.X) * scale), CInt((safe.Y - current.Y) * scale)), "Returning to last safe ground"))
             End If
-            If _recoveryStage >= 30 Then
+            If _recoveryStage >= 25 Then
                 ' A nearby point on the pending continuous segment can be
                 ' reachable even if the first projection was occupied.
                 Dim remaining = RespawnPlan.Distance(current, LegTarget)
@@ -214,7 +218,8 @@ Partial Friend MustInherit Class FarmRoadSteering
                 Next
             End If
             Dim back = _recoveryStage >= 10 AndAlso RespawnPlan.Distance(_stageOrigin, current) < 2
-            For Each degrees In If(back, {145, -145, 65, -65}, {45, -45, 25, -25, 70, -70})
+            Dim angles = If(_recoveryStage >= 3 AndAlso _recoveryStage < 6, {20, -20}, {45, -45, 25, -25, 70, -70})
+            For Each degrees In If(back, {145, -145, 65, -65}, angles)
                 Dim angle = aim + side * degrees * Math.PI / 180
                 Dim west = CInt(4 * Math.Cos(angle)), lateral = CInt(4 * Math.Sin(angle))
                 Dim nextPoint As New MapPoint(current.X - west, current.Y + lateral)

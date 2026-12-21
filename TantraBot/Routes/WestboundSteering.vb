@@ -139,13 +139,22 @@ Friend MustInherit Class WestboundSteering
         Dim side = If(current.Y >= center, -1, 1) * If(_round Mod 2 = 0, 1, -1)
         Dim width = RecoveryLaneWidth(current.X)
         Dim rejoin = If(remainingX <= 10, Farm.Y, center) - current.Y
-        ' Stretch a short step only on a straight, calibrated section with
-        ' room before the next turn. Keep the original aim for bridge edges.
-        If _shortStep AndAlso CameraMeasured AndAlso Not _followSide AndAlso Not _bypassUntilX.HasValue AndAlso
-            Not InTownApproach(current) AndAlso current.X - LegTarget.X >= 12 AndAlso Math.Abs(rejoin) <= 2 AndAlso
-            width > 2 AndAlso RecoveryLaneWidth(current.X - 10) > 2 AndAlso
-            Math.Abs(RoadY(current.X - 10) - center) <= 1 Then
-            choices.Add((Ground(10, RoadY(current.X - 10) - current.Y), "Aiming farther along the road"))
+        ' Only extend through a clear, wide lane with room before the next bend.
+        If CameraMeasured AndAlso Not _bypassUntilX.HasValue AndAlso Not InTownApproach(current) AndAlso
+            (Not Recovering OrElse _shortStep) AndAlso _stalls <= 2 AndAlso remainingX >= 20 AndAlso
+            Math.Abs(rejoin) <= 2 AndAlso width > 2 Then
+            Dim limit = Math.Min(12, current.X - LegTarget.X - 2)
+            For offset = 1 To limit
+                Dim x = current.X - offset
+                If RecoveryLaneWidth(x) <= 2 OrElse Math.Abs(RoadY(x) - center) > 1 OrElse Math.Abs(RoadY(x) - current.Y) > 2 Then
+                    limit = offset - 1
+                    Exit For
+                End If
+            Next
+            For stride = limit To 10 Step -1
+                choices.Add((Ground(stride, 0), StraightAhead))
+            Next
+            If limit >= 10 Then choices.Add((Ground(10, RoadY(current.X - 10) - current.Y), StraightAhead))
         End If
         If Math.Abs(rejoin) >= 5 AndAlso (Not _bypassUntilX.HasValue OrElse Math.Abs(rejoin) > 9) Then
             ' Return to the road before traveling farther along the wrong side

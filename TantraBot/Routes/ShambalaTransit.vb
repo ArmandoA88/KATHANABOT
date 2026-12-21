@@ -99,6 +99,7 @@ Partial Friend NotInheritable Class MapNavigator
         Dim approach = _roadSteering
         _roadSteering = FarmRoadSteering.ForRoute(_transit.Owner, ShambalaRoute.MapName, _transit.Path)
         _roadSteering?.UseSharedDetours(IO.Path.GetDirectoryName(_file), approach)
+        _roadSteering?.UseCameraHistory(New FarmCameraHistory(IO.Path.GetDirectoryName(_file), _transit.Owner, ShambalaRoute.MapName, _transit.Path))
         ResetFarmProgress()
         _transit = Nothing
         RouteStatus("Shambala landing confirmed. Following the river to 132 / 325.")

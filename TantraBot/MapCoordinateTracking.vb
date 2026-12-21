@@ -37,6 +37,19 @@ Partial Friend NotInheritable Class MapNavigator
         Return True
     End Function
 
+    ' Only a confirmed, unobstructed toolbar can authorize an automatic
+    ' resize. Ambiguous frames, open panels and portals stay on hold.
+    Private Function UnreadableFarmMap(sample As NavigationReading) As Boolean
+        Return _walkingFarm IsNot Nothing AndAlso _farmProgress.StalledSeconds >= 3 AndAlso
+            _targets IsNot Nothing AndAlso _targets.Count > 0 AndAlso Not WaitingForWaypoint AndAlso
+            Not sample.Position.HasValue AndAlso Not sample.DisplayPosition.HasValue AndAlso
+            sample.Character = _playbackOwner AndAlso sample.CanRequestMap AndAlso sample.Prompt.Equals(False) AndAlso
+            Not sample.OrdinaryDeathPrompt AndAlso sample.Hp.GetValueOrDefault() > 0 AndAlso
+            sample.Inventory.IsEmpty AndAlso sample.ExtraInventory.IsEmpty AndAlso sample.SkillPanel.IsEmpty AndAlso
+            ClearExpandedPanel(sample) AndAlso Not OnTimedPortalApproach(_targets.Peek()) AndAlso
+            (sample.MapName = "" OrElse sample.MapName = _playbackMap)
+    End Function
+
     ' An expanded panel over chat can lose X/Y mid-step. M cycles expanded ->
     ' hidden -> compact. The normal layout checks handle the second M and
     ' restore the expanded map if the compact reading cannot be verified.
@@ -59,7 +72,7 @@ Partial Friend NotInheritable Class MapNavigator
             _inventoryRequestedAt.HasValue OrElse _coveredStep IsNot Nothing OrElse _modifierPressed() Then Return False
 
         Dim overChat = sample.CoordinateStrip.IntersectsWith(ChatArea)
-        If Not overChat AndAlso (previous Is Nothing OrElse previous.MapPanel <> sample.MapPanel OrElse
+        If Not overChat AndAlso Not UnreadableFarmMap(sample) AndAlso (previous Is Nothing OrElse previous.MapPanel <> sample.MapPanel OrElse
             Not sample.Position.HasValue OrElse Not sample.Position.Equals(previous.Position)) Then Return False
         Dim walking = _targets IsNot Nothing AndAlso _targets.Count > 0 AndAlso Not WaitingForWaypoint
         If walking Then
@@ -81,7 +94,7 @@ Partial Friend NotInheritable Class MapNavigator
         If previous Is Nothing OrElse previous.MapPanel <> sample.MapPanel OrElse previous.Character <> sample.Character OrElse
             previous.Position.HasValue <> sample.Position.HasValue OrElse sample.CapturedAt <= previous.CapturedAt OrElse
             sample.CapturedAt - previous.CapturedAt > FreshFarmSampleMs Then
-            RouteStatus("Checking the map position above chat (1/2) before resizing.")
+            RouteStatus("Checking the map position (1/2) before resizing.")
             Return True
         End If
 
@@ -101,23 +114,24 @@ Partial Friend NotInheritable Class MapNavigator
         _mapRequestedAt = now
         _sentFromLayout = GameMapLayout.Expanded
         _mapPressesWithoutChange = 1
-        RouteStatus("Resizing the map with M to read coordinates above chat.")
+        RouteStatus("Resizing the map with M to recover the coordinates.")
         Return True
     End Function
 
     Private Async Function MoveMapOffChat(sample As NavigationReading) As Task
         Dim grip As New MapPoint(sample.MapPanel.Left + 92, sample.MapPanel.Top + 7)
         Dim dock As New Rectangle(GameSize.Width - sample.MapPanel.Width, 0, sample.MapPanel.Width, sample.MapPanel.Height)
+        If dock.Location = sample.MapPanel.Location Then dock.X -= 80
         Dim finish As New MapPoint(dock.Left + 92, 7)
         If Not ReferenceEquals(sample, _latestReading) OrElse Not ClearExpandedPanel(sample) OrElse
-            Not sample.CoordinateStrip.IntersectsWith(ChatArea) OrElse
+            (Not sample.CoordinateStrip.IntersectsWith(ChatArea) AndAlso Not UnreadableFarmMap(sample)) OrElse
             sample.HudPanel.Contains(grip) OrElse PanelCoversGround(sample, grip) OrElse
             sample.HudPanel.IntersectsWith(dock) OrElse sample.Inventory.Contains(finish) OrElse
             Environment.TickCount64 - sample.CapturedAt > FreshFarmSampleMs OrElse Not CanDragMap() Then
             RouteStatus("Cannot move the map safely. Move the X/Y readout away from chat and other panels.")
             Return
         End If
-        RouteStatus("Moving the map away from chat to verify X/Y.")
+        RouteStatus("Moving the map to verify X/Y.")
         Await DragMapHeader(grip, finish)
     End Function
 

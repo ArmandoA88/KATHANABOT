@@ -6,7 +6,7 @@ Imports MapPoint = System.Drawing.Point
 Partial Friend NotInheritable Class FarmRouteStore
     ' A workspace has one route per map. Only the landmark, path and
     ' arrival areas travel between characters. Never store a live identity.
-    Friend NotInheritable Class SharedRoutes
+    Partial Friend NotInheritable Class SharedRoutes
         Private ReadOnly _folder As String
         Private ReadOnly _maps As New Dictionary(Of String, ReturnMap)(StringComparer.OrdinalIgnoreCase)
         Friend Event Changed(source As FarmRouteStore, name As String)
