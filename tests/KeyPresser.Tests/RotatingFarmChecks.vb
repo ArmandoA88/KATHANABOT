@@ -8,6 +8,7 @@ Friend Module RotatingFarmChecks
     Friend Sub Run(check As Action(Of Boolean, String))
         ProbeChecks(check)
         LiveStepChecks(check)
+        StalledReturnChecks(check)
         Dim road = {Spawn, New Point(360, 818), New Point(384, 818), New Point(408, 818),
                     New Point(432, 818), New Point(456, 818), New Point(480, 818), Farm}
         Dim bends = {Spawn, New Point(356, 818), New Point(356, 824), New Point(367, 824),
@@ -21,6 +22,51 @@ Friend Module RotatingFarmChecks
               Not FarmCameraGuide.Passed(before, after, Spawn, bends(1), Spawn) AndAlso
               Not FarmCameraGuide.Passed(before, after, Spawn, bends(1), Farm),
               "A straight-line shortcut cannot skip a turn, reversal or manual gap")
+    End Sub
+
+    Private Sub StalledReturnChecks(check As Action(Of Boolean, String))
+        Dim points = {Spawn, New Point(360, 818), New Point(381, 818), New Point(403, 818),
+                      New Point(428, 818), New Point(451, 818), New Point(474, 818), Farm}
+        Dim previous As New Point(377, 815), current As New Point(382, 816)
+        check(FarmCameraGuide.CrossedCount(previous, current, Nothing, points) = 3 AndAlso
+              FarmCameraGuide.ForwardRejoin(current, Nothing, points).Equals(New Point(390, 818)),
+              "Game 3 rejoins at 382/816 and retires stale 336, 360 and 381 on the same straight road")
+        check(FarmCameraGuide.CrossedCount(current, current, Nothing, points) = 0 AndAlso
+              FarmCameraGuide.CrossedCount(Spawn, current, Nothing, points) = 0 AndAlso
+              FarmCameraGuide.CrossedCount(New Point(386, 816), current, Nothing, points) = 0 AndAlso
+              FarmCameraGuide.CrossedCount(previous, New Point(382, 810), Nothing, points) = 0,
+              "Stationary readings, impossible jumps, reversals and wide misses cannot consume the queue")
+        check(FarmCameraGuide.CrossedCount(previous, current, Nothing, {Spawn, points(1), New Point(360, 810), points(2), points(3)}) = 0 AndAlso
+              FarmCameraGuide.CrossedCount(previous, current, Nothing, {Spawn, points(2), points(3)}) = 0 AndAlso
+              FarmCameraGuide.CrossedCount(previous, current, Nothing, {Spawn, points(1), Spawn, points(1), points(2), points(3)}) = 0,
+              "A long rejoin never jumps a corner, gap or reversal to reach a later matching segment")
+
+        Dim guide As New FarmCameraGuide()
+        guide.StartLeg(points(3), points(4))
+        guide.Observe(points(3), New Point(409, 818), FarmProjection.Ground(-6, 0, -Math.PI / 4, 0.4))
+        Dim here As New Point(409, 818)
+        Dim click = guide.Choose(here, points(4), points(5), Nothing).Value
+        guide.Observe(here, here, click)
+        Dim retry = guide.Choose(here, points(4), points(5), Nothing).Value
+        Dim landing = guide.Predict(here, retry).Value
+        check(click <> retry AndAlso landing.X > here.X AndAlso landing.Y = here.Y AndAlso
+              FarmCameraGuide.SimilarBearing(click, retry) AndAlso Not FarmCameraGuide.SimilarBearing(click, Nothing) AndAlso
+              Not FarmCameraGuide.SimilarBearing(click, FarmProjection.Ground(0, 5, -Math.PI / 4, 1)),
+              "Game 7 retries an ignored click on nearby ground without zigzagging or accepting a sideways map dodge")
+        Dim fence As New Point(426, 811)
+        guide.Observe(here, landing, retry)
+        Dim aim = guide.Choose(fence, points(4), points(5), Nothing).Value
+        Dim stepToRoad = guide.Predict(fence, aim).Value
+        check(stepToRoad.Y >= 815 AndAlso stepToRoad.X >= fence.X AndAlso stepToRoad.X <= 430,
+              "Game 4 corrects its seven-unit drift toward 428/818 before another long eastbound click")
+        Dim before = guide.Angle, scale = guide.Scale
+        Dim deflected As New Point(431, 811), approach As New Point(421, 820)
+        Dim east = FarmProjection.Ground(-6, 0, before.Value, scale)
+        guide.Observe(approach, deflected, east)
+        check(guide.Angle.Equals(before) AndAlso guide.Scale = scale,
+              "A single deflection of 42 degrees cannot more than double the measured zoom")
+        guide.Observe(deflected, New Point(441, 802), east)
+        check(guide.Scale > scale * 2, "Two consistent movements can still confirm a genuine scale change")
     End Sub
 
     Private Sub LiveStepChecks(check As Action(Of Boolean, String))

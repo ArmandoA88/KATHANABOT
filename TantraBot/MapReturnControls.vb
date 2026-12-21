@@ -49,6 +49,7 @@ Partial Friend NotInheritable Class MapNavigator
     Public ReadOnly Property RecoveryNotice As String
         Get
             If RecordingRespawnRoute Then Return RespawnRecordingNotice
+            If _loginSpawn IsNot Nothing Then Return _notice.Text
             Return _returnState.Notice
         End Get
     End Property
@@ -66,7 +67,7 @@ Partial Friend NotInheritable Class MapNavigator
 
     Public ReadOnly Property BlocksCombat As Boolean
         Get
-            Return RecordingRespawnRoute OrElse CheckpointNeedsOwner OrElse _returnState.Phase <> RespawnPhase.Monitoring
+            Return _loginSpawn IsNot Nothing OrElse RecordingRespawnRoute OrElse CheckpointNeedsOwner OrElse _returnState.Phase <> RespawnPhase.Monitoring
         End Get
     End Property
 
@@ -96,7 +97,7 @@ Partial Friend NotInheritable Class MapNavigator
 
     Private ReadOnly Property ReturnNeedsCoordinates As Boolean
         Get
-            Return (CheckingSpawn OrElse ReturningToFarm OrElse WaitingForWaypoint) AndAlso ReturnPolling()
+            Return (_loginSpawn IsNot Nothing OrElse CheckingSpawn OrElse ReturningToFarm OrElse WaitingForWaypoint) AndAlso ReturnPolling()
         End Get
     End Property
 
@@ -687,6 +688,8 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Async Function HandleReturn(sample As NavigationReading, now As Long) As Task
+        Dim loginReturn = _loginSpawn IsNot Nothing
+        If loginReturn AndAlso CheckingLoginSpawn(sample, now) Then Return
         If _interrupted() Then
             If BlocksCombat Then HaltReturn("Return interrupted by login or disconnect.")
             Return
@@ -776,7 +779,7 @@ Partial Friend NotInheritable Class MapNavigator
                 Else
                     RouteStatus($"Joining at {entry.Anchor.X} / {entry.Anchor.Y}. Preparing the camera for the return.")
                 End If
-                RaiseEvent LivingRespawnConfirmed(sample.Character)
+                If Not loginReturn Then RaiseEvent LivingRespawnConfirmed(sample.Character)
             Case RespawnAction.WaitForSavedSpawn
                 RaiseEvent LivingRespawnConfirmed(sample.Character)
             Case RespawnAction.RejoinRoute

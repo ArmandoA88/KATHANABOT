@@ -10,6 +10,7 @@ Friend NotInheritable Class FarmDiagnostics
     Friend Const ReportLimit As Integer = 48
     Private Shared ReadOnly Gate As New Object()
     Private Shared ReadOnly Options As New JsonSerializerOptions With {.IgnoreReadOnlyProperties = True, .WriteIndented = True}
+    Private Shared ReadOnly ReportName As New Text.RegularExpressions.Regex("\Awalk-[A-F0-9]{64}-[0-9]{21}-[a-f0-9]{32}\.json\z")
 
     Friend Class Observation
         Public Property ElapsedMs As Long
@@ -71,10 +72,14 @@ Friend NotInheritable Class FarmDiagnostics
         _folder = Path.Combine(games, "routes", "diagnostics")
         _map = map
         _route = route.ToArray()
-        _key = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(New With {.Map = map, .Route = _route})))
+        _key = RouteKey(map, _route)
         _owner = owner
         _started = started
     End Sub
+
+    Private Shared Function RouteKey(map As String, route As MapPoint()) As String
+        Return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(New With {.Map = map, .Route = route})))
+    End Function
 
     Private Sub Append(item As Observation)
         If _trace.Count >= TraceLimit Then _trace.Dequeue()
@@ -169,15 +174,65 @@ Friend NotInheritable Class FarmDiagnostics
         End Try
     End Sub
 
+    Private Shared Function ReadReport(file As FileInfo) As Report
+        Try
+            If Not ReportName.IsMatch(file.Name) OrElse file.Length > 1024 * 1024 OrElse
+                (file.Attributes And FileAttributes.ReparsePoint) <> 0 Then Return Nothing
+            Using stream = file.OpenRead()
+                Dim item = JsonSerializer.Deserialize(Of Report)(stream)
+                If item Is Nothing OrElse item.Walk = Guid.Empty OrElse Not KeyPresserSettings.IsCharacterName(item.Character) OrElse
+                    String.IsNullOrWhiteSpace(item.Map) OrElse item.Route Is Nothing OrElse item.Route.Length < 2 OrElse
+                    (item.Outcome <> "Arrived" AndAlso item.Outcome <> "Failed" AndAlso item.Outcome <> "Stalled") OrElse
+                    item.Trace Is Nothing OrElse item.Trace.Length > TraceLimit OrElse
+                    item.Trace.Any(Function(o) o Is Nothing OrElse o.Position.X < 0 OrElse o.Position.Y < 0 OrElse
+                                   o.Position.X > 9999 OrElse o.Position.Y > 9999) Then Return Nothing
+                If Not file.Name.StartsWith($"walk-{RouteKey(item.Map, item.Route)}-{item.RecordedUtc:yyyyMMddHHmmssfffffff}-",
+                                            StringComparison.Ordinal) Then Return Nothing
+                ' Only the sibling JPEG written with this report may be opened.
+                If item.Screenshot <> Path.ChangeExtension(file.Name, ".jpg") Then item.Screenshot = Nothing
+                Return item
+            End Using
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is JsonException OrElse TypeOf ex Is UnauthorizedAccessException
+            Return Nothing
+        End Try
+    End Function
+
+    Private Shared Sub DeleteDiagnostic(fileName As String)
+        Try
+            File.Delete(fileName)
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            Diagnostics.Debug.WriteLine(ex.Message)
+        End Try
+    End Sub
+
     Private Sub TrimArchive()
         Dim folder As New DirectoryInfo(_folder)
-        For Each reportFile In folder.EnumerateFiles("walk-*.json").OrderByDescending(Function(f) f.LastWriteTimeUtc).Skip(ReportLimit)
-            If Not Text.RegularExpressions.Regex.IsMatch(reportFile.Name, "^walk-[A-F0-9]{64}-[0-9]{21}-[a-f0-9]{32}\.json$") Then Continue For
-            File.Delete(Path.ChangeExtension(reportFile.FullName, ".jpg"))
-            reportFile.Delete()
-        Next
-        For Each summaryFile In folder.EnumerateFiles("summary-*.json").OrderByDescending(Function(f) f.LastWriteTimeUtc).Skip(ReportLimit)
-            If Text.RegularExpressions.Regex.IsMatch(summaryFile.Name, "^summary-[A-F0-9]{64}\.json$") Then summaryFile.Delete()
+        Dim files = folder.EnumerateFiles("walk-*.json").Where(Function(f) ReportName.IsMatch(f.Name)).ToArray()
+        If files.Length > ReportLimit Then
+            Dim reports = files.Select(Function(f) (Name:=f.Name, Item:=ReadReport(f))).
+                Where(Function(r) r.Item IsNot Nothing).OrderByDescending(Function(r) r.Item.RecordedUtc).ToArray()
+            ' Protect one failure per character across maps. Distribute the remaining
+            ' space by recency within each character so frequent deaths cannot crowd
+            ' out a quieter account's evidence. Both groups share the same cap.
+            Dim keep = reports.Where(Function(r) r.Item.Outcome = "Failed").
+                DistinctBy(Function(r) r.Item.Character).Take(ReportLimit).Select(Function(r) r.Name).ToHashSet()
+            Dim recent = reports.Where(Function(r) Not keep.Contains(r.Name)).
+                GroupBy(Function(r) r.Item.Character).
+                SelectMany(Function(group) group.Select(Function(r, rank) (r.Name, r.Item.RecordedUtc, rank))).
+                OrderBy(Function(r) r.rank).ThenByDescending(Function(r) r.RecordedUtc).
+                Take(ReportLimit - keep.Count).Select(Function(r) r.Name).ToArray()
+            keep.UnionWith(recent)
+            For Each reportFile In files
+                If keep.Contains(reportFile.Name) Then Continue For
+                ' Never use any path read from JSON for cleanup.
+                DeleteDiagnostic(Path.ChangeExtension(reportFile.FullName, ".jpg"))
+                DeleteDiagnostic(reportFile.FullName)
+            Next
+        End If
+        For Each summaryFile In folder.EnumerateFiles("summary-*.json").
+            Where(Function(f) Text.RegularExpressions.Regex.IsMatch(f.Name, "\Asummary-[A-F0-9]{64}\.json\z")).
+            OrderByDescending(Function(f) f.LastWriteTimeUtc).Skip(ReportLimit)
+            DeleteDiagnostic(summaryFile.FullName)
         Next
     End Sub
 
@@ -185,25 +240,12 @@ Friend NotInheritable Class FarmDiagnostics
         Dim items As New List(Of Report)
         SyncLock Gate
             If Not Directory.Exists(_folder) Then Return items
-            For Each file In New DirectoryInfo(_folder).EnumerateFiles($"walk-{_key}-*.json").Take(ReportLimit)
-                Try
-                    If file.Length > 1024 * 1024 Then Continue For
-                    Using stream = file.OpenRead()
-                        Dim item = JsonSerializer.Deserialize(Of Report)(stream)
-                        If item Is Nothing OrElse item.Map <> _map OrElse item.Route Is Nothing OrElse
-                            Not item.Route.SequenceEqual(_route) OrElse item.Trace Is Nothing OrElse item.Trace.Length > TraceLimit OrElse
-                            item.Trace.Any(Function(o) o Is Nothing OrElse o.Position.X < 0 OrElse o.Position.Y < 0 OrElse
-                                           o.Position.X > 9999 OrElse o.Position.Y > 9999) Then Continue For
-                        ' Only the sibling JPEG written with this report may be opened.
-                        If item.Screenshot <> Path.ChangeExtension(file.Name, ".jpg") Then item.Screenshot = Nothing
-                        items.Add(item)
-                    End Using
-                Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is JsonException OrElse TypeOf ex Is UnauthorizedAccessException
-                    Diagnostics.Debug.WriteLine(ex.Message)
-                End Try
+            For Each file In New DirectoryInfo(_folder).EnumerateFiles($"walk-{_key}-*.json")
+                Dim item = ReadReport(file)
+                If item IsNot Nothing AndAlso item.Map = _map AndAlso item.Route.SequenceEqual(_route) Then items.Add(item)
             Next
         End SyncLock
-        Return items.OrderByDescending(Function(r) r.RecordedUtc).ToList()
+        Return items.OrderByDescending(Function(r) r.RecordedUtc).Take(ReportLimit).ToList()
     End Function
 
     ' Count a trouble spot at most once per walk. A completed run that
@@ -342,6 +384,7 @@ Partial Friend NotInheritable Class MapNavigator
         If String.IsNullOrEmpty(item.Screenshot) OrElse Path.GetFileName(item.Screenshot) <> item.Screenshot Then Return
         Try
             Dim fileName = Path.Combine(Path.GetDirectoryName(_file), "routes", "diagnostics", item.Screenshot)
+            If (File.GetAttributes(fileName) And FileAttributes.ReparsePoint) <> 0 Then Throw New InvalidDataException()
             Dim picture As Bitmap
             Using stream = File.OpenRead(fileName)
                 If stream.Length > 4194304 Then Throw New InvalidDataException()

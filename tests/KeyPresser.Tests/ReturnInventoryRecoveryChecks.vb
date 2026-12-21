@@ -11,7 +11,7 @@ Friend Module ReturnInventoryRecoveryChecks
 
     ' Reuse the V2 samples used for refilling. The second grid has its own
     ' window ornament and shares the bottom border of Inventario.
-    Private Function InventoryFrame(origin As Point, expanded As Boolean) As GameTextReading
+    Friend Function InventoryFrame(origin As Point, expanded As Boolean) As GameTextReading
         Dim size = MapNavigator.GameSize
         Dim frame As New GameTextReading With {.ClientSize = size, .CapturedArea = New Rectangle(Point.Empty, size),
             .Pixels = Enumerable.Repeat(&H333333, size.Width * size.Height).ToArray()}
@@ -25,7 +25,7 @@ Friend Module ReturnInventoryRecoveryChecks
         Return frame
     End Function
 
-    Private Class Receiver
+    Friend Class Receiver
         Inherits WaypointRecoveryChecks.Game
         Friend InventoryDown, InventoryUp As Integer
         Friend LastSample As Object

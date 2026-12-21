@@ -38,7 +38,7 @@ Friend NotInheritable Class FarmCameraGuide
     Private _samples, _retry As Integer
     Private _checkingTurn, _shortStep As Boolean
     Private _probeAngle, _turnCandidate As Double?
-    Private _probeDistance, _probeExpected As Double
+    Private _probeDistance, _probeExpected, _candidateScale As Double
     Private _probeEnd As MapPoint
     Private _origin, _target As MapPoint?
     Private _liveScale As Double
@@ -83,16 +83,25 @@ Friend NotInheritable Class FarmCameraGuide
     Friend ReadOnly Property Status As String
         Get
             If Not Angle.HasValue Then Return "Measuring camera direction from a short ground click"
-            If _checkingTurn Then Return "Checking the changed camera direction"
             If RecoveryAim.HasValue Then Return $"{RecoveryStatus} toward {RecoveryAim.Value.X} / {RecoveryAim.Value.Y}"
+            If _checkingTurn Then Return "Checking the changed camera direction"
             If _shortStep Then Return "Short step detected. Aiming farther ahead"
-            If _retry > 0 Then Return "Trying another forward angle"
+            If _retry = 1 Then Return "Retrying the measured direction on nearby ground"
+            If _retry > 1 Then Return "Trying another forward angle"
             Return "Following the route using the measured camera direction"
         End Get
     End Property
 
     Friend Function Predict(current As MapPoint, click As MapPoint) As MapPoint?
         Return FarmProjection.Landing(current, click, Angle, Scale)
+    End Function
+
+    Friend Shared Function SimilarBearing(ideal As MapPoint, exposed As MapPoint?) As Boolean
+        If Not exposed.HasValue Then Return False
+        Dim a = FarmProjection.Axes(ideal), b = FarmProjection.Axes(exposed.Value)
+        Dim dot = a.West * b.West + a.Side * b.Side
+        Dim cross = a.West * b.Side - a.Side * b.West
+        Return dot > 0 AndAlso Math.Abs(cross) <= 0.36 * dot ' Within 20 degrees.
     End Function
 
     Friend Sub Observe(previous As MapPoint, current As MapPoint, click As MapPoint)
@@ -104,7 +113,7 @@ Friend NotInheritable Class FarmCameraGuide
         If current = previous Then
             _blocked.Add(click)
             _retry += 1
-            _probeAngle = Nothing
+            If _retry > 1 Then _probeAngle = Nothing
             _turnCandidate = Nothing
             Return
         End If
@@ -148,11 +157,14 @@ Friend NotInheritable Class FarmCameraGuide
         End If
         _probeAngle = Nothing
         Dim change = Math.IEEERemainder(observed - Angle.GetValueOrDefault(), Math.Tau)
-        ' A clipped or deflected step can point sideways. Require a second
-        ' compatible reading before reversing a previously reliable view.
-        If Angle.HasValue AndAlso Not paired AndAlso Math.Abs(change) > Math.PI / 4 Then
-            If Not _turnCandidate.HasValue OrElse Math.Abs(Math.IEEERemainder(observed - _turnCandidate.Value, Math.Tau)) > Math.PI / 7 Then
+        ' A deflection can appear to change both angle and zoom. Confirm a
+        ' large scale jump even if the apparent turn is under 45 degrees.
+        Dim scaleJump = _samples >= 2 AndAlso (ratio > Scale * 1.65 OrElse ratio < Scale / 1.65)
+        If Angle.HasValue AndAlso Not paired AndAlso (Math.Abs(change) > Math.PI / 4 OrElse scaleJump) Then
+            If Not _turnCandidate.HasValue OrElse Math.Abs(Math.IEEERemainder(observed - _turnCandidate.Value, Math.Tau)) > Math.PI / 7 OrElse
+                (scaleJump AndAlso Math.Abs(ratio / _candidateScale - 1) > 0.35) Then
                 _turnCandidate = observed
+                _candidateScale = ratio
                 _checkingTurn = True
                 Return
             End If
@@ -208,23 +220,69 @@ Friend NotInheritable Class FarmCameraGuide
         Return forward > 0 OrElse (forward = 0 AndAlso Math.Abs(offset) < Math.Abs(priorOffset))
     End Function
 
+    ' A player can travel parallel to a road outside the crossing width
+    ' for several clicks. Search only the uninterrupted straight prefix.
+    ' Do not extend a succession of gentle bends into a shortcut.
+    Private Shared Iterator Function StraightLegs(origin As MapPoint?, pending As IEnumerable(Of MapPoint)) As IEnumerable(Of (Start As MapPoint, Finish As MapPoint))
+        Dim anchor As MapPoint? = Nothing, target As MapPoint? = Nothing
+        Dim ux As Double, uy As Double
+        For Each finish In pending
+            If Not target.HasValue Then
+                target = finish
+                Continue For
+            End If
+            If Not Straight(origin, target.Value, finish) Then Exit For
+            If Not anchor.HasValue Then
+                anchor = target
+                Dim length = RespawnPlan.Distance(target.Value, finish)
+                ux = (finish.X - target.Value.X) / length
+                uy = (finish.Y - target.Value.Y) / length
+            ElseIf Math.Abs((finish.X - anchor.Value.X) * uy - (finish.Y - anchor.Value.Y) * ux) > 1 OrElse
+                (finish.X - target.Value.X) * ux + (finish.Y - target.Value.Y) * uy <= 0 Then
+                Exit For
+            End If
+            Yield (target.Value, finish)
+            origin = target
+            target = finish
+        Next
+    End Function
+
+    Friend Shared Function CrossedCount(previous As MapPoint, current As MapPoint, origin As MapPoint?,
+                                        pending As IEnumerable(Of MapPoint)) As Integer
+        Dim count = 0
+        For Each leg In StraightLegs(origin, pending)
+            count += 1
+            If Passed(previous, current, origin, leg.Start, leg.Finish) Then Return count
+            If (current.X - leg.Finish.X) * (leg.Finish.X - leg.Start.X) +
+                (current.Y - leg.Finish.Y) * (leg.Finish.Y - leg.Start.Y) < 0 Then Exit For
+            origin = leg.Start
+        Next
+        Return 0
+    End Function
+
     ' Once past the target on a straight stretch, approach the road from
     ' the side. Never let recovery steer back to the obsolete waypoint.
     ' This is an aim only. Passing still needs a measured, near-road step.
     Friend Shared Function ForwardRejoin(current As MapPoint, origin As MapPoint?, target As MapPoint,
                                          following As MapPoint?, beyond As MapPoint?) As MapPoint?
-        If Not following.HasValue OrElse Not Straight(origin, target, following.Value) Then Return Nothing
-        Dim finish = following.Value
-        Dim dx = finish.X - target.X, dy = finish.Y - target.Y
-        Dim length = RespawnPlan.Distance(target, finish)
-        Dim along = ((current.X - target.X) * dx + (current.Y - target.Y) * dy) / length
-        If along < 0 Then Return Nothing
-        If along > length AndAlso beyond.HasValue AndAlso Straight(target, finish, beyond.Value) Then
-            Return ForwardRejoin(current, target, finish, beyond, Nothing)
-        End If
-        If along >= length Then Return finish
-        Dim lead = Math.Min(length, along + 8)
-        Return New MapPoint(CInt(target.X + lead * dx / length), CInt(target.Y + lead * dy / length))
+        If Not following.HasValue Then Return Nothing
+        Return ForwardRejoin(current, origin, If(beyond.HasValue, {target, following.Value, beyond.GetValueOrDefault()}, {target, following.Value}))
+    End Function
+
+    Friend Shared Function ForwardRejoin(current As MapPoint, origin As MapPoint?,
+                                         pending As IEnumerable(Of MapPoint), Optional leadUnits As Integer = 8) As MapPoint?
+        Dim last As MapPoint? = Nothing
+        For Each leg In StraightLegs(origin, pending)
+            Dim dx = leg.Finish.X - leg.Start.X, dy = leg.Finish.Y - leg.Start.Y
+            Dim length = RespawnPlan.Distance(leg.Start, leg.Finish)
+            Dim along = ((current.X - leg.Start.X) * dx + (current.Y - leg.Start.Y) * dy) / length
+            If along < 0 Then Return last
+            last = leg.Finish
+            If along >= length Then Continue For
+            Dim lead = Math.Min(length, along + leadUnits)
+            Return New MapPoint(CInt(leg.Start.X + lead * dx / length), CInt(leg.Start.Y + lead * dy / length))
+        Next
+        Return last
     End Function
 
     Private Function Aim(current As MapPoint, target As MapPoint, following As MapPoint?) As (X As Double, Y As Double)
@@ -247,7 +305,12 @@ Friend NotInheritable Class FarmCameraGuide
         ElseIf remaining <= ahead Then
             Return (dx, dy)
         End If
-        If Math.Abs(side) <= Corridor Then side = 0
+        If Math.Abs(side) <= Corridor Then
+            side = 0
+        ElseIf through AndAlso Math.Abs(side) >= 4 Then
+            ' Correct drift before a long forward step can carry us along a fence.
+            ahead = Math.Min(ahead, 4)
+        End If
         Return (ux * ahead - uy * side, uy * ahead + ux * side)
     End Function
 
@@ -281,7 +344,9 @@ Friend NotInheritable Class FarmCameraGuide
             stride = distance / 2
         End If
         Dim maximum = Math.Clamp(stride / Scale, MinStride, 15.0)
-        Dim first = If(RecoveryAim.HasValue AndAlso Not probe, 0, If(_shortStep AndAlso Not probe, Math.Max(0, _retry - 2), _retry))
+        ' A single ignored click is common in a busy client. Vary the stride
+        ' first, preserving the measured heading before trying wider angles.
+        Dim first = If(RecoveryAim.HasValue AndAlso Not probe, 0, Math.Max(0, _retry - If(HasBearing, 1, 0)))
         Dim fallback As MapPoint?
         For i = 0 To Bearings.Length - 1
             Dim index = (i + first) Mod Bearings.Length

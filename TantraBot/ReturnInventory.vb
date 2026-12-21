@@ -75,19 +75,32 @@ Partial Friend NotInheritable Class MapNavigator
         Dim previous = _inventoryCandidate
         _inventoryCandidate = Nothing
         If Not ReturnNeedsCoordinates OrElse _interrupted() Then Return False
+        If _loginSpawn IsNot Nothing Then
+            ' A capture can finish after login expired. Never toggle Inventario
+            ' on that frame or reuse a pre-inventory position to start walking.
+            ExpireLoginSpawn(now)
+            If _loginSpawn Is Nothing Then Return True
+            If Not sample.Inventory.IsEmpty Then _loginSpawn.First = Nothing
+            If sample.Character <> "" AndAlso sample.Character <> _loginSpawn.Owner Then Return False
+        End If
         If _inventoryRequestedAt.HasValue Then Return AwaitInventoryClose(sample, now)
+        If _loginSpawn IsNot Nothing Then
+            If _loginSpawn.InventoryRequested OrElse Not CanReadLoginMap(sample, now, allowInventory:=True) Then Return False
+        ElseIf (Not CheckingSpawn AndAlso sample.MapPanelVisible) OrElse Not _returnState.MatchesInventoryOwner(sample.Character, sample.MapName) Then
+            Return False
+        End If
         If Not sample.InventoryInspected OrElse sample.Inventory.IsEmpty OrElse
-            (Not CheckingSpawn AndAlso sample.MapPanelVisible) OrElse
             sample.CapturedAt <= 0 OrElse sample.CapturedAt > now OrElse now - sample.CapturedAt > 1500 OrElse
             Not sample.Prompt.Equals(False) OrElse sample.RespawnButton.HasValue OrElse sample.Hp.GetValueOrDefault() <= 0 OrElse
-            RecordingOwner(sample) = "" OrElse Not _returnState.MatchesInventoryOwner(sample.Character, sample.MapName) OrElse
+            RecordingOwner(sample) = "" OrElse
             sample.OtherPanelOpen OrElse sample.NpcChatOpen OrElse Not sample.SkillPanel.IsEmpty OrElse
             sample.MapLayoutAmbiguous OrElse sample.Portal <> PortalView.None OrElse _transit?.MenuOrigin IsNot Nothing OrElse
             AwaitingShambalaLanding() OrElse _coveredStep IsNot Nothing OrElse _modifierPressed() Then Return False
 
         ResetMapRequest()
         If previous Is Nothing OrElse previous.Character <> sample.Character OrElse previous.Inventory <> sample.Inventory OrElse
-            previous.ExtraInventory <> sample.ExtraInventory OrElse sample.CapturedAt - previous.CapturedAt > 1500 Then
+            previous.ExtraInventory <> sample.ExtraInventory OrElse sample.CapturedAt - previous.CapturedAt > 1500 OrElse
+            (_loginSpawn IsNot Nothing AndAlso now - previous.CapturedAt > 1500) Then
             _inventoryCandidate = sample
             RouteStatus("Inventario open (1/2). Confirming before pressing I to check the map.")
             Return True
@@ -100,11 +113,12 @@ Partial Friend NotInheritable Class MapNavigator
     End Function
 
     Private Function AwaitInventoryClose(sample As NavigationReading, now As Long) As Boolean
-        If sample.Prompt.GetValueOrDefault() OrElse sample.OrdinaryDeathPrompt OrElse sample.Hp.Equals(0) Then
+        If sample.Prompt.GetValueOrDefault() OrElse sample.OrdinaryDeathPrompt OrElse (_loginSpawn Is Nothing AndAlso sample.Hp.Equals(0)) Then
             ResetInventoryClose()
             Return False
         End If
         If sample.InventoryInspected AndAlso sample.Inventory.IsEmpty AndAlso sample.ExtraInventory.IsEmpty AndAlso
+            (_loginSpawn Is Nothing OrElse CanReadLoginMap(sample, now)) AndAlso
             Not sample.OtherPanelOpen AndAlso LivingGroundSample(sample) AndAlso sample.Prompt.Equals(False) AndAlso
             sample.CapturedAt > _inventoryRequestedAt.Value AndAlso sample.CapturedAt <= now AndAlso now - sample.CapturedAt <= 1500 Then
             ' Each capture must be fresh on receipt. A slow game may only
@@ -124,7 +138,11 @@ Partial Friend NotInheritable Class MapNavigator
         End If
         Dim remaining = 4000 - (now - _inventoryRequestedAt.Value)
         If remaining <= 0 Then
-            HaltReturn("Inventory still blocks the saved return. Close Inventario and retry.")
+            If _loginSpawn IsNot Nothing Then
+                FinishLoginSpawn("Inventario still open after login. Continuing without a walk.")
+            Else
+                HaltReturn("Inventory still blocks the saved return. Close Inventario and retry.")
+            End If
         ElseIf _inventoryClearAt.HasValue Then
             RouteStatus("Inventario closed (1/2). Waiting for a second clear view.")
         Else
@@ -179,9 +197,14 @@ Partial Friend NotInheritable Class MapNavigator
             Not NativeMethods.GetClientRect(_window.Handle, bounds) OrElse New Size(bounds.Right, bounds.Bottom) <> GameSize OrElse
             KeyPresserInput.IsModifierPressed() OrElse
             Not KeyPresserInput.TryPressBackgroundKey(_window.Handle, _window.Pid, CUInt(Keys.I), reason, expectedReceiver:=_window.Handle) Then
-            HaltReturn("Inventory covers the route. Close Inventario in this character's window and retry.")
+            If _loginSpawn IsNot Nothing Then
+                FinishLoginSpawn("Could not close Inventario after login. Continuing without a walk.")
+            Else
+                HaltReturn("Inventory covers the route. Close Inventario in this character's window and retry.")
+            End If
             Return True
         End If
+        If _loginSpawn IsNot Nothing Then _loginSpawn.InventoryRequested = True
         _inventoryRequestedAt = now
         _blockedLandmarkAt = Nothing
         _inventoryClearAt = Nothing

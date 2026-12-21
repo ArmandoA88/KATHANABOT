@@ -17,6 +17,7 @@ Friend Module ReturnSurvivalChecks
     End Function
 
     Friend Sub Run(check As Action(Of Boolean, String))
+        LoginSpawnChecks.Run(check)
         Dim plan As New RespawnPlan With {.Route = New List(Of Point) From {Spawn, New Point(106, 202), Farm}}
         Dim state = Walking(plan)
         state.Observe(plan, 400, "Hero", 0, False, Spawn)

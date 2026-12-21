@@ -984,6 +984,8 @@ Partial Public Class SimpleKeyPresserForm
         End Try
         If startVerified Then
             game.StartPressing()
+            ' Attaching to an already open client must not start a walk.
+            If encrypted IsNot Nothing AndAlso game._running Then game._map?.CheckLoginSpawn(game._settings.ExpectedCharacterName)
             _launcherLogin.SetSlotStatus(slot, If(game._running, "Running · " & game._settings.ExpectedCharacterName, game._status.Text))
         End If
     End Sub

@@ -1,5 +1,6 @@
 Imports System.Drawing
 Imports System.IO
+Imports System.Text.Json
 Imports System.Windows.Forms
 Imports TantraBot
 
@@ -100,8 +101,62 @@ Friend Module FarmDiagnosticChecks
             Dim unavailable As New FarmDiagnostics(unrelated, "Jina", route, Owner, 0)
             unavailable.SaveAsync("Failed", "Read only folder", 46000).GetAwaiter().GetResult()
             check(File.ReadAllText(unrelated) = "user notes", "An unavailable diagnostic folder never interrupts the caller")
+            CheckRetention(check, Path.Combine(temp.FullName, "retention"), frame)
         Finally
             temp.Delete(recursive:=True)
         End Try
+    End Sub
+
+    Private Sub CheckRetention(check As Action(Of Boolean, String), games As String, frame As GameTextReading)
+        Dim route = {Start, Wall, Goal}
+        Dim folder = Path.Combine(games, "routes", "diagnostics")
+        Dim active As New FarmDiagnostics(games, "Jina", route, Owner, 1000)
+        active.Observe(Owner, "Jina", Start, Wall, 1100, frame)
+        active.SaveAsync("Failed", "Earlier failure", 1200).GetAwaiter().GetResult()
+        Dim stale = Directory.GetFiles(folder, "walk-*.json").Single()
+        Dim foreign = Path.Combine(games, "routes", "other.jpg")
+        File.WriteAllText(foreign, "unrelated")
+        Dim earlier = active.ReadReports().Single()
+        earlier.Screenshot = "..\other.jpg"
+        File.WriteAllBytes(stale, JsonSerializer.SerializeToUtf8Bytes(earlier))
+        check(active.ReadReports().Single().Screenshot Is Nothing, "A forged screenshot path never opens outside the report pair")
+
+        Dim quiet As New FarmDiagnostics(games, "Another", route, "ScoutTwo", 2000)
+        quiet.Observe("ScoutTwo", "Another", Wall, Goal, 2100, frame)
+        quiet.SaveAsync("Failed", "Quiet account failure", 2200).GetAwaiter().GetResult()
+        Dim image = quiet.ReadReports().Single().Screenshot
+        Dim recovery As New FarmDiagnostics(games, "Another", route, "ScoutTwo", 3000)
+        recovery.SaveAsync("Arrived", "Quiet account recovered", 3200).GetAwaiter().GetResult()
+        Dim failed As New FarmDiagnostics(games, "Jina", route, Owner, 4000)
+        failed.SaveAsync("Failed", "Latest failure", 4200).GetAwaiter().GetResult()
+
+        ' Model frequent completed walks on one route without running a full
+        ' archive cleanup for each synthetic observation.
+        Dim template = active.ReadReports().First()
+        template.Outcome = "Arrived"
+        Dim prefix = Path.GetFileName(stale).Substring(0, 70)
+        Dim stamp = Date.UtcNow
+        For i = 1 To FarmDiagnostics.ReportLimit + 4
+            template.Walk = Guid.NewGuid()
+            template.RecordedUtc = stamp.AddTicks(i)
+            Dim name = $"{prefix}{template.RecordedUtc:yyyyMMddHHmmssfffffff}-{Guid.NewGuid():N}.json"
+            File.WriteAllBytes(Path.Combine(folder, name), JsonSerializer.SerializeToUtf8Bytes(template))
+        Next
+        Dim corrupt = Path.Combine(folder, $"{prefix}{stamp:yyyyMMddHHmmssfffffff}-{Guid.NewGuid():N}.json")
+        File.WriteAllText(corrupt, "{")
+        Dim notes = Path.Combine(folder, "walk-notes.json")
+        File.WriteAllText(notes, "keep this")
+        Dim latest As New FarmDiagnostics(games, "Jina", route, Owner, 5000)
+        latest.SaveAsync("Arrived", "Next completed run", 5300).GetAwaiter().GetResult()
+        Dim busy = latest.ReadReports(), other = quiet.ReadReports()
+        check(busy.Count + other.Count = FarmDiagnostics.ReportLimit AndAlso
+              Directory.GetFiles(folder, "walk-*.json").Length = FarmDiagnostics.ReportLimit + 1 AndAlso
+              Not File.Exists(corrupt) AndAlso File.Exists(notes), "The shared archive holds 48 valid reports despite broken or unrelated JSON")
+        check(other.Count = 2 AndAlso other.Any(Function(r) r.Outcome = "Failed") AndAlso
+              other.Any(Function(r) r.Outcome = "Arrived") AndAlso image <> "" AndAlso File.Exists(Path.Combine(folder, image)),
+              "An active account cannot crowd out a quieter character's last failure, image and later arrival on another map")
+        check(busy.Where(Function(r) r.Outcome = "Failed").Count() = 1 AndAlso busy.Any(Function(r) r.Outcome = "Failed" AndAlso r.Reason = "Latest failure") AndAlso
+              Not File.Exists(stale) AndAlso Not File.Exists(Path.ChangeExtension(stale, ".jpg")) AndAlso File.Exists(foreign),
+              "Only the latest failure is protected per character, and pruning never uses a path from JSON")
     End Sub
 End Module

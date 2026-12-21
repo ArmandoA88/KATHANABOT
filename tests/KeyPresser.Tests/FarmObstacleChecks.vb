@@ -37,6 +37,10 @@ Friend Module FarmObstacleChecks
         Dim opposite = recovery.Choose(back, 11).Value
         check(back.X < here.X AndAlso opposite.X > back.X AndAlso (back.Y - here.Y) * (opposite.Y - here.Y) < 0,
               "Ten seconds backs up once, then tries the other side")
+        Dim afterBack As New Point(here.X - 1, here.Y)
+        recovery.Observe(back, afterBack)
+        check(recovery.Choose(afterBack, 14).Value.X > afterBack.X,
+              "Regaining part of a retreat does not authorize another backstep")
         recovery.CancelAim()
         recovery.Observe(here, nextPoint)
         recovery.StartLeg(start, finish)
@@ -119,6 +123,37 @@ Friend Module FarmObstacleChecks
         guarded = New FarmObstacleRecovery(root, "Jina", gap)
         guarded.StartLeg(start, route.Route(2))
         check(Not guarded.Choose(here, 40).HasValue, "A manual gap never gets a recovery click")
+
+        Dim before As New Point(403, 818), goal As New Point(428, 818), fence As New Point(426, 811)
+        Dim road As New ReturnMap With {.Route = New List(Of Point) From {before, goal, New Point(451, 818)}}
+        Dim blocked As New FarmObstacleRecovery(root, "Jina", road)
+        blocked.StartLeg(before, goal)
+        blocked.Observe(fence, fence)
+        check(Not blocked.NeedsDetour, "One missed click at 426/811 keeps the current bearing")
+        blocked.Observe(fence, fence)
+        Dim direct = blocked.Choose(fence, 2)
+        check(blocked.NeedsDetour AndAlso direct.Equals(New Point(426, 818)),
+              "Repeated stops beside the fence target the closest point on the recorded leg")
+        blocked.Observe(fence, fence)
+        check(blocked.Choose(fence, 8, road.Route(2)).Equals(New Point(432, 811)) AndAlso
+              blocked.Choose(fence, 8, New Point(428, 840)).Equals(goal) AndAlso
+              blocked.Choose(fence, 8, New Point(465, 818)).Equals(goal),
+              "A blocked entry can continue beside a verified straight road, never through a changed waypoint or gap")
+        Dim second = blocked.Choose(fence, 8)
+        blocked.Observe(fence, fence)
+        Dim third = blocked.Choose(fence, 11)
+        check(second.Equals(goal) AndAlso third.Equals(New Point(422, 818)),
+              "Blocked entries try different openings on the same road without going past the turn")
+        blocked.Observe(fence, New Point(424, 816))
+        check(Not blocked.NeedsDetour, "A new best distance restores ordinary steering after a fence")
+        Dim past As New Point(431, 811)
+        blocked.Observe(past, past)
+        blocked.Observe(past, past)
+        Dim ahead = FarmCameraGuide.ForwardRejoin(past, before, road.Route.Skip(1), blocked.RejoinLead)
+        blocked.Observe(past, past)
+        check(ahead.Equals(New Point(431, 818)) AndAlso
+              FarmCameraGuide.ForwardRejoin(past, before, road.Route.Skip(1), blocked.RejoinLead).Equals(New Point(435, 818)),
+              "Beyond a missed waypoint a blocked rejoin changes entry without reversing")
     End Sub
 
     Private Function HasDetour(root As String, route As ReturnMap) As Boolean

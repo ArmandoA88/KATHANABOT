@@ -18,6 +18,9 @@ Friend NotInheritable Class FarmObstacleRecovery
     Private _active As Boolean
     Private _attempts As Integer
     Private _backedUp As Boolean
+    Private _bestDistance As Double
+    Private _stops As Integer
+    Private _lastImproved As Boolean
     Private _otherSide As Integer
     Private _aim As MapPoint?
     Private _from As MapPoint
@@ -26,6 +29,29 @@ Friend NotInheritable Class FarmObstacleRecovery
     Private _blocked As MapPoint?
 
     Friend ReadOnly Property Cycling As Boolean
+    Friend ReadOnly Property NeedsDetour As Boolean
+        Get
+            ' The clock includes map and camera adjustments. Spend a detour
+            ' only after measured trouble, never because a frame was slow.
+            Return Cycling OrElse _otherSide <> 0 OrElse _stops >= 2 OrElse
+                (_recent.Count >= 3 AndAlso _stops = 0 AndAlso Not _lastImproved)
+        End Get
+    End Property
+    Friend ReadOnly Property RejoinLead As Integer
+        Get
+            ' Beyond a missed marker, change the point of entry instead of
+            ' repeating the same blocked diagonal or walking back to it.
+            If _stops < 2 Then Return If(Cycling, 0, 8)
+            Select Case (_stops - 2) Mod 3
+                Case 0
+                    Return 0
+                Case 1
+                    Return 4
+                Case Else
+                    Return 12
+            End Select
+        End Get
+    End Property
     Friend ReadOnly Property Status As String = ""
     Friend ReadOnly Property RecentCount As Integer
         Get
@@ -66,6 +92,9 @@ Friend NotInheritable Class FarmObstacleRecovery
         _Cycling = False
         _attempts = 0
         _backedUp = False
+        _bestDistance = Double.PositiveInfinity
+        _stops = 0
+        _lastImproved = False
         _otherSide = 0
         If Not SafePoint(target) OrElse _walk.Count < 2 Then Return
         If Not origin.HasValue Then
@@ -125,13 +154,50 @@ Friend NotInheritable Class FarmObstacleRecovery
                                        RespawnPlan.Distance(f.Aim, goal) <= 1)
     End Function
 
-    Friend Function Choose(current As MapPoint, stalledSeconds As Integer) As MapPoint?
+    ' A normal diagonal aimed from outside the lane can run parallel to
+    ' a fence. Try the nearest point on this recorded leg, then a different
+    ' opening a few units along the same segment. Never extrapolate a bend.
+    Private Function TryRoadEntry(current As MapPoint, following As MapPoint?) As Boolean
+        If _leg < 1 OrElse Not NeedsDetour OrElse InLeg(current, 3.5) Then Return False
+        Dim a = _origin.Value, length = RespawnPlan.Distance(a, _target)
+        If length < 4 Then Return False
+        Dim ux = (_target.X - a.X) / length, uy = (_target.Y - a.Y) / length
+        Dim along = (current.X - a.X) * ux + (current.Y - a.Y) * uy
+        If along < 0 OrElse along > length Then Return False
+        For Each shift In {0, 4, -4, 7, -7}
+            ' If the direct entry failed near the end of this leg, try one
+            ' short parallel step before doubling back. Both the live queue
+            ' and recorded road must continue straight past this marker.
+            If shift = 4 AndAlso _stops >= 3 AndAlso Not _shambala AndAlso length - along < 4 AndAlso
+                Math.Abs((current.X - a.X) * uy - (current.Y - a.Y) * ux) <= 8 AndAlso
+                _leg + 1 < _walk.Count AndAlso following.Equals(_walk(_leg + 1)) AndAlso
+                FarmCameraGuide.Straight(a, _target, following.Value) AndAlso RespawnPlan.Distance(_target, following.Value) >= 6 Then
+                Dim parallel As New MapPoint(CInt(current.X + 6 * ux), CInt(current.Y + 6 * uy))
+                If SafePoint(parallel) AndAlso Not RecentlyFailed(current, parallel) Then
+                    _aim = parallel
+                    _Status = "Passing the obstruction alongside the road"
+                    Return True
+                End If
+            End If
+            Dim station = Math.Clamp(along + shift, 0, length)
+            Dim goal As New MapPoint(CInt(a.X + station * ux), CInt(a.Y + station * uy))
+            If Not SafePoint(goal) OrElse RecentlyFailed(current, goal) OrElse
+                RespawnPlan.Distance(current, goal) > 12 Then Continue For
+            _aim = goal
+            _Status = "Returning to the recorded road"
+            Return True
+        Next
+        Return False
+    End Function
+
+    Friend Function Choose(current As MapPoint, stalledSeconds As Integer, Optional following As MapPoint? = Nothing) As MapPoint?
         CancelAim()
         If Not _active OrElse Not SafePoint(current) Then Return Nothing
         Dim distance = RespawnPlan.Distance(current, _target)
         If distance <= 1.5 OrElse distance > ReturnMap.DefaultSpawnRadius Then Return Nothing
-        If stalledSeconds < 3 AndAlso Not Cycling AndAlso _otherSide = 0 Then Return Nothing
+        If stalledSeconds < 3 AndAlso Not Cycling AndAlso _otherSide = 0 AndAlso _stops < 2 Then Return Nothing
         _from = current
+        If TryRoadEntry(current, following) Then Return _aim
         If stalledSeconds >= 40 AndAlso _folder IsNot Nothing AndAlso _leg > 0 Then
             For Each hint In SharedDetours().Known
                 If hint.LegStart <> _leg - 1 OrElse hint.LegEnd <> _leg OrElse hint.Expires <= Date.UtcNow OrElse
@@ -175,6 +241,8 @@ Friend NotInheritable Class FarmObstacleRecovery
             CancelAim()
             _recent.Clear()
             _Cycling = False
+            _stops = 0
+            _lastImproved = False
             _candidate = Nothing
             _blocked = Nothing
             Return
@@ -182,10 +250,13 @@ Friend NotInheritable Class FarmObstacleRecovery
         If _recent.Count = 0 OrElse _recent.Last() <> previous Then
             _recent.Clear()
             _recent.Enqueue(previous)
+            _stops = 0
+            _bestDistance = RespawnPlan.Distance(previous, _target)
             _candidate = Nothing
             _blocked = Nothing
         End If
         _Cycling = previous <> current AndAlso _recent.Contains(current)
+        _stops = If(previous = current, _stops + 1, 0)
         _recent.Enqueue(current)
         If _recent.Count > 15 Then _recent.Dequeue()
         Dim stopped = previous = current OrElse Cycling
@@ -217,7 +288,10 @@ Friend NotInheritable Class FarmObstacleRecovery
             End If
         End If
         _blocked = If(stopped, CType(current, MapPoint?), Nothing)
-        If Not stopped AndAlso RespawnPlan.Distance(current, _target) + 1 <= RespawnPlan.Distance(previous, _target) Then
+        Dim distance = RespawnPlan.Distance(current, _target)
+        _lastImproved = Not stopped AndAlso distance + 0.5 <= _bestDistance
+        If _lastImproved Then
+            _bestDistance = distance
             _backedUp = False
         End If
         CancelAim()

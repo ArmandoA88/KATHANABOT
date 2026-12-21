@@ -755,6 +755,7 @@ Partial Friend NotInheritable Class MapNavigator
     End Sub
 
     Public Sub Halt(reason As String)
+        _loginSpawn = Nothing
         ResetFarmProgress()
         If _returnState.Phase <> RespawnPhase.AwaitArrival Then
             _arrivalSteering = Nothing
@@ -814,6 +815,7 @@ Partial Friend NotInheritable Class MapNavigator
     End Sub
 
     Private Async Sub Poll(sender As Object, e As EventArgs)
+        If _loginSpawn IsNot Nothing Then ExpireLoginSpawn(Environment.TickCount64)
         If _learningPrompt OrElse Not ShouldPoll() Then Return
         If _busy Then
             If _captureStarted > 0 AndAlso FarmWalkExpired(Environment.TickCount64) Then Return
@@ -845,12 +847,13 @@ Partial Friend NotInheritable Class MapNavigator
             Dim plan = _returnPlan
             Dim tolerance = If(returning, _hpTolerance(), 45)
             Dim sample As NavigationReading
+            Dim checkingLogin = _loginSpawn IsNot Nothing
             Try
                 If _capture Is Nothing Then _capture = New BackgroundPixelCapture(_window.Handle, _window.Pid)
-                Dim capture = _capture, readPortal = _transit IsNot Nothing
+                Dim capture = _capture, readPortal = _transit IsNot Nothing OrElse checkingLogin
                 _captureStarted = Environment.TickCount64
                 sample = Await Task.Run(Function() ReadNavigation(capture, checkMap, returning, hud, plan, tolerance, readPortal))
-            Catch When _targets IsNot Nothing OrElse ReturnNeedsCoordinates OrElse _pendingWalk
+            Catch When checkingLogin OrElse _targets IsNot Nothing OrElse ReturnNeedsCoordinates OrElse _pendingWalk
                 ' A failed window capture is a missing observation. Keep the route and its next waypoint.
                 ReleaseCapture()
                 BreakPlaybackTrail()
@@ -894,7 +897,7 @@ Partial Friend NotInheritable Class MapNavigator
                      Not sample.Prompt.HasValue OrElse sample.CapturedAt <= 0 OrElse sample.CapturedAt > now OrElse now - sample.CapturedAt > 1500) Then
                 LostStepReading(now)
             End If
-            If checkMap Then RequestMapIfNeeded(sample, now)
+            If checkMap AndAlso (_loginSpawn Is Nothing OrElse CanReadLoginMap(sample, now)) Then RequestMapIfNeeded(sample, now)
             If sample.HoldForResize Then
                 If sample.MoveMapOffChat Then Await MoveMapOffChat(sample)
                 UpdateReading()
@@ -1093,9 +1096,18 @@ Partial Friend NotInheritable Class MapNavigator
                 If guided Then
                     _farmPace.Landed(stepDistance, elapsed)
                     _obstacles.Observe(_stepFrom.Value, current)
+                    ' A new opening can be on the opposite side of the map.
+                    ' Only an actual, settled click can renew the drag here.
+                    If stepDistance = 0 AndAlso _obstacles.NeedsDetour Then _adaptiveDrags.Remove(current)
                 End If
             End If
             _stepFrom = Nothing
+        End If
+        Dim crossed = 0
+        If guided AndAlso groundStepFrom.HasValue AndAlso _transit Is Nothing AndAlso
+            _playbackMap <> ShambalaRoute.MapName AndAlso _targets.Count > 1 AndAlso
+            sample IsNot Nothing AndAlso ReadyForRoadStep(sample, current) Then
+            crossed = FarmCameraGuide.CrossedCount(groundStepFrom.Value, current, _recordedLegOrigin, _targets)
         End If
         Do
             target = _targets.Peek()
@@ -1116,7 +1128,7 @@ Partial Friend NotInheritable Class MapNavigator
                 Return
             End If
             If _targets.Count = 1 Then Exit Do
-            If Distance(current, target) > WaypointRadius() Then
+            If crossed <= 0 AndAlso Distance(current, target) > WaypointRadius() Then
                 If _roadSteering IsNot Nothing Then
                     If Not _roadSteering.Passed(current, target) Then Exit Do
                 Else
@@ -1129,7 +1141,9 @@ Partial Friend NotInheritable Class MapNavigator
                         previous, current, _recordedLegOrigin, target, following, ArrivalRadius) Then Exit Do
                 End If
             End If
-            ' One measured crossing cannot count again for a later breadcrumb on a backtrack.
+            ' Consume only the verified straight prefix. Never reuse the
+            ' crossing at a later turn, reversal, portal or manual gap.
+            If crossed > 0 Then crossed -= 1
             groundStepFrom = Nothing
             If Not _extraBreadcrumb Then _retriedFrom = Nothing
             _joinTarget = Nothing
@@ -1397,7 +1411,7 @@ Partial Friend NotInheritable Class MapNavigator
             Try
                 Dim readPortal = _transit IsNot Nothing
                 frame = Await Task.Run(Function() ReadNavigation(capture, True, True, sample.HudPanel, plan, 45, readPortal))
-            Catch When generation <> _generation OrElse _roadSteering IsNot Nothing
+            Catch When generation <> _generation OrElse _roadSteering IsNot Nothing OrElse _groundSteering.Camera IsNot Nothing
                 ' A lost image invalidates this one click. Reacquire the map
                 ' and position through the normal poll loop before retrying.
                 ReleaseCapture()

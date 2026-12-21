@@ -96,16 +96,18 @@ Partial Friend NotInheritable Class MapNavigator
         If _targets.Count > 1 Then following = _targets.ElementAt(1)
         If _targets.Count > 2 Then beyond = _targets.ElementAt(2)
         _obstacles.CancelAim()
-        guide.RecoveryAim = FarmCameraGuide.ForwardRejoin(current, _recordedLegOrigin, target, following, beyond)
+        guide.RecoveryAim = If(_transit Is Nothing AndAlso _playbackMap <> ShambalaRoute.MapName,
+                               FarmCameraGuide.ForwardRejoin(current, _recordedLegOrigin, _targets, _obstacles.RejoinLead),
+                               FarmCameraGuide.ForwardRejoin(current, _recordedLegOrigin, target, following, beyond))
         guide.RecoveryStatus = "Rejoining the road ahead"
         Dim seconds = _farmProgress.StalledSeconds
-        If guide.Angle.HasValue AndAlso Not guide.RecoveryAim.HasValue Then
+        If guide.Angle.HasValue AndAlso Not guide.RecoveryAim.HasValue AndAlso _obstacles.NeedsDetour Then
             If seconds >= 25 AndAlso seconds < 40 Then
                 guide.RecoveryAim = BeyondObstruction(current, _recordedLegOrigin, target, following, _playbackMap)
                 guide.RecoveryStatus = "Trying clear ground beyond the blocked waypoint"
             End If
             If Not guide.RecoveryAim.HasValue Then
-                guide.RecoveryAim = _obstacles.Choose(current, seconds)
+                guide.RecoveryAim = _obstacles.Choose(current, seconds, following)
                 guide.RecoveryStatus = _obstacles.Status
             End If
         End If
@@ -118,11 +120,25 @@ Partial Friend NotInheritable Class MapNavigator
         ' Only the first probe can use any open bearing. Once there is a
         ' tentative direction, expose it before taking the confirming step.
         If Not guide.HasBearing Then selected = guide.Choose(current, target, following, blocked)
-        If Not selected.HasValue AndAlso Not sample.CompactMapVisible AndAlso Not _adaptiveDrags.Contains(current) Then
-            selected = guide.Choose(current, target, following, panel)
-            If selected.HasValue AndAlso sample.MapPanel.Contains(selected.Value) Then
-                If Await TryMoveExpandedMap(sample, current, selected.Value, now, executeClick:=True) Then Return
-                selected = Nothing
+        If Not selected.HasValue AndAlso Not sample.CompactMapVisible Then
+            Dim ideal = guide.Choose(current, target, following, panel)
+            If ideal.HasValue AndAlso sample.MapPanel.Contains(ideal.Value) Then
+                If Not _adaptiveDrags.Contains(current) AndAlso
+                    Await TryMoveExpandedMap(sample, current, ideal.Value, now, executeClick:=True) Then Return
+                selected = guide.Choose(current, target, following, blocked)
+                ' A sideways click just to avoid the map can put the player
+                ' on the wrong side of a fence. Use the verified one-step
+                ' map hide only when dragging and a close bearing both fail.
+                If guide.HasBearing AndAlso _capture IsNot Nothing AndAlso _transit Is Nothing AndAlso
+                    sample.Inventory.IsEmpty AndAlso sample.Prompt.Equals(False) AndAlso Not sample.OrdinaryDeathPrompt AndAlso
+                    Not FarmCameraGuide.SimilarBearing(ideal.Value, selected) Then
+                    _adaptiveDrags.Add(current)
+                    If Not Await ExposeRoadGround(sample, current, ideal.Value) Then Return
+                    Await SendGroundStep(current, ideal.Value, Environment.TickCount64, sample)
+                    Return
+                End If
+            Else
+                selected = ideal
             End If
         End If
         If Not selected.HasValue Then selected = guide.Choose(current, target, following, blocked)
