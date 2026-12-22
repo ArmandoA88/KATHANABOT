@@ -693,7 +693,7 @@ Friend Module GameTabChecks
                     originalPage.Controls.Add(dashboard)
                     dashboard.BringToFront()
                 End Using
-                CheckLivePreviewTotals(root, tabs, game1, game2, check, render)
+                CheckOverviewTotals(root, tabs, game1, game2, check, render)
                 tabs.SelectedIndex = 1
                 check(formType.GetMethod("HotkeyController", Members).Invoke(root, Nothing) Is game1, "Toggle hotkey resolves to the selected numbered tab")
                 formType.GetMethod("StopPressing", Members).Invoke(game1, {"Stopped."})
@@ -810,8 +810,8 @@ Friend Module GameTabChecks
         End Try
     End Sub
 
-    Private Sub CheckLivePreviewTotals(root As SimpleKeyPresserForm, tabs As TabControl, first As SimpleKeyPresserForm,
-                                       second As SimpleKeyPresserForm, check As Action(Of Boolean, String), render As Boolean)
+    Private Sub CheckOverviewTotals(root As SimpleKeyPresserForm, tabs As TabControl, first As SimpleKeyPresserForm,
+                                    second As SimpleKeyPresserForm, check As Action(Of Boolean, String), render As Boolean)
         Dim t = root.GetType()
         Dim live = DirectCast(t.GetField("_livePage", Members).GetValue(root), LivePreviewPage)
         Dim features = DirectCast(live.Parent, TabControl)
@@ -822,6 +822,10 @@ Friend Module GameTabChecks
               "Live preview has one bottom-docked Total Oro label of its own")
         If totals.Length <> 1 Then Return
         Dim total = totals(0)
+        Dim session = DirectCast(t.GetField("_sessionPage", Members).GetValue(root), SessionPage)
+        Dim sessionTotal = session.Controls.OfType(Of Label)().Single(Function(l) l.AccessibleName = "Total Oro")
+        Dim body = session.Controls.OfType(Of TableLayoutPanel)().Single()
+        Dim filter = ModernUiChecks.Descendants(session).OfType(Of ComboBox)().Single()
         Dim board = DirectCast(live.GetType().GetField("_board", Members).GetValue(live), Panel)
         Dim startButton = DirectCast(t.GetField("_start", Members).GetValue(root), Button)
         Dim stopButton = DirectCast(t.GetField("_stop", Members).GetValue(root), Button)
@@ -867,8 +871,14 @@ Friend Module GameTabChecks
                       total.Text.Contains("Oro/hora  1,800"), "Live preview counts zero and excludes a stale balance and its hourly rate")
                 check(miniTotal.Text = "0" AndAlso miniRate.Text = "1,800",
                       "Mini panel keeps a fresh zero and excludes the stale balance and its rate")
+                features.SelectedTab = session
+                check(sessionTotal.Visible AndAlso sessionTotal.Text = total.Text,
+                      "Session opens with the same partial balance and hourly rate as Live preview")
+                filter.SelectedIndex = 1
                 readAt.SetValue(second, readAt.GetValue(first))
                 refresh()
+                check(sessionTotal.Text = total.Text AndAlso sessionTotal.Text.Contains("Oro/hora  —"),
+                      "Session clears stale readings while Live preview and Dashboard are hidden")
                 check(miniTotal.Text = "—" AndAlso miniRate.Text = "—",
                       "Mini panel clears both numbers when no fresh Oro readings remain")
                 balance.SetValue(first, 30123L)
@@ -879,6 +889,10 @@ Friend Module GameTabChecks
                       total.Text.Contains("Oro/hora  5,400"), "Fresh balances and both hourly rates return without opening Dashboard")
                 check(Not dashboard.Visible AndAlso miniTotal.Text = "30,123" AndAlso miniRate.Text = "5,400",
                       "Mini panel restores totals when both readings become fresh again")
+                check(filter.SelectedIndex = 1 AndAlso sessionTotal.Text = total.Text,
+                      "Filtering Session to one character keeps both accounts in the Oro footer")
+                filter.SelectedIndex = 0
+                features.SelectedTab = live
 
                 For Each size In {New Drawing.Size(744, 601), New Drawing.Size(960, 840)}
                     host.Size = size
@@ -896,12 +910,21 @@ Friend Module GameTabChecks
                           total.Height >= total.Font.Height AndAlso total.Width >= TextRenderer.MeasureText(total.Text, total.Font).Width AndAlso
                           total.RectangleToScreen(total.ClientRectangle).Bottom <= row.RectangleToScreen(row.ClientRectangle).Top,
                           $"Live preview keeps totals clear of the grid and one shared General control row at {size.Width}x{size.Height}")
+                    Dim previewBounds = total.Bounds
+                    features.SelectedTab = session
+                    check(sessionTotal.Visible AndAlso sessionTotal.Dock = DockStyle.Bottom AndAlso body.Bottom <= sessionTotal.Top AndAlso
+                          sessionTotal.Bounds = previewBounds AndAlso sessionTotal.Padding = total.Padding AndAlso sessionTotal.ForeColor = UiTheme.Warning,
+                          $"Session keeps the gold footer below history at the Live preview position at {size.Width}x{size.Height}")
+                    features.SelectedTab = live
                 Next
                 If render Then
                     Using image As New Drawing.Bitmap(host.Width, host.Height)
                         host.DrawToBitmap(image, host.ClientRectangle)
                         Dim folder = IO.Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "layout"))
                         image.Save(Path.Combine(folder.FullName, "live-preview-totals.png"), Drawing.Imaging.ImageFormat.Png)
+                        features.SelectedTab = session
+                        host.DrawToBitmap(image, host.ClientRectangle)
+                        image.Save(Path.Combine(folder.FullName, "session-totals.png"), Drawing.Imaging.ImageFormat.Png)
                     End Using
                 End If
             Finally

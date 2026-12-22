@@ -18,7 +18,6 @@ Friend NotInheritable Class SessionPage
     Friend Sub New(tracker As SessionStatistics)
         MyBase.New("Session")
         _tracker = tracker
-        Padding = New Padding(12, 8, 12, 10)
         Dim reset As New ModernButton With {.Text = "Reset session", .AutoSize = True, .Anchor = AnchorStyles.Right}
         Dim header As New TableLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 3, .RowCount = 1}
         header.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
@@ -52,7 +51,8 @@ Friend NotInheritable Class SessionPage
             RefreshStatistics()
         End Sub
 
-        Dim body As New TableLayoutPanel With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5}
+        Dim body As New TableLayoutPanel With {.Dock = DockStyle.Fill, .Padding = New Padding(12, 8, 12, 0),
+            .ColumnCount = 1, .RowCount = 5}
         body.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
         For Each style In {New RowStyle(SizeType.AutoSize), New RowStyle(SizeType.Percent, 43),
                           New RowStyle(SizeType.AutoSize), New RowStyle(SizeType.AutoSize), New RowStyle(SizeType.Percent, 57)}

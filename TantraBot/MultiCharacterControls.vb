@@ -42,6 +42,7 @@ Partial Public Class SimpleKeyPresserForm
                 If game IsNot Nothing AndAlso game._running AndAlso (game.MobFilterActive OrElse game.MobLootActive) Then game.MobSelectionChanged(Environment.TickCount64)
             End Sub
         _sessionPage = New SessionPage(_statistics)
+        _sessionOroSummary = AddOroSummary(_sessionPage)
         tabs.TabPages.AddRange({BuildDashboardTab(), _livePage, _sessionPage})
     End Sub
 

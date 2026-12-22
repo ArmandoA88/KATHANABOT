@@ -58,7 +58,7 @@ Partial Public Class SimpleKeyPresserForm
     Private _deathEvidenceSince As Long
     Private ReadOnly _respawnNameConfirmation As New CharacterNameConfirmation()
     Private _accountSummary As Label
-    Private _oroSummary, _previewOroSummary As Label
+    Private _oroSummary, _previewOroSummary, _sessionOroSummary As Label
     Private ReadOnly _knownNicknames As New Dictionary(Of Long, String)
     Private _characterName As String = ""
     Private _characterRead As Task(Of CharacterNameReader.HudReading)
@@ -1049,6 +1049,7 @@ Partial Public Class SimpleKeyPresserForm
         If ratesRead > 0 AndAlso ratesRead < balancesRead Then totalLabel &= $" ({ratesRead}/{balancesRead})"
         _oroSummary.Text = totalLabel
         _previewOroSummary.Text = totalLabel
+        _sessionOroSummary.Text = totalLabel
         If Not drawDashboard Then Return
         Dim openCount = _sessions.Count + If(manual, 1, 0)
         _flashTimer.Enabled = _inactiveRows.Count > 0

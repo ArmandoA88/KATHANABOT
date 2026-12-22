@@ -273,6 +273,8 @@ The mini panel shows **Total Oro** and **Oro/hour** across all open numbered gam
 
 **General → Session** keeps separate totals by slot and character until you reset the session or exit MANCO-BOT. Select a character to filter the totals and the 500 most recent history entries. Reopening a game in its slot preserves its totals. Repeated potion presses and gains are grouped for readability.
 
+Below the activity history, **Total Oro** and **Oro/hora** show the same combined balance and hourly rate as **Live preview**. The footer includes all open numbered games even when you filter the tables to one character.
+
 Click any column heading to sort the table. Click again to reverse the arrow. **Character** sorts by name, and numeric columns show the largest values first. **Returns** sorts by completed returns, then by attempts. Missing EXP and Oro readings stay at the bottom. The totals and activity history keep separate sort orders as the session updates or you change the character filter.
 
 Farming time counts active, ready play. Recovery time covers the death and automatic return sequence, including holds. Automatic returns succeed when MANCO-BOT confirms the living character is inside the farm radius. Clearing a warning or recording a route never credits a return. The history also records disconnects, abnormal process exits and frozen games that MANCO-BOT closes.
