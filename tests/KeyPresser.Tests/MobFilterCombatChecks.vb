@@ -494,6 +494,17 @@ Friend Module MobFilterCombatChecks
 
             s.CallMethod("ResetMobEvidence")
             s.SkillsDue()
+            s.CallMethod("MobSelectionChanged", Environment.TickCount64)
+            s.Feed("Zaku", 110)
+            Dim confirmation = CLng(s.Field("_nextMobRead"))
+            check(received.Count = 0 AndAlso confirmation > 0 AndAlso confirmation <= Environment.TickCount64 + 90,
+                  "The first allowed target after E requests a quick second frame and holds attacks")
+            s.Feed("Zaku", 5)
+            check(received.Contains(Keys.R) AndAlso received.Contains(Keys.D1) AndAlso received.Contains(Keys.F3) AndAlso Not received.Contains(Keys.E),
+                  "An allowed target gets the waiting attacks as soon as the second fresh frame arrives")
+            received.Clear()
+            s.CallMethod("ResetMobEvidence")
+            s.SkillsDue()
             s.Feed("Aran", 410)
             s.Feed("Aran", 300)
             check(received.Count = 0, "An older allowed reading cannot authorize skills while waiting for the current selection")

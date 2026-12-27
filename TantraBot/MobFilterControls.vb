@@ -10,6 +10,7 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _blockTarget As New ModernButton With {.AutoSize = True, .Enabled = False, .Text = "Block current target"}
     Private ReadOnly _allowTarget As New ModernButton With {.AutoSize = True, .Enabled = False, .Text = "Add current to allowed"}
     Private _currentMobName As String = ""
+    Private _currentMobAction As String = ""
     Private _loadingMobFilter As Boolean
 
     Private Shared Function MobNameEditor(caption As String) As TextBox
@@ -53,6 +54,7 @@ Partial Public Class SimpleKeyPresserForm
         layout.Controls.Add(actions, 0, 6)
         layout.SetColumnSpan(actions, 2)
         tab.Controls.Add(layout)
+        AddHandler _mobTarget.VisibleChanged, Sub() RefreshMobTargetLabels()
         LoadMobFilterControls(_settings.MobFilter)
         AddHandler _mobMode.SelectedIndexChanged, AddressOf MobFilterEdited
         AddHandler _useBlockList.CheckedChanged, AddressOf MobFilterEdited
@@ -97,11 +99,18 @@ Partial Public Class SimpleKeyPresserForm
 
     Friend Sub UpdateMobTargetReading(name As String, action As String)
         _currentMobName = MobTargetFilter.NormalizeName(name)
+        _currentMobAction = If(action, "")
         Dim available = _currentMobName.Length > 0
-        _mobTarget.Text = "Current target: " & If(available, _currentMobName, "—")
-        _mobAction.Text = If(action, "")
         _blockTarget.Enabled = available
         _allowTarget.Enabled = available
+        RefreshMobTargetLabels()
+    End Sub
+
+    Private Sub RefreshMobTargetLabels()
+        ' Changing an AutoSize label lays out its entire tab, even for a hidden game.
+        If Not _mobTarget.Visible Then Return
+        _mobTarget.Text = "Current target: " & If(_currentMobName.Length > 0, _currentMobName, "—")
+        _mobAction.Text = _currentMobAction
     End Sub
 
     Private Sub AddCurrentMob(editor As TextBox)

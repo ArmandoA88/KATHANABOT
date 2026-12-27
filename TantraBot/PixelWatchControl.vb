@@ -290,7 +290,10 @@ Public Class PixelWatchControl
     End Sub
 
     Public Sub SetTargetSize(size As Size)
-        _targetSize = If(size.Width > 0 AndAlso size.Height > 0, size, System.Drawing.Size.Empty)
+        Dim normalized = If(size.Width > 0 AndAlso size.Height > 0, size, System.Drawing.Size.Empty)
+        ' Every captured frame shares the UI thread with the combat timers for all games.
+        If _targetSize = normalized Then Return
+        _targetSize = normalized
         If Not _usePixelCoordinates Then DisplayLegacyCoordinates()
         ' A resize changes validity, not the stored calibration or coordinate mode.
         UpdatePickedDisplay()

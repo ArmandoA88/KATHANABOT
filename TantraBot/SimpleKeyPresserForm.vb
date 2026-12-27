@@ -385,6 +385,18 @@ Partial Public Class SimpleKeyPresserForm
         If _workspace Is Nothing Then BuildOverviewTabs(featureTabs)
         Dim repeatTab As New TabPage("Repeat keys") With {.AutoScroll = True}
         repeatTab.Controls.Add(_keyTable)
+        AddHandler _keyTable.VisibleChanged,
+            Sub()
+                If Not _keyTable.Visible Then Return
+                _keyTable.SuspendLayout()
+                Try
+                    For Each row In _rows.Values
+                        row.CountLabel.Text = row.PressCount.ToString()
+                    Next
+                Finally
+                    _keyTable.ResumeLayout()
+                End Try
+            End Sub
         Dim repeatMatch As New ModernButton With {.Text = "Match to tabs…", .AutoSize = True, .Anchor = AnchorStyles.Left,
             .AccessibleName = "Match repeat keys to tabs"}
         _keyTable.Controls.Add(repeatMatch, 6, KeyPresserSettings.LetterKeys.Count + 1)
@@ -1606,8 +1618,9 @@ Partial Public Class SimpleKeyPresserForm
             End If
             Return False
         End If
-        _rows(key).PressCount += 1
-        _rows(key).CountLabel.Text = _rows(key).PressCount.ToString()
+        Dim row = _rows(key)
+        row.PressCount += 1
+        If _keyTable.Visible Then row.CountLabel.Text = row.PressCount.ToString()
         If key = "E" AndAlso (MobFilterActive OrElse MobLootActive) Then MobSelectionChanged(Environment.TickCount64)
         Return True
     End Function

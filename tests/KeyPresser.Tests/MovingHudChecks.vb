@@ -76,6 +76,17 @@ Friend Module MovingHudChecks
             watch.SetDetectedBar(original.Mana, size)
             check(shifted.Percent(watch.ReadRule().Bar, 0) = 75,
                   "The runtime mana rule keeps both native shades")
+            Dim label = DirectCast(GetType(PixelWatchControl).GetField("_pointLabel", BindingFlags.Instance Or BindingFlags.NonPublic).GetValue(watch), System.Windows.Forms.Label)
+            Dim changes = 0
+            AddHandler label.TextChanged, Sub() changes += 1
+            For frameIndex = 1 To 10
+                watch.SetTargetSize(size)
+            Next
+            check(changes = 0, "Unchanged game frames do not relayout the calibrated mana label on the combat timer")
+            watch.SetTargetSize(New Size(1, 1))
+            check(Not watch.IsCoordinateValid, "A real client resize still invalidates out-of-bounds calibration coordinates")
+            watch.SetTargetSize(size)
+            check(watch.IsCoordinateValid, "Restoring the client size restores valid calibration coordinates")
             manual.SetPixel(3, 37, Color.FromArgb(original.Mana.FillArgb))
             watch.SetBar(New Rectangle(3, 35, 164, 15), New Point(3, 37), manual)
             check(shifted.Percent(watch.ReadRule().Bar, 0) = 0,

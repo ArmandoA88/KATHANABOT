@@ -180,7 +180,7 @@ Partial Public Class SimpleKeyPresserForm
         If MobLootActive Then
             If now < _lootNoticeUntil Then
                 status &= " · " & _lastLoot
-            ElseIf _mobReading IsNot Nothing AndAlso _mobReading.IsCombatTarget AndAlso _mobReading.HealthPixels.HasValue Then
+            ElseIf name <> "" AndAlso _mobReading.IsCombatTarget AndAlso _mobReading.HealthPixels.HasValue Then
                 status &= $" · Mob HP {Math.Ceiling(_mobReading.HealthPixels.Value * 100.0 / MobTargetReader.HealthWidth)}%"
             Else
                 status &= " · Waiting for mob HP"
@@ -209,8 +209,8 @@ Partial Public Class SimpleKeyPresserForm
                 _settings.MobFilter.IsBlockedName(reading.Name)))
         If _mobStable Then
             _mobSessionCharacter = reading.Character
-        ElseIf _blockedRetryAt > now OrElse _settings.MobFilter.IsBlockedName(reading.Name) Then
-            ' Confirm a suspected block or a new selection sooner than the normal idle poll.
+        Else
+            ' Confirm any changed selection promptly, including the first allowed target after E.
             _nextMobRead = Math.Min(_nextMobRead, now + MobConfirmIntervalMs)
         End If
     End Sub
