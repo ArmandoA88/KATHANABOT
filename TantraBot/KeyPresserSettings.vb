@@ -41,6 +41,7 @@ Public Class KeyPresserSettings
     Public Property LauncherProcessNames As New Dictionary(Of Long, String)
     Public Property LoginLauncherPath As String = ""
     Public Property LauncherPathConfirmed As Boolean
+    Public Property ImperioOnlineUpgradeHandled As Boolean
     Public Property ReopenDisconnectedAccounts As Boolean = True
     Public Property ReopenFrozenAccounts As Boolean = True
     Public Property ReopenMissingAccounts As Boolean = True

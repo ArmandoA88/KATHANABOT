@@ -33,6 +33,17 @@ Friend Module Program
 
     <STAThread>
     Public Sub Main(args As String())
+        ' Keep a failed probe in the test log instead of blocking the run on
+        ' a Windows application error dialog.
+        Try
+            RunSuite(args)
+        Catch ex As Exception
+            Console.Error.WriteLine("FAIL: " & ex.ToString())
+            Environment.ExitCode = 1
+        End Try
+    End Sub
+
+    Private Sub RunSuite(args As String())
         If args.Contains("--process-name-probe") Then
             Console.WriteLine(System.Diagnostics.Process.GetCurrentProcess().ProcessName)
             Console.Out.Flush()

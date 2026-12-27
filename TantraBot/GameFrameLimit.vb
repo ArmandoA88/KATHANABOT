@@ -68,7 +68,8 @@ Friend NotInheritable Class GameFrameLimit
                 If File.Exists(source) AndAlso String.Equals(Path.GetFileName(source), "HTLauncher.exe", StringComparison.OrdinalIgnoreCase) Then
                     Dim parent = Path.GetDirectoryName(Path.GetFullPath(source))
                     If File.Exists(Path.Combine(parent, "HT3DHeaven.dll")) AndAlso
-                        File.Exists(Path.Combine(parent, "system", "HTVisualSettings.ini")) Then folder = parent
+                        (File.Exists(Path.Combine(parent, "system", "HTVisualSettings.ini")) OrElse
+                         ImperioLauncher.HasOnlineLayout(parent)) Then folder = parent
                 End If
                 If Not String.Equals(_folder, folder, StringComparison.OrdinalIgnoreCase) Then
                     If _folder <> "" Then
@@ -78,7 +79,7 @@ Friend NotInheritable Class GameFrameLimit
                     _folder = ""
                     _lastRequest = Nothing
                 End If
-                If folder = "" Then Return If(fps = 0, "Off", "Waiting for Imperio V2")
+                If folder = "" Then Return If(fps = 0, "Off", "Waiting for Imperio")
                 Dim candidates = paths.Keys.Where(Function(slot) slot > 0 AndAlso
                     String.Equals(paths(slot), Path.Combine(folder, $"HTLauncher-{slot}.exe"), StringComparison.OrdinalIgnoreCase)).
                     OrderBy(Function(slot) slot).ToArray()

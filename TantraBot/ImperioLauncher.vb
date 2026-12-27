@@ -6,31 +6,56 @@ Friend Module ImperioLauncher
     ' Only the initial switch of an existing login to a different installation
     ' needs this check. The selected launcher remains free to patch in place.
     Private Const V2Image As String = "0FF06A2ECF8A8035C57D3B849FB9F039CC4801D993AA63127592C5680B8FBB03"
+    Private Const OnlineImage As String = "F3721216ED4D19A5784F5184809C43330E7161EBAC57DB9CD137D55FF50CE830"
 
-    Friend Function UsesV2Login(executable As String) As Boolean
-        If String.Equals(Path.GetFileName(Path.GetDirectoryName(executable)), "ImperioV2.0", StringComparison.OrdinalIgnoreCase) Then Return True
-        ' A manually selected copy of the same release may have a different folder name.
+    ' The installer supplies these files before the first launch. Visual
+    ' preferences are optional and may never be written by this client.
+    Friend Function HasOnlineLayout(folder As String) As Boolean
+        Return File.Exists(Path.Combine(folder, "Imperio.exe")) AndAlso
+               File.Exists(Path.Combine(folder, ".imperio-update-v1", "installed.json")) AndAlso
+               File.Exists(Path.Combine(folder, "system", "HTStartup.cfg"))
+    End Function
+
+    Private Function ImageHash(executable As String) As String
         Using image = File.OpenRead(executable)
-            Return Convert.ToHexString(SHA256.HashData(image)) = V2Image
+            Return Convert.ToHexString(SHA256.HashData(image))
         End Using
     End Function
 
+    Friend Function UsesV2Login(executable As String) As Boolean
+        Dim folder = Path.GetDirectoryName(executable)
+        If String.Equals(Path.GetFileName(folder), "ImperioV2.0", StringComparison.OrdinalIgnoreCase) OrElse
+            HasOnlineLayout(folder) Then Return True
+        ' A manually selected copy of the same release may have a different folder name.
+        Dim hash = ImageHash(executable)
+        Return hash = V2Image OrElse hash = OnlineImage
+    End Function
+
     Friend Sub SelectDefault(settings As KeyPresserSettings, userProfile As String,
-                             Optional expectedImage As String = V2Image)
-        If settings.LauncherPathConfirmed OrElse String.IsNullOrWhiteSpace(userProfile) Then Return
+                             Optional expectedImage As String = V2Image, Optional expectedOnlineImage As String = OnlineImage)
+        If settings.ImperioOnlineUpgradeHandled OrElse String.IsNullOrWhiteSpace(userProfile) Then Return
         Dim downloads = Path.Combine(userProfile, "Downloads")
         Dim previous = Path.Combine(downloads, "ImperioV1.5", "ImperioV1.5", "HTLauncher.exe")
-        If Not String.IsNullOrWhiteSpace(settings.LoginLauncherPath) AndAlso
-            Not String.Equals(settings.LoginLauncherPath, previous, StringComparison.OrdinalIgnoreCase) Then Return
+        Dim v2 = Path.Combine(downloads, "ImperioV2.0", "ImperioV2.0", "HTLauncher.exe")
+        ' Earlier releases marked the automatic V2 selection as confirmed.
+        ' Only that exact old default is eligible for a one-time upgrade.
+        Dim fromV2 = String.Equals(settings.LoginLauncherPath, v2, StringComparison.OrdinalIgnoreCase)
+        If Not fromV2 AndAlso (settings.LauncherPathConfirmed OrElse
+            (Not String.IsNullOrWhiteSpace(settings.LoginLauncherPath) AndAlso
+             Not String.Equals(settings.LoginLauncherPath, previous, StringComparison.OrdinalIgnoreCase))) Then Return
 
-        Dim current = Path.Combine(downloads, "ImperioV2.0", "ImperioV2.0", "HTLauncher.exe")
-        If Not File.Exists(current) Then Return
+        Dim folder = Path.Combine(userProfile, "Desktop", "Imperio Online")
+        Dim online = Path.Combine(folder, "HTLauncher.exe")
         Try
-            Using image = File.OpenRead(current)
-                If Convert.ToHexString(SHA256.HashData(image)) <> expectedImage Then Return
-            End Using
-            settings.LoginLauncherPath = current
-            settings.LauncherPathConfirmed = True
+            If File.Exists(online) AndAlso HasOnlineLayout(folder) AndAlso File.Exists(Path.Combine(folder, "HT3DHeaven.dll")) AndAlso
+                ImageHash(online) = expectedOnlineImage Then
+                settings.LoginLauncherPath = online
+                settings.LauncherPathConfirmed = True
+                settings.ImperioOnlineUpgradeHandled = True
+            ElseIf Not fromV2 AndAlso File.Exists(v2) AndAlso ImageHash(v2) = expectedImage Then
+                settings.LoginLauncherPath = v2
+                settings.LauncherPathConfirmed = True
+            End If
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
             ' Leave the saved selection alone while the patcher is replacing the file.
         End Try

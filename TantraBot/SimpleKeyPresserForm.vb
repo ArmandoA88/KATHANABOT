@@ -546,6 +546,7 @@ Partial Public Class SimpleKeyPresserForm
             _settings.LauncherProcessNames.Clear()
             _settings.LoginLauncherPath = ""
             _settings.LauncherPathConfirmed = False
+            _settings.ImperioOnlineUpgradeHandled = False
             _settings.AccentColorHex = _workspace._settings.AccentColorHex
         End If
         _showFloating.Checked = _settings.FloatingButtonVisible
@@ -998,11 +999,13 @@ Partial Public Class SimpleKeyPresserForm
         Dim previous = _settings.LauncherAccounts
         Dim previousPath = _settings.LoginLauncherPath
         Dim pathConfirmed = _settings.LauncherPathConfirmed
+        Dim upgradeHandled = _settings.ImperioOnlineUpgradeHandled
         Dim previousNames = _settings.LauncherProcessNames
         _settings.LauncherProcessNames = names
         _settings.LauncherAccounts = accounts
         _settings.LoginLauncherPath = executable
         _settings.LauncherPathConfirmed = Not String.IsNullOrWhiteSpace(executable)
+        _settings.ImperioOnlineUpgradeHandled = _settings.LauncherPathConfirmed
         If SaveSettings() Then
             ' Re-encryption changes even unedited account blobs. Keep pending
             ' recovery for rows whose identity and launcher were left alone.
@@ -1016,6 +1019,7 @@ Partial Public Class SimpleKeyPresserForm
             _settings.LauncherAccounts = previous
             _settings.LoginLauncherPath = previousPath
             _settings.LauncherPathConfirmed = pathConfirmed
+            _settings.ImperioOnlineUpgradeHandled = upgradeHandled
             _settings.LauncherProcessNames = previousNames
             _launcherLogin.SetNotice("Could not save accounts. Check the settings folder and try again.")
         End If

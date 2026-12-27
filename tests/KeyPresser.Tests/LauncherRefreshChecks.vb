@@ -4,6 +4,73 @@ Imports System.Security.Cryptography
 Imports TantraBot
 
 Friend Module LauncherRefreshChecks
+    Private Sub CheckImperioOnline(check As Action(Of Boolean, String))
+        Dim home = Directory.CreateTempSubdirectory("Manco-Online-")
+        Try
+            Dim v2 = Path.Combine(home.FullName, "Downloads", "ImperioV2.0", "ImperioV2.0", "HTLauncher.exe")
+            Directory.CreateDirectory(Path.GetDirectoryName(v2))
+            File.WriteAllText(v2, "old client")
+            Dim v2Hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(v2)))
+            Dim folder = home.CreateSubdirectory(Path.Combine("Desktop", "Imperio Online"))
+            Dim source = Path.Combine(folder.FullName, "HTLauncher.exe")
+            File.WriteAllText(source, "new client")
+            Dim onlineHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source)))
+            Dim config = Path.Combine(home.FullName, "settings.json")
+            Dim settings As New KeyPresserSettings With {.LoginLauncherPath = v2, .LauncherPathConfirmed = True, .GameFpsLimit = 50}
+            settings.LauncherAccounts(7) = "opaque account data"
+            settings.LauncherProcessNames(7) = "Mage.exe"
+            ImperioLauncher.SelectDefault(settings, home.FullName, v2Hash, onlineHash)
+            check(settings.LoginLauncherPath = v2 AndAlso Not settings.ImperioOnlineUpgradeHandled,
+                  "A partial Desktop installation leaves the confirmed V2 client selected")
+            File.WriteAllText(Path.Combine(folder.FullName, "Imperio.exe"), "updater")
+            File.WriteAllText(Path.Combine(folder.FullName, "HT3DHeaven.dll"), "renderer")
+            File.WriteAllText(Path.Combine(folder.CreateSubdirectory("system").FullName, "HTStartup.cfg"), "windowed=true")
+            File.WriteAllText(Path.Combine(folder.CreateSubdirectory(".imperio-update-v1").FullName, "installed.json"), "{}")
+            ImperioLauncher.SelectDefault(settings, home.FullName, v2Hash)
+            check(settings.LoginLauncherPath = v2 AndAlso Not settings.ImperioOnlineUpgradeHandled,
+                  "The updater and manifest alone cannot redirect saved accounts to an unknown client")
+            Using locked = File.Open(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+                ImperioLauncher.SelectDefault(settings, home.FullName, v2Hash, onlineHash)
+                check(settings.LoginLauncherPath = v2 AndAlso Not settings.ImperioOnlineUpgradeHandled,
+                      "An update in progress leaves the existing selection available for retry")
+            End Using
+            ImperioLauncher.SelectDefault(settings, home.FullName, v2Hash, onlineHash)
+            settings.Save(config)
+            settings = KeyPresserSettings.Load(config)
+            check(settings.LoginLauncherPath = source AndAlso settings.LauncherPathConfirmed AndAlso
+                  settings.ImperioOnlineUpgradeHandled AndAlso settings.LauncherAccounts(7) = "opaque account data" AndAlso
+                  settings.LauncherProcessNames(7) = "Mage.exe" AndAlso settings.GameFpsLimit = 50,
+                  "A confirmed V2 default upgrades to Desktop once and preserves the saved account, process name and frame cap")
+            Dim fresh As New KeyPresserSettings()
+            ImperioLauncher.SelectDefault(fresh, home.FullName, v2Hash, onlineHash)
+            check(fresh.LoginLauncherPath = source AndAlso ImperioLauncher.VersionArguments(source) = "",
+                  "A new profile prefers the installed game over Downloads and needs no batch file")
+            Dim custom As New KeyPresserSettings With {.LoginLauncherPath = Path.Combine(home.FullName, "HTLauncher.exe")}
+            ImperioLauncher.SelectDefault(custom, home.FullName, v2Hash, onlineHash)
+            check(custom.LoginLauncherPath = Path.Combine(home.FullName, "HTLauncher.exe"),
+                  "A custom game folder survives discovery of a verified Desktop build")
+            settings.LoginLauncherPath = v2
+            settings.Save(config)
+            settings = KeyPresserSettings.Load(config)
+            ImperioLauncher.SelectDefault(settings, home.FullName, v2Hash, onlineHash)
+            check(settings.LoginLauncherPath = v2, "Switching back to V2 after the upgrade survives a restart")
+
+            File.WriteAllText(source, "next patch")
+            Dim numbered = ProcessRenameService.LauncherPath(source, 7, Nothing)
+            Dim named = ProcessRenameService.LauncherPath(source, 8, "Mage")
+            File.Copy(source, numbered)
+            File.Copy(source, named)
+            check(ImperioLauncher.UsesV2Login(source) AndAlso ImperioLauncher.UsesV2Login(numbered) AndAlso
+                  ImperioLauncher.UsesV2Login(named) AndAlso ImperioLauncher.UsesV2Login(v2),
+                  "The original, numbered and custom copies use the verified login form after in-place updates")
+            File.Copy(source, custom.LoginLauncherPath)
+            check(Not ImperioLauncher.UsesV2Login(custom.LoginLauncherPath),
+                  "An unrelated launcher outside the game folder keeps its original login sequence")
+        Finally
+            home.Delete(recursive:=True)
+        End Try
+    End Sub
+
     Private Sub CheckImperioUpgrade(check As Action(Of Boolean, String))
         Dim home = Directory.CreateTempSubdirectory("Manco-Imperio-")
         Try
@@ -52,6 +119,7 @@ Friend Module LauncherRefreshChecks
 
     Friend Sub Run(check As Action(Of Boolean, String))
         CheckImperioUpgrade(check)
+        CheckImperioOnline(check)
         ImperioPanelChecks.Run(check)
         Const slot As Long = 76061
         Dim folder = Directory.CreateTempSubdirectory("NeoBot-launcher-refresh-")

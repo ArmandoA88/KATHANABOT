@@ -49,6 +49,18 @@ Friend Module GameFrameLimitChecks
                 check(unavailable.Apply(source, paths, 60) = "NVIDIA driver unavailable",
                       "An unavailable NVIDIA driver reports a readable status without interrupting startup")
             End Using
+            File.Delete(Path.Combine(folder, "system", "HTVisualSettings.ini"))
+            File.WriteAllText(Path.Combine(folder, "system", "HTStartup.cfg"), "windowed=true")
+            File.WriteAllText(Path.Combine(folder, "Imperio.exe"), "updater")
+            writes.Clear()
+            Using cap As New GameFrameLimit(writer)
+                cap.Apply(source, paths, 50)
+                check(writes.Count = 0, "A partial installation does not create an NVIDIA profile")
+                File.WriteAllText(Path.Combine(temp.CreateSubdirectory(".imperio-update-v1").FullName, "installed.json"), "{}")
+                cap.Apply(source, paths, 50)
+                check(writes.Count = 1 AndAlso writes(0).Fps = 50 AndAlso writes(0).Slots.SequenceEqual({2L, 7L}),
+                      "Imperio Online applies the saved cap to numbered copies before visual settings exist")
+            End Using
         Finally
             temp.Delete(recursive:=True)
         End Try
