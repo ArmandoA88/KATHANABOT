@@ -43,7 +43,8 @@ Partial Public Class SimpleKeyPresserForm
             End Sub
         _sessionPage = New SessionPage(_statistics)
         _sessionOroSummary = AddOroSummary(_sessionPage)
-        tabs.TabPages.AddRange({BuildDashboardTab(), _livePage, _sessionPage})
+        _lootPage = New LootPage(AddressOf LootWindows, AddressOf ApplyLootSettings)
+        tabs.TabPages.AddRange({BuildDashboardTab(), _livePage, _sessionPage, _lootPage})
     End Sub
 
     Private Sub AddGroupControls(actions As FlowLayoutPanel)
@@ -208,6 +209,7 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub ConfirmWindowName(character As String)
         If character = _confirmedWindowName Then Return
+        ResetLoot()
         If _confirmedWindowName <> "" Then
             _map?.ClearReturnCheckpoint()
             _map?.CancelRespawnRecording()

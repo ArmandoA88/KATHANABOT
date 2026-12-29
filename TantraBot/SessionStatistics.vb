@@ -8,6 +8,7 @@ Friend Enum SessionEvent
     Crashed
     Potion
     Gains
+    Loot
     Note
 End Enum
 
@@ -19,6 +20,8 @@ Friend NotInheritable Class SessionStatistics
         Friend Name As String
         Friend Deaths, ReturnsStarted, ReturnsCompleted, ReturnsFailed, Disconnects, Crashes, Potions As Long
         Friend Experience As Long?
+        Friend LootCount As Long
+        Friend LastLoot As String = "—"
         Friend OroEarned As Decimal?
         Friend FarmingMs, RecoveringMs As Long
         Friend LastBalance As Long?
@@ -181,6 +184,17 @@ Friend NotInheritable Class SessionStatistics
         If entry.Oro > 0 Then detail.Add($"+{entry.Oro:N0} Oro")
         entry.Detail = String.Join(" · ", detail)
     End Sub
+
+    Friend Sub AddLoot(entry As LootEntry)
+        Dim row = ForCharacter(entry.Slot, entry.Character)
+        row.LootCount += entry.Quantity
+        row.LastLoot = $"{entry.Item} ×{entry.Quantity}"
+        Record(entry.Slot, entry.Character, SessionEvent.Loot, row.LastLoot)
+    End Sub
+
+    Friend Function LootFor(slot As Long, character As String) As Totals
+        Return _rows.GetValueOrDefault((slot, character))
+    End Function
 
     Friend Sub Record(slot As Long, name As String, kind As SessionEvent, Optional detail As String = "")
         If slot <= 0 Then Return

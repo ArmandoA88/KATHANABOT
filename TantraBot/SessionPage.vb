@@ -40,6 +40,8 @@ Friend NotInheritable Class SessionPage
         _totals.AddField("Failed", 55, Function(row) row.ReturnsFailed, "Failed returns")
         _totals.AddField("Disconnects", 96, Function(row) row.Disconnects)
         _totals.AddField("Crashes", 68, Function(row) row.Crashes)
+        _totals.AddField("Loot", 64, Function(row) row.LootCount, "Units of watched items collected this session")
+        _totals.AddField("Last loot", 140, Function(row) row.LastLoot)
         _history.AddField("Local time", 132, Function(entry) entry.At)
         _history.AddField("Character", 160, Function(entry) entry.Character.Name, comparer:=StringComparer.CurrentCultureIgnoreCase)
         _history.AddField("Event", 146, Function(entry) EventText(entry.Kind), comparer:=StringComparer.CurrentCultureIgnoreCase)
@@ -68,7 +70,7 @@ Friend NotInheritable Class SessionPage
         AddHandler _filter.SelectedIndexChanged, Sub() RefreshStatistics()
         AddHandler VisibleChanged, Sub() RefreshStatistics()
         AddHandler reset.Click, Sub()
-            If MessageBox.Show(Me, "Clear all character statistics and history for this session?", "Reset session",
+            If MessageBox.Show(Me, "Clear all character statistics and history for this session? Saved Valuable Loot history stays on disk.", "Reset session",
                                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) <> DialogResult.Yes Then Return
             _tracker.Reset()
             RefreshStatistics()
@@ -101,7 +103,8 @@ Friend NotInheritable Class SessionPage
                     If(item.Experience.HasValue, $"{item.Experience.Value:N0} pp", "—"),
                     If(item.OroEarned.HasValue, item.OroEarned.Value.ToString("N0", CultureInfo.InvariantCulture), "—"),
                     item.Potions.ToString(), item.Deaths.ToString(), $"{item.ReturnsCompleted} / {item.ReturnsStarted}",
-                    item.ReturnsFailed.ToString(), item.Disconnects.ToString(), item.Crashes.ToString()}
+                    item.ReturnsFailed.ToString(), item.Disconnects.ToString(), item.Crashes.ToString(),
+                    item.LootCount.ToString("N0"), item.LastLoot}
                 _totals.UpdateValues(i, cells)
                 _totals.Rows(i).Cells(0).Style.ForeColor = If(item.Recovering, UiTheme.Warning, If(item.Farming, UiTheme.Success, UiTheme.Muted))
             Next
@@ -145,6 +148,8 @@ Friend NotInheritable Class SessionPage
                 Return "Critical health key"
             Case SessionEvent.Gains
                 Return "Gains"
+            Case SessionEvent.Loot
+                Return "Valuable loot"
             Case Else
                 Return "Activity"
         End Select
@@ -156,14 +161,14 @@ Friend NotInheritable Class SessionPage
                 Return UiTheme.Health
             Case SessionEvent.Disconnected, SessionEvent.Potion
                 Return UiTheme.Warning
-            Case SessionEvent.ReturnCompleted
+            Case SessionEvent.ReturnCompleted, SessionEvent.Loot
                 Return UiTheme.Success
             Case Else
                 Return UiTheme.AccentInk
         End Select
     End Function
 
-    Private NotInheritable Class SessionGrid(Of T As Class)
+    Friend NotInheritable Class SessionGrid(Of T As Class)
         Inherits DataGridView
 
         Friend Event SortChanged()
@@ -249,11 +254,11 @@ Friend NotInheritable Class SessionPage
             e.Handled = True
         End Sub
 
-        Friend Function SetRows(source As IEnumerable(Of T)) As T()
+        Friend Function SetRows(source As IEnumerable(Of T), Optional start As Integer = 0, Optional limit As Integer = Integer.MaxValue) As T()
             If _sortIndex >= 0 Then
                 source = _fields(_sortIndex).Order(source, Columns(_sortIndex).HeaderCell.SortGlyphDirection = SortOrder.Descending)
             End If
-            Dim items = source.ToArray()
+            Dim items = source.Skip(start).Take(limit).ToArray()
             ' Keep the highlighted record and the user's place as live counters or new events move rows.
             Dim current = TryCast(CurrentRow?.Tag, T)
             Dim top = FirstDisplayedScrollingRowIndex, horizontal = HorizontalScrollingOffset

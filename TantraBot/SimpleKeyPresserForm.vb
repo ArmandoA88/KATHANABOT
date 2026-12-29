@@ -544,6 +544,7 @@ Partial Public Class SimpleKeyPresserForm
         _followHud.Checked = _boundLauncher IsNot Nothing AndAlso _settings.FollowCharacterHud
         _numberLaunchers.Checked = _settings.NumberLauncherWindows
         If _workspace Is Nothing Then
+            LoadLoot()
             RestoreDashboardColumns()
             _livePage.LoadPreferences(_settings.PreviewGrid, _settings.PreviewRefreshMs)
             _showMini.Checked = _settings.ShowMiniPanel
@@ -1585,6 +1586,7 @@ Partial Public Class SimpleKeyPresserForm
         If GroupPaused Then Return
         If Not _pauseBuffs AndAlso Not SendDueBuff(now) Then Return
         Dim targetUpdated = PollMobTarget()
+        PollLoot()
         If Not CheckTextTriggers(now) Then Return
         If targetUpdated AndAlso MobLootActive AndAlso Not CheckMobLoot() Then Return
         If _potionCheck Is Nothing Then CheckMissingOro(Environment.TickCount64)
@@ -2117,6 +2119,7 @@ Partial Public Class SimpleKeyPresserForm
             _frameLimit.Dispose()
             _launcherTimer.Dispose()
             ReleaseTextSession()
+            _lootStore?.Flush()
             ReleaseBackgroundCapture()
             ReleaseMobCapture()
             _timer.Dispose()

@@ -31,6 +31,8 @@ Friend Module CharacterNameReader
         Public MapName As String = ""
         Public Panel As HudBarProposal
         Public Oro As Long?
+        Friend LootBags As LootBagReading
+        Friend LootChecked As Boolean
     End Class
 
     Friend Function CaptureRegion(capture As BackgroundPixelCapture, area As Rectangle, size As Size) As GameTextReading
@@ -44,7 +46,8 @@ Friend Module CharacterNameReader
         Return Nothing
     End Function
 
-    Friend Function Read(window As LauncherWindowNumbering.NumberedLauncher, Optional mapPlan As RespawnPlan = Nothing) As HudReading
+    Friend Function Read(window As LauncherWindowNumbering.NumberedLauncher, Optional mapPlan As RespawnPlan = Nothing,
+                         Optional loot As LootItem() = Nothing, Optional inspect As Boolean = False) As HudReading
         Dim rect As NativeMethods.RECT
         If Not KeyPresserInput.IsValidTarget(window.Handle, window.Pid) OrElse NativeMethods.IsIconic(window.Handle) OrElse
             Not NativeMethods.GetClientRect(window.Handle, rect) OrElse rect.Right < FrameWidth OrElse rect.Bottom < FrameHeight Then Return Nothing
@@ -60,6 +63,15 @@ Friend Module CharacterNameReader
                 If frame Is Nothing Then Return If(y = 0, Nothing, result)
                 result.ObservedAt = Environment.TickCount64
                 InspectStrip(result, frame)
+                If loot IsNot Nothing AndAlso (loot.Length > 0 OrElse inspect) AndAlso result.CharacterName <> "" AndAlso size = MapNavigator.GameSize Then
+                    result.LootChecked = True
+                    Try
+                        result.LootBags = LootInventory.Read(frame, loot, inspect)
+                    Catch ex As Exception
+                        ' Losing optional stack OCR must never invalidate the character or bar readings.
+                        Diagnostics.Debug.WriteLine(ex.Message)
+                    End Try
+                End If
                 If mapPlan IsNot Nothing AndAlso result.CharacterName <> "" AndAlso size = MapNavigator.GameSize Then
                     Dim ambiguous As Boolean
                     Dim readout = MapNavigator.FindMapReadout(frame, ambiguousLayout:=ambiguous)

@@ -145,6 +145,7 @@ Friend Module GameTabChecks
                 start()
                 check(WaitFor(Function() one.Received.Contains(49) AndAlso two.Received.Contains(50)),
                       "Mini panel Start all reaches both isolated receivers with their own keys")
+                ValuableLootChecks.CheckRunningGame(check, root, first)
                 pause()
                 Application.DoEvents()
                 one.Received.Clear()
@@ -599,11 +600,12 @@ Friend Module GameTabChecks
                     check(dashboard.Items.Count = 2 AndAlso dashboard.Items("2").Text = "2 · Mage" AndAlso
                         dashboard.Items("1").SubItems(1).Text = "Running", "The account dashboard shows each running game and its nickname")
                     check(dashboard.Columns.Cast(Of ColumnHeader)().Select(Function(c) c.Text).SequenceEqual(
-                          {"Account", "Status", "Health", "Mana", "EXP", "EXP / hour", "Level ETA", "Oro", "Oro/hora", "Runtime", "Alerts"}) AndAlso
-                          dashboard.Items.Cast(Of ListViewItem)().All(Function(row) row.SubItems.Count = 11 AndAlso
+                          {"Account", "Status", "Health", "Mana", "EXP", "EXP / hour", "Level ETA", "Oro", "Oro/hora", "Runtime", "Alerts",
+                           "Loot", "Last loot"}) AndAlso
+                          dashboard.Items.Cast(Of ListViewItem)().All(Function(row) row.SubItems.Count = 13 AndAlso
                           row.SubItems(9).Text = "00:00" AndAlso row.SubItems(2).Text = "OFF") AndAlso
                           DirectCast(formType.GetField("_accountSummary", Members).GetValue(root), Label).Text.Contains("2 running"),
-                          "The dashboard shows both bots with hours and minutes and the compact column set")
+                          "The dashboard shows both bots with hours and minutes, loot count and last item")
                     Dim footer = DirectCast(formType.GetField("_oroSummary", Members).GetValue(root), Label)
                     Dim savedAccounts = DirectCast(formType.GetField("_settings", Members).GetValue(root), KeyPresserSettings).LauncherAccounts
                     Dim nicknames = DirectCast(formType.GetField("_knownNicknames", Members).GetValue(root), Dictionary(Of Long, String))

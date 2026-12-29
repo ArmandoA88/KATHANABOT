@@ -196,7 +196,7 @@ Friend Module ManaSlotReader
         Return If(bright = 0 AndAlso edges <= 48, ManaSlotState.Empty, ManaSlotState.Occupied)
     End Function
 
-    Private Function GridVisible(frame As GameTextReading, panel As Rectangle, extra As Boolean) As Boolean
+    Friend Function GridVisible(frame As GameTextReading, panel As Rectangle, extra As Boolean) As Boolean
         Dim top = panel.Y + If(extra, 485, 285)
         Dim colors = If(extra, ExtraLines, GridLines)
         If top + 140 >= frame.ClientSize.Height Then Return False

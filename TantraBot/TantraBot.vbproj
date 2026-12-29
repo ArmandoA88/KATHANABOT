@@ -61,6 +61,13 @@
     <Compile Include="MiniControlPanel.vb" />
     <Compile Include="SessionStatistics.vb" />
     <Compile Include="SessionPage.vb" />
+    <Compile Include="ValuableLoot.vb" />
+    <Compile Include="LootInventory.vb" />
+    <Compile Include="LootHover.vb" />
+    <Compile Include="LootStore.vb" />
+    <Compile Include="LootMonitor.vb" />
+    <Compile Include="LootPage.vb" />
+    <Compile Include="LootItemEditor.vb" />
     <Compile Include="DashboardBarActivity.vb" />
     <Compile Include="AccountMonitoring.vb" />
     <Compile Include="BuffControls.vb" />

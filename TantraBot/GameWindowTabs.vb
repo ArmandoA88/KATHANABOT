@@ -13,6 +13,10 @@ Partial Public Class SimpleKeyPresserForm
         general.Controls.Add(manualControls)
         _gameTabs.TabPages.Add(general)
         Controls.Add(_gameTabs)
+        _lootAlert = New Label With {.Visible = False, .Dock = DockStyle.Top, .Height = LogicalToDeviceUnits(28),
+            .AutoEllipsis = True, .TextAlign = ContentAlignment.MiddleCenter, .BackColor = UiTheme.Raised,
+            .ForeColor = UiTheme.Warning, .AccessibleName = "Valuable loot notification"}
+        Controls.Add(_lootAlert)
     End Sub
 
     Private Function SyncGameTabs(windows As IEnumerable(Of LauncherWindowNumbering.NumberedLauncher)) As Boolean

@@ -215,6 +215,22 @@ The latest reading is shown on the tab. Background mode reads from the selected 
 
 Select **Inventory count** and drag **Mark text area…** around just the stack digits. Enable **Warn below** and set a limit. Two consecutive low readings sound a warning and flag the account. A readable count at or above the limit clears it. Missing or ambiguous digits show **Stack unknown**. Each account supports one inventory slot.
 
+### Valuable Loot
+
+Under **General → Valuable Loot → Shared watchlist**, choose **Add item…**, enter the full item name as it appears after `Adquirió`, and save. Sound is optional. The list applies to every running numbered game with a confirmed character. **Track pickups** pauses or resumes all loot monitoring. **Show alerts** controls the banner.
+
+**All upgrades from** defaults to **+4**. Select a minimum from **+1** through **+15** to include upgrades on any item, even when the named list is empty. A threshold of +4 includes Katar+4 and Katar+5 and skips Katar+3. A plain item still needs a watchlist entry. A disabled base name excludes that item's upgrades too. **Off** limits pickup messages to exact names on the list.
+
+MANCO-BOT reads gold pickup lines in each game's **Text triggers → Loot / messages** area, using the standard 1024 × 768 message area when none is marked. It leaves your existing filters, actions and key timings alone. Matching ignores accents and case. The first reading establishes what is already on screen. A pickup can be missed if the text is covered, misread or scrolls away between readings.
+
+For an optional inventory check, open **Inventario** in an unminimized 1024 × 768 game. Select an item on the watchlist, choose **Mark item…**, select the game and click its icon on the frozen image. Save after checking the preview. To track a stack, enable **Mark stack digits too** before marking the icon, drag over the digits with room for more digits, and check the number shown. An icon without marked digits counts as one unit per matching slot. Identical artwork can be ambiguous.
+
+**Verify visible bags** reads the first grid and the expanded second grid without opening either one. **Auto-hover items** checks visible items in background games by reading the upgrade in the tooltip title. It leaves the desktop pointer in place and sends no clicks. The game must be unminimized at 1024 × 768. Checks pause while the game has focus, during potion handling and while Live preview is open. Keep the inventory visible long enough to scan it. Covered slots and unreadable titles can be missed. The minimum controls recording only. Pickup keys stay unchanged.
+
+**Detected** means a pickup message was seen. **Verified** means an inventory reading matched it. **Inventory** can indicate an upgraded item discovered in an existing bag or a confirmed increase in a marked item. Regular marked items start with a baseline and require two readings for an increase. The two sources are paired for 30 seconds for regular items and four minutes for upgrades to allow the initial inventory scan. Moving or trading items can also change the counts.
+
+**Dashboard** and **Session** show the item count and last pickup by character. **Daily history** lets you filter by local day, character or item, sort by upgrade and export the filtered rows across all pages as CSV. **Clear day…** removes the selected date for all characters. **Clear all…** removes all saved dates. Both ask for confirmation, include rows hidden by filters and preserve your watchlist and session counters. The watchlist and daily history live in `%LOCALAPPDATA%\NeoimperioKeyPresser\ValuableLoot` and survive a session reset or restart.
+
 ### Automatic respawn
 
 When a running character dies, MANCO-BOT sounds a warning, shows a Windows notification with the character’s name, and highlights that account under **General → Dashboard**. Death warnings also work with **Auto-respawn on death** turned off. Once the death prompt clears and MANCO-BOT sees the same character alive again, the reminder tells you to move them back to the farming site.

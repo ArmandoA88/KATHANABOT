@@ -53,6 +53,11 @@ Friend Module Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware)
         Application.EnableVisualStyles()
         Application.SetCompatibleTextRenderingDefault(False)
+        If args.Contains("--valuable-loot") Then
+            RunWithMessageLoop(Sub() ValuableLootChecks.Run(AddressOf Check))
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--game-tabs-only") Then
             GameTabChecks.Run(AddressOf Check, args.Contains("--layout"))
             If args.Contains("--layout") Then ModernUiChecks.Render(AddressOf Check)
@@ -328,6 +333,7 @@ Friend Module Program
               "INPUT layout matches the Windows native ABI")
         RunScheduleChecks()
         AccountMonitoringChecks.Run(AddressOf Check)
+        ValuableLootChecks.Run(AddressOf Check)
         CharacterSelectionChecks.Run(AddressOf Check)
         DeathDialogChecks.Run(AddressOf Check)
         RunCtrlShiftChecks()

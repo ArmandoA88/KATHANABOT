@@ -31,7 +31,8 @@ Public Class PixelPickerForm
         End Get
     End Property
 
-    Public Sub New(source As Bitmap, caption As String, Optional markBar As Boolean = False, Optional icon As Boolean = False, Optional rowCount As Integer = 0, Optional textArea As Boolean = False)
+    Public Sub New(source As Bitmap, caption As String, Optional markBar As Boolean = False, Optional icon As Boolean = False, Optional rowCount As Integer = 0, Optional textArea As Boolean = False,
+                   Optional instructions As String = Nothing)
         If source Is Nothing Then Throw New ArgumentNullException(NameOf(source))
         _source = DirectCast(source.Clone(), Bitmap)
         _icon = icon OrElse textArea
@@ -65,6 +66,7 @@ Public Class PixelPickerForm
         If icon Then _hint.Text = "Drag around the artwork inside the active buff icon. Leave out its timer and border."
         If textArea Then _hint.Text = $"Drag around the message line or chat area you want {BotName} to read."
         If rowCount > 0 Then _hint.Text = $"Drag across all {rowCount} active icons, from the first left edge to the last right edge. Select the artwork above the timer numbers."
+        If instructions IsNot Nothing Then _hint.Text = instructions
         _preview.Image = _source
         _preview.AccessibleName = _hint.Text
         _preview.Margin = New Padding(0)

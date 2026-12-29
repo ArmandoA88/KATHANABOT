@@ -50,6 +50,14 @@ Partial Public Class SimpleKeyPresserForm
         _areaSelect.Items.AddRange(TextWatchSettings.AreaNames)
         _areaSelect.SelectedIndex = 0
         tools.Controls.AddRange({_areaSelect, _markText, _testText, _tryFrozen, _goldText, _greenText, match, _acknowledge})
+        If _workspace IsNot Nothing Then
+            Dim loot As New ModernButton With {.Text = "Valuable Loot…", .AutoSize = True}
+            AddHandler loot.Click, Sub()
+                _workspace._gameTabs.SelectedIndex = 0
+                DirectCast(_workspace._lootPage.Parent, TabControl).SelectedTab = _workspace._lootPage
+            End Sub
+            tools.Controls.Add(loot)
+        End If
         layout.Controls.Add(tools, 0, 0)
         layout.Controls.Add(_textRegionLabel, 0, 1)
         layout.Controls.Add(_ruleHint, 0, 2)
@@ -298,6 +306,7 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Private Sub InterruptText()
+        ResetLoot()
         _discardText = True
         ObserveInventory(Nothing)
         For Each run In _regionRuns
@@ -344,6 +353,7 @@ Partial Public Class SimpleKeyPresserForm
                     result = New GameTextReading With {.Status = "Game size changed. Waiting for a fresh reading."}
                 End If
                 Dim run = _regionRuns(_readingIndex)
+                If run.Index = 0 Then OfferLootText(result, run.Region)
                 run.Latest = ReadingLabel(result)
                 If run.Index = 3 Then
                     Dim wasLow = _inventoryState.Low

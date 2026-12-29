@@ -122,6 +122,7 @@ Partial Public Class SimpleKeyPresserForm
                 End If
                 _observedHud = detected.Panel
                 _hudReadAt = detected.ObservedAt
+                OfferLootBags(detected, now)
                 If detected.MapName <> "" Then _map.RememberMap(_characterName, detected.MapName)
                 If _followHud.Checked AndAlso Not _pickingPixel AndAlso _observedHud IsNot Nothing Then ApplyObservedHud()
                 If Not _running AndAlso _followHud.Checked AndAlso _observedHud IsNot Nothing Then
@@ -144,7 +145,9 @@ Partial Public Class SimpleKeyPresserForm
             Dim window = _boundLauncher
             ' Running games already have a navigation reader. Reuse the idle HUD frame otherwise.
             Dim plan = If(_running, Nothing, _map?.DisplayPlan())
-            _characterRead = Task.Run(Function() CharacterNameReader.Read(window, plan))
+            Dim icons = If(_valuableLootTracker IsNot Nothing AndAlso Not _potionDragActive AndAlso Not _capturingTooltip, _workspace._markedLoot, Nothing)
+            Dim inspect = icons IsNot Nothing AndAlso _workspace._autoHover
+            _characterRead = Task.Run(Function() CharacterNameReader.Read(window, plan, icons, inspect))
         End If
     End Sub
 
@@ -620,7 +623,8 @@ Partial Public Class SimpleKeyPresserForm
         AddHandler _accountList.Disposed, Sub() rowSizer.Dispose()
         Dim columns As (Title As String, Width As Integer)() = {
             ("Account", 128), ("Status", 79), ("Health", 84), ("Mana", 84), ("EXP", 84),
-            ("EXP / hour", 85), ("Level ETA", 84), ("Oro", 84), ("Oro/hora", 84), ("Runtime", 69), ("Alerts", 180)}
+            ("EXP / hour", 85), ("Level ETA", 84), ("Oro", 84), ("Oro/hora", 84), ("Runtime", 69), ("Alerts", 180),
+            ("Loot", 64), ("Last loot", 190)}
         For Each column In columns
             _accountList.Columns.Add(column.Title, column.Title, column.Width)
         Next
@@ -995,7 +999,9 @@ Partial Public Class SimpleKeyPresserForm
                 End If
             End If
             If Not drawDashboard Then Continue For
-            Dim values = {caption, status, "", "", "", rateText, etaText, oro, hourly, elapsed, notes}
+            Dim loot = If(slot <= 0 OrElse game Is Nothing, Nothing, _statistics.LootFor(slot, game.SessionName()))
+            Dim values = {caption, status, "", "", "", rateText, etaText, oro, hourly, elapsed, notes,
+                If(loot?.LootCount.ToString("N0"), "—"), If(loot?.LastLoot, "—")}
             If game IsNot Nothing AndAlso game._characterName.Length > 0 AndAlso (row Is Nothing OrElse row.Text <> caption) AndAlso
                 Not _settings.DashboardColumnWidths.ContainsKey("Account") Then
                 Dim column = _accountList.Columns(0)
@@ -1036,6 +1042,7 @@ Partial Public Class SimpleKeyPresserForm
             End If
         Next
         _statistics.Observe(overview)
+        RefreshLoot()
         _sessionPage.RefreshStatistics()
         _livePage.UpdateGames(overview)
         ' Use the same readings for every view, independent of the visible page or Problems filter.
