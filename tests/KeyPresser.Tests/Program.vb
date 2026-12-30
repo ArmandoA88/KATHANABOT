@@ -53,6 +53,11 @@ Friend Module Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware)
         Application.EnableVisualStyles()
         Application.SetCompatibleTextRenderingDefault(False)
+        If args.Contains("--bag-drop-window") Then
+            RunWithMessageLoop(Sub() SecondBagChecks.WindowTest(AddressOf Check))
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--valuable-loot") Then
             RunWithMessageLoop(Sub() ValuableLootChecks.Run(AddressOf Check))
             Environment.ExitCode = If(_failures = 0, 0, 1)

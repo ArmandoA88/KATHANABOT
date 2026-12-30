@@ -39,6 +39,26 @@ Partial Friend NotInheritable Class MapNavigator
         Return Rectangle.Empty
     End Function
 
+    ' During a drop question the docked minimap can move above the inventory,
+    ' covering the last three columns of the tab. Only the confirmation reader
+    ' uses this layout, after both grids and the source were seen unobstructed.
+    Friend Shared Function InventoryBehindPromptMap(frame As GameTextReading) As Rectangle
+        If Not BagDropDialog.HasFrame(frame) Then Return Rectangle.Empty
+        Dim w = frame.ClientSize.Width, px = frame.Pixels
+        Dim mapX = w - CompactMapSize.Width
+        If Not HasCompactMapBorder(px, mapX, w) OrElse Not IsCompactMapToolbar(frame, mapX + 6, 7) Then Return Rectangle.Empty
+        Dim panel As New Rectangle(w - 280, 0, 280, 466)
+        Dim left = panel.X + 60
+        For row = 0 To InventoryTitle.Length - 1
+            Dim start = (panel.Y + 37 + row) * w + left
+            For col = 0 To mapX - left - 1
+                Dim expected = If((InventoryTitle(row) And (1UL << col)) <> 0, &HFFFFFF, 0)
+                If (px(start + col) And &HFFFFFF) <> expected Then Return Rectangle.Empty
+            Next
+        Next
+        Return panel
+    End Function
+
     Private Shared Sub InspectReturnPanels(frame As GameTextReading, sample As NavigationReading)
         sample.InventoryInspected = True
         sample.Inventory = FindReturnInventory(frame)

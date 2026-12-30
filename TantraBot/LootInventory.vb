@@ -84,12 +84,13 @@ Friend Module LootInventory
         Return New GameTextReading With {.CapturedArea = New Rectangle(Drawing.Point.Empty, box.Size), .ClientSize = box.Size, .Pixels = data}
     End Function
 
-    Friend Function Cells(frame As GameTextReading) As List(Of Rectangle)
+    Friend Function Cells(frame As GameTextReading, Optional dropPrompt As Boolean = False) As List(Of Rectangle)
         Dim result As New List(Of Rectangle)
         If frame Is Nothing OrElse frame.ClientSize <> MapNavigator.GameSize OrElse
             frame.CapturedArea <> New Rectangle(Drawing.Point.Empty, MapNavigator.GameSize) OrElse
             frame.Pixels Is Nothing OrElse frame.Pixels.Length <> frame.ClientSize.Width * frame.ClientSize.Height Then Return result
         Dim panel = MapNavigator.FindReturnInventory(frame)
+        If panel.IsEmpty AndAlso dropPrompt Then panel = MapNavigator.InventoryBehindPromptMap(frame)
         If panel.IsEmpty OrElse Not frame.CapturedArea.Contains(panel) OrElse Not ManaSlotReader.GridVisible(frame, panel, False) Then Return result
         Dim expanded = Not ManaSlotReader.ExpandedInventory(frame, panel).IsEmpty
         For bag = 0 To If(expanded, 1, 0)

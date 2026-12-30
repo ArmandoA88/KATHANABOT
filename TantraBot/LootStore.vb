@@ -14,7 +14,20 @@ Friend NotInheritable Class LootStore
     Private ReadOnly _clearedDays As New Dictionary(Of Date, DateTimeOffset)
     Private _clearedAll As DateTimeOffset
     Private Shared ReadOnly Options As New JsonSerializerOptions With {.IgnoreReadOnlyProperties = True}
-    Friend Version As Long
+    Private _pickupVersion, _dropVersion As Long
+
+    Friend Function Version(dropped As Boolean) As Long
+        Return If(dropped, _dropVersion, _pickupVersion)
+    End Function
+
+    Private Sub MarkChanged(dropped As Boolean)
+        If dropped Then
+            _dropVersion += 1
+        Else
+            _pickupVersion += 1
+        End If
+    End Sub
+
     Friend ReadOnly Property Failure As String
         Get
             SyncLock _outbox
@@ -50,16 +63,26 @@ Friend NotInheritable Class LootStore
         End Try
     End Sub
 
-    Private Function DailyPath(day As DateTime) As String
-        Return Path.Combine(_folder, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) & ".jsonl")
+    Private Function HistoryFolder(dropped As Boolean) As String
+        Return If(dropped, Path.Combine(_folder, "Dropped"), _folder)
     End Function
+
+    Private Function DailyPath(day As DateTime, dropped As Boolean) As String
+        Return Path.Combine(HistoryFolder(dropped), day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) & ".jsonl")
+    End Function
+
+    Friend Sub RecordDrop(slot As Long, owner As String, item As String, result As BagDropResult)
+        If result <> BagDropResult.Removed Then Return
+        Record(New LootEntry With {.Slot = slot, .Character = owner, .Item = item,
+            .Quantity = 1, .Verified = 1, .Dropped = True})
+    End Sub
 
     Friend Sub Record(entry As LootEntry, Optional isNew As Boolean = True)
         SyncLock _outbox
             ' A late inventory confirmation must not recreate an entry cleared by the user.
             If Not isNew AndAlso (entry.Acquired <= _clearedAll OrElse entry.Acquired <= _clearedDays.GetValueOrDefault(entry.Acquired.Date)) Then Return
             _outbox.Enqueue(entry.Snapshot())
-            Version += 1
+            MarkChanged(entry.Dropped)
         End SyncLock
         Pump()
     End Sub
@@ -73,7 +96,6 @@ Friend NotInheritable Class LootStore
 
     Private Sub Drain()
         Try
-            Directory.CreateDirectory(_folder)
             Do
                 Dim entry As LootEntry
                 SyncLock _outbox
@@ -82,7 +104,8 @@ Friend NotInheritable Class LootStore
                 End SyncLock
                 ' A later verification is a revision of the same ID on the pickup's original local day.
                 Dim data = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(entry, Options) & vbLf)
-                Using stream As New FileStream(DailyPath(entry.Acquired.Date), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read)
+                Directory.CreateDirectory(HistoryFolder(entry.Dropped))
+                Using stream As New FileStream(DailyPath(entry.Acquired.Date, entry.Dropped), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read)
                     If stream.Length > 0 Then
                         stream.Position = stream.Length - 1
                         If stream.ReadByte() <> 10 Then stream.WriteByte(10)
@@ -111,36 +134,40 @@ Friend NotInheritable Class LootStore
 
     ' Called on the same UI thread as Record. Finish any outstanding appends before
     ' removing the selected daily files. Never delete settings or unrelated files.
-    Friend Sub ClearHistory(day As Date?)
+    Friend Sub ClearHistory(day As Date?, Optional dropped As Boolean = False)
         Flush()
         SyncLock _outbox
-            If _outbox.Count > 0 Then Throw New IOException("Wait for the pending pickups to finish saving and try again.")
+            If _outbox.Count > 0 Then Throw New IOException("Wait for pending records to finish saving and try again.")
+            Dim folder = HistoryFolder(dropped)
+            ' Only pickups can have late revisions. Clearing drops must not suppress those.
             Dim cutoff = DateTimeOffset.Now
-            Version += 1
+            MarkChanged(dropped)
             If day.HasValue Then
-                If Directory.Exists(_folder) Then File.Delete(DailyPath(day.Value.Date))
-                _clearedDays(day.Value.Date) = cutoff
-            ElseIf Directory.Exists(_folder) Then
-                For Each fileName In Directory.GetFiles(_folder, "*.jsonl")
+                If Directory.Exists(folder) Then File.Delete(DailyPath(day.Value.Date, dropped))
+                If Not dropped Then _clearedDays(day.Value.Date) = cutoff
+            ElseIf Directory.Exists(folder) Then
+                For Each fileName In Directory.GetFiles(folder, "*.jsonl", SearchOption.TopDirectoryOnly)
                     Dim stamp As Date
                     If Not DateTime.TryParseExact(Path.GetFileNameWithoutExtension(fileName), "yyyy-MM-dd", CultureInfo.InvariantCulture,
                                                    DateTimeStyles.None, stamp) Then Continue For
                     File.Delete(fileName)
-                    _clearedDays(stamp) = cutoff
+                    If Not dropped Then _clearedDays(stamp) = cutoff
                 Next
-                _clearedAll = cutoff
-                _clearedDays.Clear()
+                If Not dropped Then
+                    _clearedAll = cutoff
+                    _clearedDays.Clear()
+                End If
             End If
         End SyncLock
     End Sub
 
-    Friend Function ReadDay(day As DateTime, ByRef damaged As Integer) As LootEntry()
+    Friend Function ReadDay(day As DateTime, ByRef damaged As Integer, Optional dropped As Boolean = False) As LootEntry()
         Dim rows As New Dictionary(Of Guid, LootEntry)
         Dim pending As LootEntry()
         SyncLock _outbox
             pending = _outbox.ToArray()
         End SyncLock
-        Dim fileName = DailyPath(day)
+        Dim fileName = DailyPath(day, dropped)
         damaged = 0
         If File.Exists(fileName) Then
             Using stream As New FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite Or FileShare.Delete),
@@ -148,7 +175,7 @@ Friend NotInheritable Class LootStore
                 While Not reader.EndOfStream
                     Try
                         Dim row = JsonSerializer.Deserialize(Of LootEntry)(reader.ReadLine(), Options)
-                        If row Is Nothing OrElse row.Id = Guid.Empty OrElse row.Quantity < 1 OrElse
+                        If row Is Nothing OrElse row.Dropped <> dropped OrElse row.Id = Guid.Empty OrElse row.Quantity < 1 OrElse
                             String.IsNullOrWhiteSpace(row.Item) OrElse String.IsNullOrWhiteSpace(row.Character) Then
                             damaged += 1
                         Else
@@ -161,7 +188,7 @@ Friend NotInheritable Class LootStore
             End Using
         End If
         For Each row In pending
-            If row.Acquired.Date = day.Date Then rows(row.Id) = row
+            If row.Dropped = dropped AndAlso row.Acquired.Date = day.Date Then rows(row.Id) = row
         Next
         Return rows.Values.OrderByDescending(Function(entry) entry.Acquired).ToArray()
     End Function

@@ -267,7 +267,7 @@ Friend Module MapRequestFrameChecks
               "Two different compact map origins withhold both the position and the layout choice")
     End Sub
 
-    Private Sub Stamp(frame As GameTextReading, image As Bitmap, source As Rectangle, destination As Point)
+    Friend Sub Stamp(frame As GameTextReading, image As Bitmap, source As Rectangle, destination As Point)
         For y = 0 To source.Height - 1
             Dim start = (destination.Y + y) * frame.CapturedArea.Width + destination.X
             For x = 0 To source.Width - 1

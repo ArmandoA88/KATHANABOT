@@ -707,7 +707,7 @@ Partial Public Class SimpleKeyPresserForm
                 End If
                 ' A verified launcher with an unresponsive first window can
                 ' be checked for a freeze, but must not receive dialog input.
-                If game Is Nothing OrElse game._potionDragActive Then Continue For
+                If game Is Nothing OrElse game._potionDragActive OrElse game._bagInputBusy Then Continue For
                 Dim reportDeath As Action = If(watchDeath, New Action(AddressOf game.ReportCharacterDeath), Nothing)
                 Dim reportDeathCleared As Action = If(watchDeath, New Action(AddressOf game.ReportDeathPromptCleared), Nothing)
                 Dim autoRespawn = watchDeath AndAlso game._settings.AutoRespawn AndAlso Not If(game._map?.OwnsRespawnClick, False)
@@ -1519,6 +1519,8 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub OnTimerTick(sender As Object, e As EventArgs)
         If Not _running Then Return
+        If _mobLootKey.Holding AndAlso (Not MobLootActive OrElse Not MobWindowReady() OrElse _pauseRepeats OrElse
+            GroupPaused OrElse FreezePending OrElse LoginPending OrElse _unresponsive) Then _mobLootKey.Release()
         If FreezePending Then
             If _wasReady Then
                 PausePixelChecks("Waiting for frozen game to close.")
@@ -1577,7 +1579,7 @@ Partial Public Class SimpleKeyPresserForm
         End If
         CheckPixelTriggers(now)
         If Not _running OrElse Not _wasReady OrElse (_map IsNot Nothing AndAlso _map.BlocksCombat) Then Return
-        If CheckPotionRefill() Then Return
+        If _bagInputBusy OrElse CheckPotionRefill() Then Return
         If now < _deferUntil Then Return
         If _manaPending Then
             _manaPending = False
@@ -1587,6 +1589,7 @@ Partial Public Class SimpleKeyPresserForm
         If Not _pauseBuffs AndAlso Not SendDueBuff(now) Then Return
         Dim targetUpdated = PollMobTarget()
         PollLoot()
+        If _bagInputBusy Then Return
         If Not CheckTextTriggers(now) Then Return
         If targetUpdated AndAlso MobLootActive AndAlso Not CheckMobLoot() Then Return
         If _potionCheck Is Nothing Then CheckMissingOro(Environment.TickCount64)
@@ -1605,11 +1608,18 @@ Partial Public Class SimpleKeyPresserForm
         Next
     End Sub
 
-    Private Function SendConfiguredKey(key As String) As Boolean
+    Private Function SendConfiguredKey(key As String, Optional holdForLoot As Boolean = False) As Boolean
         Dim errorMessage As String = Nothing
-        Dim sent = If(_settings.BackgroundMode,
-            KeyPresserInput.TryPressBackground(_target.Handle, _target.ProcessId, key, errorMessage),
-            KeyPresserInput.TryPress(_target.Handle, _target.ProcessId, key, errorMessage))
+        Dim sent As Boolean
+        If key = "F" AndAlso holdForLoot Then
+            sent = _mobLootKey.TryHold(_target.Handle, _target.ProcessId, Not _settings.BackgroundMode, errorMessage)
+        Else
+            ' A short F from another rule would release a death pickup early.
+            If key = "F" AndAlso _mobLootKey.Holding Then Return True
+            sent = If(_settings.BackgroundMode,
+                KeyPresserInput.TryPressBackground(_target.Handle, _target.ProcessId, key, errorMessage),
+                KeyPresserInput.TryPress(_target.Handle, _target.ProcessId, key, errorMessage))
+        End If
         If Not sent Then
             If errorMessage.StartsWith("Waiting", StringComparison.Ordinal) Then
                 _wasReady = False
@@ -2086,6 +2096,7 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Protected Overrides Sub OnFormClosing(e As FormClosingEventArgs)
+        _mobLootKey.Release()
         _timer.Stop()
         _overlayTimer.Stop()
         _settingsSaveTimer.Stop()
@@ -2112,6 +2123,7 @@ Partial Public Class SimpleKeyPresserForm
 
     Protected Overrides Sub Dispose(disposing As Boolean)
         If disposing Then
+            _mobLootKey.Release()
             ResetPotionRefills()
             DisposeMiniPanel()
             ClearGameFlash()

@@ -10,6 +10,11 @@ Friend NotInheritable Class LootPage
     Private ReadOnly _verify As New CheckBox With {.Text = "Verify visible bags", .AutoSize = True}
     Private ReadOnly _alerts As New CheckBox With {.Text = "Show alerts", .AutoSize = True}
     Private ReadOnly _hover As New CheckBox With {.Text = "Auto-hover items", .AutoSize = True}
+    Private ReadOnly _drop As New CheckBox With {.Text = "Auto-drop gear from bag II (all games)", .AutoSize = True}
+    Private ReadOnly _dropStatus As New Label With {.AutoEllipsis = True, .Width = 388, .Height = 23,
+        .TextAlign = ContentAlignment.MiddleLeft, .Tag = "muted"}
+    Private ReadOnly _blocked As New SortedSet(Of Long)()
+    Private _removed As Integer
     Private ReadOnly _minimum As New UpgradeSelector With {.Width = 82, .DropDownStyle = ComboBoxStyle.DropDownList,
         .AccessibleName = "Minimum upgrade for all items"}
     Private ReadOnly _clearDay As ModernButton = ButtonFor("Clear day…")
@@ -18,10 +23,11 @@ Friend NotInheritable Class LootPage
     Private ReadOnly _error As New Label With {.AutoSize = True, .Visible = False, .Dock = DockStyle.Bottom, .Tag = "health"}
     Private ReadOnly _list As New SessionPage.SessionGrid(Of LootItem)("Shared loot watchlist")
     Private ReadOnly _events As New SessionPage.SessionGrid(Of LootEntry)("Daily loot history")
-    Private ReadOnly _day As New DateTimePicker With {.Format = DateTimePickerFormat.Short, .Width = 132, .AccessibleName = "Loot date"}
-    Private ReadOnly _people As New ModernComboBox With {.Width = 165, .DropDownStyle = ComboBoxStyle.DropDownList, .AccessibleName = "Loot character"}
-    Private ReadOnly _find As New TextBox With {.PlaceholderText = "Search items", .Width = 150, .AccessibleName = "Search items"}
-    Private ReadOnly _summary As New Label With {.AutoSize = True, .Tag = "accent", .Anchor = AnchorStyles.Left}
+    Private ReadOnly _dropped As RadioButton = HistoryChoice("Dropped items")
+    Private ReadOnly _day As New DateTimePicker With {.Format = DateTimePickerFormat.Short, .Width = 126, .AccessibleName = "Loot date"}
+    Private ReadOnly _people As New ModernComboBox With {.Width = 148, .DropDownStyle = ComboBoxStyle.DropDownList, .AccessibleName = "Loot character"}
+    Private ReadOnly _find As New TextBox With {.PlaceholderText = "Search items", .Width = 120, .AccessibleName = "Search items"}
+    Private ReadOnly _summary As New Label With {.AutoSize = True, .MinimumSize = New Size(186, 0), .Tag = "accent", .Anchor = AnchorStyles.Left}
     Private ReadOnly _prev As ModernButton = ButtonFor("Previous")
     Private ReadOnly _next As ModernButton = ButtonFor("Next")
     Private ReadOnly _export As ModernButton = ButtonFor("Export CSV…")
@@ -50,6 +56,16 @@ Friend NotInheritable Class LootPage
         Return New ModernButton With {.AutoSize = True, .Text = caption, .Anchor = AnchorStyles.Left}
     End Function
 
+    Private Shared Function HistoryChoice(caption As String) As RadioButton
+        Dim choice As New RadioButton With {.Text = caption, .Appearance = Appearance.Button, .AutoSize = True,
+            .FlatStyle = FlatStyle.Flat, .UseVisualStyleBackColor = False, .Padding = New Padding(5, 3, 5, 3),
+            .TextAlign = ContentAlignment.MiddleCenter, .Cursor = Cursors.Hand}
+        choice.FlatAppearance.BorderColor = UiTheme.Border
+        choice.FlatAppearance.CheckedBackColor = UiTheme.Tint(UiTheme.Accent, 0.35)
+        choice.FlatAppearance.MouseOverBackColor = UiTheme.Raised
+        Return choice
+    End Function
+
     Private Shared Function Toolbar(ParamArray children As Control()) As FlowLayoutPanel
         Dim panel As New FlowLayoutPanel With {.Dock = DockStyle.Top, .AutoSize = True, .Padding = New Padding(4, 2, 4, 2)}
         For Each child In children
@@ -73,6 +89,7 @@ Friend NotInheritable Class LootPage
         _list.AddField("Inventory check", 144, Function(row) Verification(row))
         AddHandler _list.SortChanged, AddressOf RenderItems
         watch.Controls.Add(_list)
+        watch.Controls.Add(Toolbar(_drop, _dropStatus))
         _minimum.Items.Add("Off")
         For level = 1 To 15
             _minimum.Items.Add($"+{level}")
@@ -81,7 +98,8 @@ Friend NotInheritable Class LootPage
             .Margin = New Padding(16, 0, 0, 0)}, _minimum))
         watch.Controls.Add(Toolbar(_track, _verify, _hover, _alerts, _hint))
         watch.Controls.Add(New Label With {.Dock = DockStyle.Bottom, .AutoSize = True, .Padding = New Padding(6), .Tag = "muted",
-            .Text = "The minimum also applies to unlisted items. Keep bags open in background games for auto-hover."})
+            .Text = "Keep inventory open. Valioso, watchlist items, protected upgrades, potions and materials stay."})
+        AddHandler _drop.CheckedChanged, AddressOf DropChanged
         AddHandler add.Click, Sub() EditItem(Nothing, False)
         AddHandler edit.Click, Sub() EditItem(SelectedItem(), False)
         AddHandler mark.Click, Sub() EditItem(SelectedItem(), True)
@@ -102,6 +120,8 @@ Friend NotInheritable Class LootPage
         Next
 
         Dim today = ButtonFor("Today")
+        Dim valuables = HistoryChoice("Valiosos")
+        valuables.Checked = True
         _events.AddField("Local time", 90, Function(row) row.Acquired)
         _events.AddField("Character", 125, Function(row) row.Character)
         _events.AddField("Item", 136, Function(row) row.Item, weight:=180)
@@ -114,15 +134,11 @@ Friend NotInheritable Class LootPage
         history.Controls.Add(_events)
         _clearDay.Tag = "danger"
         _clearAll.Tag = "danger"
-        history.Controls.Add(Toolbar(_prev, _next, _summary, _clearDay, _clearAll))
-        history.Controls.Add(Toolbar(_day, today, _people, _find, _export))
+        history.Controls.Add(Toolbar(_prev, _next, _summary, _export, _clearDay, _clearAll))
+        history.Controls.Add(Toolbar(valuables, _dropped, _day, today, _people, _find))
         AddHandler _events.SortChanged, Sub() FilterHistory()
-        AddHandler _day.ValueChanged, Sub()
-            _history = {}
-            _shownDay = DateTime.MinValue
-            FilterHistory()
-            RefreshHistory()
-        End Sub
+        AddHandler _day.ValueChanged, AddressOf ResetHistory
+        AddHandler _dropped.CheckedChanged, AddressOf ResetHistory
         AddHandler today.Click, Sub() _day.Value = DateTime.Now
         AddHandler _people.SelectedIndexChanged, Sub() FilterHistory()
         AddHandler _find.TextChanged, Sub() FilterHistory()
@@ -158,7 +174,44 @@ Friend NotInheritable Class LootPage
         _alerts.Checked = _config.ShowAlerts
         _minimum.SelectedIndex = _config.MinimumUpgrade
         _hover.Checked = _config.CheckTooltips
+        _drop.Checked = _config.DropEnabled
         _updating = False
+    End Sub
+
+    Private Sub DropChanged(sender As Object, e As EventArgs)
+        If _updating Then Return
+        If _drop.Checked Then
+            Dim protect = If(_config.MinimumUpgrade = 0, "all upgrades", $"upgrades +{_config.MinimumUpgrade} and above")
+            If MessageBox.Show(Me, "Drop unprotected clothing, earrings, necklaces, rings, bracelets and weapons from bag II in ALL running games?" &
+                vbCrLf & vbCrLf & $"Keeps items marked Valioso or Valiosa, watchlist items, {protect}, potions, materials and unrecognized items." &
+                vbCrLf & vbCrLf & "MANCO-BOT will open bag II and accept matching drop prompts automatically. Dropped items may be lost permanently.",
+                "Enable automatic drops?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) <> DialogResult.Yes Then
+                RestoreOptions()
+                Return
+            End If
+        End If
+        SaveChanges(_config.Items)
+    End Sub
+
+    Friend Sub ShowDrop(slot As Long, owner As String, item As String, result As BagDropResult)
+        If IsDisposed OrElse Not _config.DropEnabled Then Return
+        If result = BagDropResult.Removed Then _removed += 1
+        If result = BagDropResult.CheckGame Then
+            _blocked.Add(slot)
+        Else
+            _blocked.Remove(slot)
+        End If
+        UpdateDropStatus(If(result = BagDropResult.Removed, $"{slot} · {owner} · {item}", $"Game {slot} · rechecking bag II"))
+    End Sub
+
+    ' A relaunched game gets a fresh inventory scan and no pending drag.
+    Friend Sub ForgetDropWarning(slot As Long)
+        If Not IsDisposed AndAlso _blocked.Remove(slot) Then UpdateDropStatus("Checking equipment in bag II")
+    End Sub
+
+    Private Sub UpdateDropStatus(status As String)
+        If _blocked.Count > 0 Then status = $"Check game {String.Join(", ", _blocked)} · awaiting clear bag"
+        _dropStatus.Text = $"Dropped {_removed} · {status}"
     End Sub
 
     Private Shared Function Verification(item As LootItem) As String
@@ -186,7 +239,14 @@ Friend NotInheritable Class LootPage
         Next
         If rows.Length > 0 AndAlso SelectedItem() Is Nothing Then _list.CurrentCell = _list.Rows(0).Cells(0)
         UpdateSelection()
-        _hover.Enabled = _config.Track AndAlso _config.VerifyInventory AndAlso _config.MinimumUpgrade > 0
+        _hover.Enabled = _config.Track AndAlso _config.VerifyInventory
+        _drop.Enabled = _hover.Enabled AndAlso _config.CheckTooltips
+        If Not _config.DropEnabled Then
+            _blocked.Clear()
+            _dropStatus.Text = If(_drop.Enabled, "Off · bag I is never cleared", "Needs tracking, visible bags and auto-hover")
+        ElseIf _blocked.Count = 0 Then
+            _dropStatus.Text = If(_removed = 0, "On · checking equipment in bag II", $"On · dropped {_removed} this session")
+        End If
         Dim count = _config.EnabledItems().Length
         _hint.Text = If(_config.Track, If(count = 1, "1 named item", $"{count} named items"), "Tracking paused")
     End Sub
@@ -194,7 +254,8 @@ Friend NotInheritable Class LootPage
     Private Sub SaveChanges(items As List(Of LootItem))
         If _store Is Nothing Then Return
         Dim config As New LootOptions With {.Items = items, .Track = _track.Checked, .VerifyInventory = _verify.Checked, .ShowAlerts = _alerts.Checked,
-            .MinimumUpgrade = _minimum.SelectedIndex, .CheckTooltips = _hover.Checked}
+            .MinimumUpgrade = _minimum.SelectedIndex, .CheckTooltips = _hover.Checked,
+            .DropSecondBagGear = _drop.Checked AndAlso _track.Checked AndAlso _verify.Checked AndAlso _hover.Checked}
         Try
             _store.Save(config)
         Catch ex As Exception
@@ -203,6 +264,7 @@ Friend NotInheritable Class LootPage
             Return
         End Try
         _config = config
+        RestoreOptions()
         _apply(config)
         RenderItems()
     End Sub
@@ -228,6 +290,15 @@ Friend NotInheritable Class LootPage
         SaveChanges(_config.Items.Where(Function(item) item IsNot selected).ToList())
     End Sub
 
+    Private Sub ResetHistory()
+        _historyGeneration += 1
+        _history = {}
+        _damaged = 0
+        _shownDay = DateTime.MinValue
+        FilterHistory()
+        RefreshHistory()
+    End Sub
+
     Friend Async Sub RefreshHistory()
         If IsDisposed OrElse Disposing OrElse _store Is Nothing OrElse Not Visible Then Return
         Dim failure = _store.Failure
@@ -236,16 +307,20 @@ Friend NotInheritable Class LootPage
         If _lastToday <> DateTime.Today Then
             Dim follow = _day.Value.Date = _lastToday
             _lastToday = DateTime.Today
-            If follow Then _day.Value = _lastToday
+            If follow Then
+                _day.Value = _lastToday
+                Return
+            End If
         End If
-        Dim day = _day.Value.Date, version = _store.Version, generation = _historyGeneration
+        Dim day = _day.Value.Date, dropped = _dropped.Checked
+        Dim version = _store.Version(dropped), generation = _historyGeneration
         If _shownDay = day AndAlso (day <> DateTime.Today OrElse _version = version OrElse Environment.TickCount64 < _nextRefresh) Then Return
         _reading = True
         _clearDay.Enabled = False
         _clearAll.Enabled = False
         Try
             Dim damaged As Integer
-            Dim entries = Await Task.Run(Function() _store.ReadDay(day, damaged))
+            Dim entries = Await Task.Run(Function() _store.ReadDay(day, damaged, dropped))
             If IsDisposed OrElse Disposing OrElse _day.Value.Date <> day OrElse generation <> _historyGeneration Then Return
             _shownDay = day
             _history = entries
@@ -263,13 +338,15 @@ Friend NotInheritable Class LootPage
             _updating = False
             FilterHistory(False)
         Catch ex As Exception
-            If Not IsDisposed Then _error.Text = "Cannot read loot history. " & ex.Message
+            If Not IsDisposed AndAlso generation = _historyGeneration Then _error.Text = "Cannot read loot history. " & ex.Message
         Finally
             _reading = False
             _updating = False
-            If Not IsDisposed Then
+            If Not IsDisposed AndAlso Not Disposing Then
                 _clearDay.Enabled = _history.Length > 0 OrElse _damaged > 0
                 _clearAll.Enabled = True
+                ' A day or history switch during the read invalidates the result and queues the latest view.
+                If generation <> _historyGeneration Then RefreshHistory()
             End If
         End Try
     End Sub
@@ -298,41 +375,42 @@ Friend NotInheritable Class LootPage
             _events.UpdateValues(i, {row.Acquired.ToString("HH:mm:ss"), PersonName(row), row.Item,
                 row.Quantity.ToString(), If(row.Upgrade > 0, $"+{row.Upgrade}", "—"), row.Evidence})
             _events.Rows(i).Cells(4).Style.ForeColor = If(row.Upgrade > 0, UiTheme.Warning, UiTheme.Muted)
-            _events.Rows(i).Cells(5).Style.ForeColor = If(row.Verified > 0, UiTheme.Success, UiTheme.AccentInk)
+            _events.Rows(i).Cells(5).Style.ForeColor = If(row.Dropped, UiTheme.Warning, If(row.Verified > 0, UiTheme.Success, UiTheme.AccentInk))
         Next
         Dim total = _filtered.Sum(Function(row) CLng(row.Quantity))
-        _summary.Text = If(total = 0, "No matching pickups", $"{_start + 1}–{_start + rows.Length} of {_filtered.Length}   ·   {total:N0} items") &
-            If(_damaged > 0, $"   ·   Unreadable rows ({_damaged})", "")
+        Dim empty = If(_dropped.Checked, If(_history.Length = 0, "No confirmed drops", "No matching drops"), "No matching pickups")
+        Dim count = If(total = 1, "1 item", $"{total:N0} items")
+        Dim range = If(_filtered.Length > PageSize, $"{_start + 1}–{_start + rows.Length} of {_filtered.Length} · ", "")
+        _summary.Text = If(total = 0, empty, range & count) &
+            If(_damaged > 0, $" · {_damaged} unreadable", "")
     End Sub
 
     Private Sub ClearHistory(day As Date?)
         If _store Is Nothing OrElse _reading Then Return
+        Dim dropped = _dropped.Checked
+        Dim category = If(dropped, "dropped item", "Valiosos")
         Dim scope = If(day.HasValue, $"on {day.Value:D}", "on ALL saved dates")
-        If MessageBox.Show(Me, $"Permanently delete all loot records {scope} for every character, including rows hidden by filters?" &
-            vbCrLf & vbCrLf & "The watchlist and session counters will stay unchanged.", "Clear loot history",
+        If MessageBox.Show(Me, $"Permanently delete all {category} records {scope} for every character, including rows hidden by filters?" &
+            vbCrLf & vbCrLf & "The other history, watchlist and session counters will stay unchanged.", "Clear loot history",
             MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) <> DialogResult.Yes Then Return
         Try
-            ' A refresh may have started while the confirmation dialog was open.
-            _historyGeneration += 1
-            _store.ClearHistory(day)
+            _store.ClearHistory(day, dropped)
             _find.Clear()
             _people.SelectedIndex = 0
-            _history = {}
-            _damaged = 0
-            FilterHistory()
         Catch ex As Exception
             MessageBox.Show(Me, ex.Message, "Could not finish clearing history", MessageBoxButtons.OK, MessageBoxIcon.Error)
         Finally
-            _shownDay = Date.MinValue
-            RefreshHistory()
+            ResetHistory()
         End Try
     End Sub
 
     Private Sub ExportHistory()
-        Using dialog As New SaveFileDialog With {.FileName = $"Valuable-loot-{_day.Value:yyyy-MM-dd}.csv", .Filter = "CSV files|*.csv", .DefaultExt = "csv"}
+        Dim prefix = If(_dropped.Checked, "Dropped-items", "Valuable-loot")
+        Dim rows = _filtered
+        Using dialog As New SaveFileDialog With {.FileName = $"{prefix}-{_day.Value:yyyy-MM-dd}.csv", .Filter = "CSV files|*.csv", .DefaultExt = "csv"}
             If dialog.ShowDialog(Me) <> DialogResult.OK Then Return
             Try
-                LootStore.Export(dialog.FileName, _filtered)
+                LootStore.Export(dialog.FileName, rows)
             Catch ex As Exception
                 MessageBox.Show(Me, ex.Message, "Export failed", MessageBoxButtons.OK, MessageBoxIcon.Error)
             End Try

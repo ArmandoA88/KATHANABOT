@@ -9,7 +9,14 @@ Friend NotInheritable Class LootOptions
     Public Property ShowAlerts As Boolean = True
     Public Property MinimumUpgrade As Integer = 4
     Public Property CheckTooltips As Boolean = True
+    Public Property DropSecondBagGear As Boolean
     Public Property Items As New List(Of LootItem)
+
+    Friend ReadOnly Property DropEnabled As Boolean
+        Get
+            Return DropSecondBagGear AndAlso Track AndAlso VerifyInventory AndAlso CheckTooltips
+        End Get
+    End Property
 
     Friend Function Validate() As String
         If Items Is Nothing Then Return "The item list is missing."
@@ -50,6 +57,8 @@ Friend NotInheritable Class LootEntry
     Public Property Item As String
     Public Property Quantity As Integer
     Public Property FromInventory As Boolean
+    <System.Text.Json.Serialization.JsonIgnore(Condition:=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)>
+    Public Property Dropped As Boolean
     Public Property Verified As Integer
 
     Friend ReadOnly Property Upgrade As Integer
@@ -60,6 +69,7 @@ Friend NotInheritable Class LootEntry
 
     Friend ReadOnly Property Evidence As String
         Get
+            If Dropped Then Return "Dropped"
             If FromInventory Then Return "Inventory"
             If Verified = 0 Then Return "Detected"
             Return If(Verified = Quantity, "Verified", $"Verified {Verified}/{Quantity}")

@@ -67,7 +67,7 @@ Partial Public Class SimpleKeyPresserForm
     Private Sub CheckRouteRecovery()
         Dim capturedAt As Long, hp, mana As Integer
         If Not _map.TryRouteVitals(_confirmedWindowName, Environment.TickCount64, capturedAt, hp, mana) OrElse
-            Not CanSendPotionInput(_confirmedWindowName) OrElse NativeMethods.IsIconic(_target.Handle) Then
+            _bagInputBusy OrElse Not CanSendPotionInput(_confirmedWindowName) OrElse NativeMethods.IsIconic(_target.Handle) Then
             ResetRouteRecovery()
             Return
         End If

@@ -10,8 +10,14 @@ Friend Module MobFilterCombatChecks
     Friend Class Receiver
         Inherits Form
         Public ReadOnly Received As New List(Of Keys)
+        Friend ReadOnly FDown As New List(Of Long)
+        Friend ReadOnly FUp As New List(Of Long)
         Protected Overrides Sub WndProc(ByRef m As Message)
             If m.Msg = NativeMethods.WM_KEYDOWN Then Received.Add(CType(m.WParam.ToInt32(), Keys))
+            If m.WParam = New IntPtr(CInt(Keys.F)) Then
+                If m.Msg = NativeMethods.WM_KEYDOWN Then FDown.Add(Environment.TickCount64)
+                If m.Msg = NativeMethods.WM_KEYUP Then FUp.Add(Environment.TickCount64)
+            End If
             MyBase.WndProc(m)
         End Sub
     End Class
@@ -314,9 +320,13 @@ Friend Module MobFilterCombatChecks
                   "A remnant of red above the exposed frame invalidates an apparent zero")
 
             Dim loot = DirectCast(s.Field("_lootOnDeath"), CheckBox), received = s.Game.Received
-            For Each rule In s.Rules.Rules
-                rule.Enabled = False
+            ' The one-second measurement spans the 500 ms autosave. Keep the
+            ' controls in sync so the fixture does not re-enable its default skills.
+            Dim grid = DirectCast(s.Field("_keyTable"), TableLayoutPanel)
+            For Each box In grid.Controls.OfType(Of CheckBox)()
+                If box.Checked Then box.Checked = False
             Next
+            s.CallMethod("SaveSettings")
             s.Due()
             s.FeedHud(live, 210)
             s.FeedHud(live, 110)
@@ -332,9 +342,18 @@ Friend Module MobFilterCombatChecks
             check(received.Count = 0, "A living selected mob does not send F")
             s.FeedHud(dead, 135)
             check(received.SequenceEqual({Keys.F}), "The first named zero after live Zaku Gosu sends F with timed repeats off")
+            check(s.Game.FUp.Count = 0 AndAlso s.Game.FDown.Count = 1, "Death F returns immediately with only key-down queued")
             s.FeedHud(dead, 115)
             s.Tick()
             check(received.SequenceEqual({Keys.F}), "Repeated zero readings and idle timer ticks do not loot the same death twice")
+            Dim deadline = Environment.TickCount64 + 2500
+            While s.Game.FUp.Count = 0 AndAlso Environment.TickCount64 < deadline
+                Application.DoEvents()
+                Threading.Thread.Sleep(5)
+            End While
+            Dim heldMs = If(s.Game.FUp.Count > 0, s.Game.FUp(0) - s.Game.FDown(0), -1L)
+            check(s.Game.FUp.Count = 1 AndAlso heldMs >= 950 AndAlso heldMs < 1600,
+                  $"Death F holds for one second without another combat tick ({heldMs} ms)")
             s.FeedHud(nextLive, 85)
             s.FeedHud(nextLive, 55)
             s.FeedHud(nextDead, 45)
@@ -385,7 +404,8 @@ Friend Module MobFilterCombatChecks
             s.FeedHud(dead, 5)
             check(received.Count = 0, "A pause prevents pickup and cannot leave a pending F on resume")
             s.CallMethod("ResetMobEvidence")
-            s.Rules.Rules.Single(Function(rule) rule.Key = "F").Enabled = True
+            grid.Controls.OfType(Of CheckBox)().Single(Function(box) box.AccessibleName = "Enable F").Checked = True
+            s.CallMethod("SaveSettings")
             s.Due()
             s.FeedHud(live, 200)
             s.FeedHud(live, 120)
@@ -395,10 +415,33 @@ Friend Module MobFilterCombatChecks
             s.FeedHud(dead, 5)
             check(received.SequenceEqual({Keys.F}), "With the block list off, a death and a due F repeat still send just one F")
             received.Clear()
+            Dim ups = s.Game.FUp.Count
             loot.Checked = False
+            Application.DoEvents()
+            check(s.Game.FUp.Count = ups + 1, "Disabling mob loot releases an outstanding F immediately")
             s.Due()
             s.Tick()
-            check(received.SequenceEqual({Keys.F}), "Disabling loot on death restores the configured F repeat")
+            check(received.SequenceEqual({Keys.F}) AndAlso s.Game.FUp.Count = ups + 2 AndAlso s.Game.FUp.Last() - s.Game.FDown.Last() < 150,
+                  "Disabling loot on death restores the short configured F repeat")
+            loot.Checked = True
+            s.FeedHud(live, 100)
+            s.FeedHud(dead, 10)
+            ups = s.Game.FUp.Count
+            s.CallMethod("StopPressing", "Stopped during a pickup.")
+            Application.DoEvents()
+            check(s.Game.FUp.Count = ups + 1, "Stopping a character releases its held F")
+            Dim other As New MobLootKey(), reason As String = Nothing
+            check(other.TryHold(s.Game.Handle, Environment.ProcessId, False, reason), "A new session can start another hold")
+            Application.DoEvents()
+            Threading.Thread.Sleep(260)
+            other.TryHold(s.Game.Handle, Environment.ProcessId, False, reason)
+            Application.DoEvents()
+            Threading.Thread.Sleep(810)
+            Application.DoEvents()
+            check(other.Holding AndAlso s.Game.FUp.Count = ups + 1, "An old release cannot shorten the next pickup after another kill or stop")
+            other.Release()
+            Application.DoEvents()
+            check(s.Game.FUp.Count = ups + 2 AndAlso Not other.Holding, "Overlapping pickups end with a single release to the original game")
         End Using
     End Sub
 

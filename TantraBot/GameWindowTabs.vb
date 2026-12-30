@@ -190,6 +190,7 @@ Partial Public Class SimpleKeyPresserForm
         Dim game = _sessions(slot)
         _loginCancellation.GetValueOrDefault(slot)?.Cancel()
         _sessions.Remove(slot)
+        _lootPage?.ForgetDropWarning(slot)
         Dim page = DirectCast(game.Parent, TabPage)
         game._timer.Stop()
         game._running = False

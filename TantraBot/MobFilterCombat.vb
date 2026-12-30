@@ -64,6 +64,50 @@ Friend NotInheritable Class MobLootTracker
     End Function
 End Class
 
+' One outstanding F release per character. The release runs independently of
+' the UI timer so pixel reads, capture load and other characters cannot block it.
+Friend NotInheritable Class MobLootKey
+    Private Const HoldMs As Integer = 1000
+    Private ReadOnly _gate As New Object()
+    Private _keyUp As Action
+
+    Friend ReadOnly Property Holding As Boolean
+        Get
+            SyncLock _gate
+                Return _keyUp IsNot Nothing
+            End SyncLock
+        End Get
+    End Property
+
+    Friend Function TryHold(hwnd As IntPtr, pid As Integer, foregroundOnly As Boolean, ByRef reason As String) As Boolean
+        SyncLock _gate
+            Dim receiver, upParam As IntPtr
+            ' Pin both messages to the checked game even if focus changes during the hold.
+            If Not KeyPresserInput.TryPostBackgroundDown(hwnd, pid, CUInt(Keys.F), receiver, upParam, reason,
+                                                        hwnd, foregroundOnly) Then Return False
+            Dim onKeyUp As Action = Sub()
+                Dim failure As String = Nothing
+                If Not KeyPresserInput.TryPostBackgroundUp(hwnd, pid, CUInt(Keys.F), receiver, upParam, failure) Then
+                    Diagnostics.Debug.WriteLine(failure)
+                End If
+            End Sub
+            _keyUp = onKeyUp
+            Task.Delay(HoldMs).ContinueWith(Sub(t) Release(onKeyUp), TaskScheduler.Default)
+            Return True
+        End SyncLock
+    End Function
+
+    Friend Sub Release(Optional expected As Action = Nothing)
+        SyncLock _gate
+            ' A second kill inside one second extends the hold. An expired delay
+            ' must never release the newer key or send another up after a stop.
+            If _keyUp Is Nothing OrElse (expected IsNot Nothing AndAlso expected IsNot _keyUp) Then Return
+            _keyUp.Invoke()
+            _keyUp = Nothing
+        End SyncLock
+    End Sub
+End Class
+
 Partial Public Class SimpleKeyPresserForm
     Private Enum MobDecision
         Unavailable
@@ -92,6 +136,7 @@ Partial Public Class SimpleKeyPresserForm
     Private _mobSessionCharacter As String
     Private _mobOwnerMismatch As Boolean
     Private ReadOnly _lootTracker As New MobLootTracker()
+    Private ReadOnly _mobLootKey As New MobLootKey()
     Private _lastLoot As String = ""
     Private _lootNoticeUntil As Long
 
@@ -117,6 +162,7 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Private Sub ResetMobEvidence()
+        _mobLootKey.Release()
         _mobGeneration += 1
         _lootTracker.Reset()
         _lootNoticeUntil = 0
@@ -290,8 +336,8 @@ Partial Public Class SimpleKeyPresserForm
         End If
         Dim defeated = _lootTracker.Observe(reading)
         If defeated = "" Then Return True
-        If Not SendConfiguredKey("F") Then Return False
-        _lastLoot = $"Sent F for {defeated}"
+        If Not SendConfiguredKey("F", holdForLoot:=True) Then Return False
+        _lastLoot = $"Sent F (1 s) for {defeated}"
         _lootNoticeUntil = now + 1500
         UpdateMobTargetReading(reading.Name, _lastLoot)
         Return True

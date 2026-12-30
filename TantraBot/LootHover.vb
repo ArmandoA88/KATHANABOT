@@ -3,11 +3,18 @@ Imports GameWindow = TantraBot.LauncherWindowNumbering.NumberedLauncher
 
 ' This reader never takes focus, clicks, sends keys or changes the system cursor.
 Friend Module LootHover
-    Private Function Ready(window As GameWindow, pointer As PreviewInput, allowed As Func(Of Boolean)) As Boolean
+    Friend Function Ready(window As GameWindow, pointer As PreviewInput, allowed As Func(Of Boolean)) As Boolean
+        Return WindowReady(window, pointer, allowed) AndAlso MouseIdle()
+    End Function
+
+    Friend Function WindowReady(window As GameWindow, pointer As PreviewInput, allowed As Func(Of Boolean)) As Boolean
         Return allowed() AndAlso pointer.Ready(MapNavigator.GameSize) AndAlso
             Not KeyPresserInput.IsTargetForeground(window.Handle, window.Pid) AndAlso
-            KeyPresserInput.BackgroundReceiver(window.Handle, window.Pid) = window.Handle AndAlso
-            NativeMethods.GetAsyncKeyState(1) >= 0 AndAlso NativeMethods.GetAsyncKeyState(2) >= 0 AndAlso NativeMethods.GetAsyncKeyState(4) >= 0
+            KeyPresserInput.BackgroundReceiver(window.Handle, window.Pid) = window.Handle
+    End Function
+
+    Friend Function MouseIdle() As Boolean
+        Return NativeMethods.GetAsyncKeyState(1) >= 0 AndAlso NativeMethods.GetAsyncKeyState(2) >= 0 AndAlso NativeMethods.GetAsyncKeyState(4) >= 0
     End Function
 
     Friend Function Owner(frame As GameTextReading) As String
@@ -18,7 +25,8 @@ Friend Module LootHover
     End Function
 
     Friend Async Function InspectAsync(window As GameWindow, character As String, box As Rectangle, icon As LootIcon,
-                                      allowed As Func(Of Boolean), Optional cleanup As Func(Of Boolean) = Nothing) As Task(Of GameTextReading)
+                                      allowed As Func(Of Boolean), Optional cleanup As Func(Of Boolean) = Nothing,
+                                      Optional verifySecond As LootSlot = Nothing) As Task(Of GameTextReading)
         If window Is Nothing OrElse character = "" OrElse icon Is Nothing Then Return Nothing
         Dim size = MapNavigator.GameSize, bounds As New Rectangle(Drawing.Point.Empty, size)
         Using pointer As New PreviewInput(window), capture As New BackgroundPixelCapture(window.Handle, window.Pid)
@@ -27,6 +35,7 @@ Friend Module LootHover
                 Dim frame = CharacterNameReader.CaptureRegion(capture, bounds, size)
                 If Owner(frame) <> character OrElse Not LootInventory.Cells(frame).Contains(box) OrElse
                     Not icon.Matches(LootInventory.Crop(frame, box)) Then Return Rectangle.Empty
+                If verifySecond IsNot Nothing AndAlso Not SecondBagDrop.ClearSource(frame, character, verifySecond) Then Return Rectangle.Empty
                 Return MapNavigator.FindReturnInventory(frame)
             End Function)
             If panel.IsEmpty OrElse Not Ready(window, pointer, allowed) Then Return Nothing
@@ -55,6 +64,65 @@ End Module
 ' Ignore the lower grey bonus lines (for example "Poción de Mana +100").
 Friend Module LootTooltip
     Private Const PlusSign As String = "0080008003E000800080"
+    Private Const ValueStem As String = "valios"
+
+    ' A warning can be embedded in another line, in any solid text color.
+    ' Look for the native glyphs directly so punctuation or an unknown glyph
+    ' elsewhere in the line cannot hide Valioso, Valiosa or their plurals.
+    Friend Function HasValueMarker(frame As GameTextReading, area As Rectangle) As Boolean
+        Dim w = frame.ClientSize.Width, pixels = frame.Pixels
+        If Not frame.CapturedArea.Contains(area) Then Return True
+        For y = area.Top + 3 To area.Bottom - 6
+            For x = area.Left To area.Right - 2
+                Dim pos = y * w + x, ink = pixels(pos) And &HFFFFFF
+                ' Both V and v start with two pixels, then step down two.
+                If ink = 0 OrElse (pixels(pos + w) And &HFFFFFF) <> ink OrElse
+                    (pixels(pos - w) And &HFFFFFF) = ink OrElse (pixels(pos + 2 * w) And &HFFFFFF) = ink OrElse
+                    (pixels(pos + 2 * w + 1) And &HFFFFFF) <> ink Then Continue For
+                If MarkerAt(pixels, w, x, y - 3, area, ink) OrElse MarkerAt(pixels, w, x, y - 5, area, ink) Then Return True
+            Next
+        Next
+        Return False
+    End Function
+
+    Private Function MarkerAt(pixels As Integer(), w As Integer, x As Integer, top As Integer, area As Rectangle, ink As Integer) As Boolean
+        If top < area.Top OrElse top + 11 > area.Bottom Then Return False
+        Dim glyphs = CharacterSelectionReader.LetterColumns.Value
+        For Each ch In ValueStem
+            Dim lower = glyphs(ch), upper = glyphs(Char.ToUpperInvariant(ch))
+            Dim start = x
+            While x < area.Right AndAlso MarkerColumn(pixels, w, x, top, ink) = 0
+                x += 1
+                If x - start > 4 Then Return False
+            End While
+            ' The lowercase l is the first column of L. Try the full L first.
+            If MatchesGlyph(pixels, w, x, top, ink, area.Right, upper) Then
+                x += upper.Length
+            ElseIf MatchesGlyph(pixels, w, x, top, ink, area.Right, lower) Then
+                x += lower.Length
+            Else
+                Return False
+            End If
+        Next
+        Return True
+    End Function
+
+    Private Function MarkerColumn(pixels As Integer(), w As Integer, x As Integer, top As Integer, ink As Integer) As Integer
+        Dim bits As Integer = 0
+        For row = 3 To 10
+            If (pixels((top + row) * w + x) And &HFFFFFF) = ink Then bits = bits Or (1 << row)
+        Next
+        Return bits
+    End Function
+
+    Private Function MatchesGlyph(pixels As Integer(), w As Integer, x As Integer, top As Integer, ink As Integer,
+                                  right As Integer, glyph As Integer()) As Boolean
+        If x + glyph.Length > right Then Return False
+        For col = 0 To glyph.Length - 1
+            If MarkerColumn(pixels, w, x + col, top, ink) <> glyph(col) Then Return False
+        Next
+        Return True
+    End Function
     Private ReadOnly GoldItem As New Regex("^adquiri[óo06]\s+(.+?)\s*[+＋]\s*([\p{L}\d]{1,2})[.!]?\s*$",
                                              RegexOptions.IgnoreCase Or RegexOptions.CultureInvariant)
 
@@ -136,18 +204,20 @@ Friend Module LootTooltip
         Return blue >= 3
     End Function
 
-    Private Function ReadLine(frame As GameTextReading, cx As Integer, top As Integer, Optional goldCutoff As Integer = 0) As String
+    Friend Function ReadLine(frame As GameTextReading, cx As Integer, top As Integer, Optional goldCutoff As Integer = 0,
+                             Optional ink As Integer = &HFFFFFF, Optional radius As Integer = 150,
+                             Optional ByRef middle As Integer = 0) As String
         Dim width = frame.CapturedArea.Width
         If top < 0 OrElse top + 13 > frame.CapturedArea.Height Then Return ""
         Dim last = Math.Min(width - 1, cx + 244), first = Math.Max(0, cx - 260)
         Dim caption As New Text.StringBuilder(), glyph As New Text.StringBuilder()
-        Dim gap = 0, start = first, best = "", nearest = 150
+        Dim gap = 0, start = first, best = "", nearest = radius
         For x = first To last + 10
             Dim column = 0
             If x <= last Then
                 For y = 0 To 12
                     Dim pixel = frame.Pixels((top + y) * width + x)
-                    If If(goldCutoff > 0, Gold(pixel) > goldCutoff, (pixel And &HFFFFFF) = &HFFFFFF) Then column = column Or (1 << y)
+                    If If(goldCutoff > 0, Gold(pixel) > goldCutoff, (pixel And &HFFFFFF) = ink) Then column = column Or (1 << y)
                 Next
             End If
             If column <> 0 Then
@@ -167,20 +237,30 @@ Friend Module LootTooltip
                         caption.Append("t"c)
                     ElseIf key = "0FE8" Then
                         caption.Append("j"c)
+                    ElseIf key = "060001E00018" Then
+                        caption.Append("/"c)
+                    ElseIf key = "1FF81008" Then
+                        caption.Append("["c)
+                    ElseIf key = "10081FF8" Then
+                        caption.Append("]"c)
+                    ElseIf key = "00100008058800480030" Then
+                        caption.Append("?"c)
                     ElseIf CharacterNameReader.Glyphs.Value.TryGetValue(key, letter) Then
                         caption.Append(If(letter.Length > 1 AndAlso caption.Length > 0 AndAlso caption(caption.Length - 1) <> " "c, "l"c, letter(0)))
                     Else
-                        caption.Append("?"c)
+                        caption.Append(ChrW(&HFFFD))
                     End If
                     glyph.Clear()
                 End If
                 gap += 1
                 If gap <> 9 OrElse caption.Length = 0 Then Continue For
                 Dim value = caption.ToString()
-                Dim distance = Math.Abs((start + x - gap) \ 2 - cx)
-                If distance < nearest AndAlso value.Length >= 2 AndAlso value.Any(AddressOf Char.IsLetter) AndAlso
-                    Not value.Contains("?") Then
+                Dim center = (start + x - gap) \ 2
+                Dim distance = Math.Abs(center - cx)
+                If distance < nearest AndAlso value.Length >= 2 AndAlso (ink = &H8ACFD9 OrElse value.Any(AddressOf Char.IsLetter)) AndAlso
+                    Not value.Contains(ChrW(&HFFFD)) Then
                     nearest = distance
+                    middle = center
                     best = value
                 End If
                 caption.Clear()
@@ -200,6 +280,7 @@ Friend NotInheritable Class LootBagScan
         Friend Priority As Long
         Friend Retry As Long
         Friend Failures As Integer
+        Friend DropChecked As Boolean
     End Class
     Private _slots As New Dictionary(Of Integer, Inspection)
     Private _visible As Integer
@@ -207,6 +288,14 @@ Friend NotInheritable Class LootBagScan
 
     Friend Sub Hide()
         _visible = 0
+    End Sub
+
+    Friend Sub RecheckSecondBag()
+        For Each item In _slots.Values
+            If item.Slot.Index < 24 Then Continue For
+            item.DropChecked = False
+            item.Retry = 0
+        Next
     End Sub
 
     Friend Sub Refresh(sample As LootBagReading, now As Long, tracker As LootTracker)
@@ -237,6 +326,7 @@ Friend NotInheritable Class LootBagScan
             If moved IsNot Nothing Then
                 removed.Remove(moved)
                 moved.Slot = cell
+                moved.DropChecked = False
                 nextSlots.Add(cell.Index, moved)
             Else
                 nextSlots.Add(cell.Index, New Inspection With {.Slot = cell, .Priority = If(cell.Index < _visible, now, 0L)})
@@ -265,23 +355,39 @@ Friend NotInheritable Class LootBagScan
         If tracker.ObserveTitle(state.Title, now) Then state.Reported = True
     End Sub
 
-    Friend Function NextSlot(now As Long) As LootSlot
+    Friend Function NextSlot(now As Long, Optional checkSecond As Boolean = False, Optional secondOnly As Boolean = False) As LootSlot
         If _visible = 0 OrElse now - _readAt > 11000 Then Return Nothing
-        Dim pending = _slots.Values.Where(Function(s) s.Slot.Index < _visible AndAlso s.Title Is Nothing AndAlso now >= s.Retry)
+        Dim pending = _slots.Values.Where(Function(s) s.Slot.Index < _visible AndAlso (Not secondOnly OrElse s.Slot.Index >= 24) AndAlso
+            (s.Title Is Nothing OrElse (checkSecond AndAlso s.Slot.Index >= 24 AndAlso Not s.DropChecked)) AndAlso now >= s.Retry)
         Return pending.OrderByDescending(Function(s) s.Priority).ThenBy(Function(s) s.Failures).
+            ThenByDescending(Function(s) checkSecond AndAlso s.Slot.Index >= 24).
             ThenByDescending(Function(s) s.Slot.MatchedName IsNot Nothing).FirstOrDefault()?.Slot
     End Function
 
-    Friend Sub Complete(slot As LootSlot, title As String, now As Long, tracker As LootTracker)
+    Friend Function Complete(slot As LootSlot, title As String, now As Long, tracker As LootTracker, Optional checkedDrop As Boolean = False) As Boolean
         Dim state = _slots.GetValueOrDefault(slot.Index)
         If state Is Nothing OrElse slot.Index >= _visible OrElse state.Slot.Box <> slot.Box OrElse
-            Not slot.Icon.Matches(state.Slot.Cell) OrElse state.Title IsNot Nothing Then Return
+            Not slot.Icon.Matches(state.Slot.Cell) Then Return False
         If String.IsNullOrWhiteSpace(title) Then
             state.Failures += 1
             state.Retry = now + If(state.Failures <= 2, 6000L, 120000L)
-            Return
+            Return False
         End If
+        If state.Title IsNot Nothing AndAlso state.Title <> title Then state.Reported = False
         state.Title = title
+        state.DropChecked = checkedDrop
         Report(state, tracker, now)
+        Return True
+    End Function
+
+    Friend Sub FinishDrop(slot As LootSlot, result As BagDropResult, now As Long)
+        Dim state = _slots.GetValueOrDefault(slot.Index)
+        If state Is Nothing OrElse state.Slot.Box <> slot.Box OrElse Not slot.Icon.Matches(state.Slot.Cell) Then Return
+        If result = BagDropResult.Removed Then
+            _slots.Remove(slot.Index)
+        ElseIf result = BagDropResult.Deferred Then
+            state.DropChecked = False
+            state.Retry = now + 15000
+        End If
     End Sub
 End Class

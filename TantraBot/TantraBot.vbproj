@@ -64,6 +64,8 @@
     <Compile Include="ValuableLoot.vb" />
     <Compile Include="LootInventory.vb" />
     <Compile Include="LootHover.vb" />
+    <Compile Include="SecondBag.vb" />
+    <Compile Include="SecondBagDrop.vb" />
     <Compile Include="LootStore.vb" />
     <Compile Include="LootMonitor.vb" />
     <Compile Include="LootPage.vb" />

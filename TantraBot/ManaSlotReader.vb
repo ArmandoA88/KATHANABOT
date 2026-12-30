@@ -243,7 +243,7 @@ Friend Module ManaSlotReader
     ' First two digits of the expansion year ("20") at native size.
     Private ReadOnly YearPrefix As Integer() = {910, 1105, 81, 81, 145, 273, 529, 1998}
 
-    Private Function ExtraTabAt(frame As GameTextReading, panel As Rectangle) As Pixel?
+    Friend Function ExtraTabAt(frame As GameTextReading, panel As Rectangle) As Pixel?
         Dim width = frame.ClientSize.Width
         Dim origin = panel.Y * width + panel.X
         Dim normal = True, highlighted = True
@@ -265,6 +265,12 @@ Friend Module ManaSlotReader
         If Not CharacterSelectionReader.FindName(frame, "Expandir", footer).HasValue OrElse
             Not CharacterSelectionReader.FindName(frame, "inventario", footer).HasValue Then Return Nothing
         Return New Pixel(panel.X + 249, panel.Y + 313)
+    End Function
+
+    Friend Function IsBagPotion(frame As GameTextReading, box As Rectangle) As Boolean
+        Dim center As New Pixel(box.X + 16, box.Y + 17)
+        Return BottleAt(frame.Pixels, center, False, True) <> ManaBottleKind.None OrElse
+            BottleAt(frame.Pixels, center, False, False) <> ManaBottleKind.None
     End Function
 
     Friend Function Inspect(frame As GameTextReading, owner As String, plan As RespawnPlan, Optional hpSlot As Integer = 0) As ManaSlotReading

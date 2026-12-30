@@ -2,7 +2,7 @@ Imports System.Text.RegularExpressions
 
 ' Read only the game client's rendered menus. Every returned point is in client pixels.
 Friend Module CharacterSelectionReader
-    Private ReadOnly LetterColumns As New Lazy(Of Dictionary(Of Char, Integer()))(AddressOf BuildLetterColumns)
+    Friend ReadOnly LetterColumns As New Lazy(Of Dictionary(Of Char, Integer()))(AddressOf BuildLetterColumns)
     Friend Class Reading
         Public ServerRow As Drawing.Point?
         Public ServerSelected As Boolean

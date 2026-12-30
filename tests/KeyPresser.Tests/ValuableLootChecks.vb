@@ -7,12 +7,14 @@ Friend Module ValuableLootChecks
     Friend Sub Run(check As Action(Of Boolean, String))
         CheckMessages(check)
         CheckUpgrades(check)
+        SecondBagChecks.Run(check)
         Dim item = CheckInventory(check)
         CheckPairing(check, item)
         Dim folder = Directory.CreateTempSubdirectory("LootChecks-")
         Try
             Dim store As New LootStore(Path.Combine(folder.FullName, "test.json"))
             CheckStore(check, store, folder.FullName, item)
+            CheckDrops(check, store, folder.FullName)
             CheckView(check, store)
             CheckWorkspace(check, folder.FullName)
             CheckClear(check, store, folder.FullName)
@@ -153,14 +155,29 @@ Friend Module ValuableLootChecks
         Return frame
     End Function
 
-    Private Sub DrawGameText(frame As GameTextReading, title As String, x As Integer, top As Integer, ink As Integer)
+    Friend Sub DrawGameText(frame As GameTextReading, title As String, x As Integer, top As Integer, ink As Integer)
         For Each c In title
             If c = " "c Then
                 x += 4
                 Continue For
             End If
-            Dim key = If(c = "+"c, "0080008003E000800080", If(c = "t"c, "07F80420",
-                CharacterNameReader.Glyphs.Value.First(Function(pair) pair.Value.Contains(c)).Key))
+            Dim key As String
+            Select Case c
+                Case "+"c
+                    key = "0080008003E000800080"
+                Case "t"c
+                    key = "07F80420"
+                Case "?"c
+                    key = "00100008058800480030"
+                Case "["c
+                    key = "1FF81008"
+                Case "]"c
+                    key = "10081FF8"
+                Case "/"c
+                    key = "060001E00018"
+                Case Else
+                    key = CharacterNameReader.Glyphs.Value.First(Function(pair) pair.Value.Contains(c)).Key
+            End Select
             For pos = 0 To key.Length - 1 Step 4
                 Dim bits = Convert.ToInt32(key.Substring(pos, 4), 16)
                 For y = 0 To 12
@@ -178,16 +195,29 @@ Friend Module ValuableLootChecks
         File.WriteAllText(other, "untouched")
         Dim pending As New LootEntry With {.Slot = 1, .Character = "Test", .Item = "Dagger+10", .Quantity = 1}
         store.Record(pending)
-        store.ClearHistory(Date.Today)
+        Dim damaged As Integer
+        Dim yesterday = Date.Today.AddDays(-1)
+        store.ClearHistory(Date.Today, dropped:=True)
+        check(store.ReadDay(Date.Today, damaged, dropped:=True).Length = 0 AndAlso
+              store.ReadDay(yesterday, damaged, dropped:=True).Length = 1 AndAlso store.ReadDay(Date.Today, damaged).Length > 0,
+              "Clear day in Dropped items preserves older drops and same-day Valiosos")
+        store.ClearHistory(Nothing, dropped:=True)
         pending.Verified = 1
         store.Record(pending, False)
+        check(store.ReadDay(yesterday, damaged, dropped:=True).Length = 0 AndAlso
+              store.ReadDay(Date.Today, damaged).Single(Function(r) r.Id = pending.Id).Verified = 1,
+              "Clear all drops keeps valuables and their pending inventory confirmations")
+        store.RecordDrop(4, "Star", "Trizika", BagDropResult.Removed)
+        store.ClearHistory(Date.Today)
+        store.Record(pending, False)
         store.Flush()
-        Dim damaged As Integer
         check(store.ReadDay(Date.Today, damaged).Length = 0 AndAlso store.ReadDay(Date.Today.AddDays(-1), damaged).Length = 1,
               "Clear day removes all characters and revisions without erasing other dates or reappearing on late verification")
+        check(store.ReadDay(Date.Today, damaged, dropped:=True).Single().Item = "Trizika", "Clearing a day of Valiosos preserves new drops")
         store.Record(New LootEntry With {.Slot = 2, .Character = "Mage", .Item = "Katar+4", .Quantity = 1})
         check(store.ReadDay(Date.Today, damaged).Length = 1, "Clearing a day keeps tracking later items")
         store.ClearHistory(Nothing)
+        check(store.ReadDay(Date.Today, damaged, dropped:=True).Single().Item = "Trizika", "Clearing all Valiosos preserves dropped items")
         check(store.ReadDay(Date.Today, damaged).Length = 0 AndAlso store.ReadDay(Date.Today.AddDays(-1), damaged).Length = 0 AndAlso
             store.Load().Items.Count = 2 AndAlso File.ReadAllText(other) = "untouched", "Clear all deletes only dated history and preserves the shared watchlist")
         Dim pathName = Path.Combine(folder, "watchlist.json")
@@ -347,6 +377,38 @@ Friend Module ValuableLootChecks
               "Excel CSV exports Unicode, upgrades, quotes and formula-safe item names without prices")
     End Sub
 
+    Private Sub CheckDrops(check As Action(Of Boolean, String), store As LootStore, root As String)
+        Dim damaged As Integer
+        Dim pickups = store.Version(False)
+        For Each result In {BagDropResult.Deferred, BagDropResult.Kept, BagDropResult.CheckGame}
+            store.RecordDrop(4, "Star", "Trizika", result)
+        Next
+        check(store.ReadDay(Date.Today, damaged, dropped:=True).Length = 0 AndAlso damaged = 0,
+              "Skipped, protected and uncertain attempts create no drop records")
+        Dim before = DateTimeOffset.Now
+        store.RecordDrop(4, "Star", "Trizika+3", BagDropResult.Removed)
+        Dim first = store.ReadDay(Date.Today, damaged, dropped:=True).Single()
+        check(first.Acquired >= before AndAlso first.Acquired <= DateTimeOffset.Now AndAlso first.Slot = 4 AndAlso first.Character = "Star" AndAlso
+              first.Item = "Trizika+3" AndAlso first.Upgrade = 3 AndAlso first.Quantity = 1 AndAlso first.Evidence = "Dropped",
+              "A confirmed drop is immediately readable with local time, game, owner and full upgrade")
+        store.RecordDrop(2, "Mage", "Anillo", BagDropResult.Removed)
+        store.RecordDrop(2, "Mage", "Anillo", BagDropResult.Removed)
+        store.Record(New LootEntry With {.Dropped = True, .Slot = 2, .Character = "Mage", .Item = "Katar", .Quantity = 1,
+                                        .Verified = 1, .Acquired = DateTimeOffset.Now.AddDays(-1)})
+        check(store.ReadDay(Date.Today, damaged).Length = 2 AndAlso store.Version(False) = pickups AndAlso store.Version(True) = 4,
+              "Pending drops stay out of the valuable pickup history and only refresh the dropped view")
+        store.Flush()
+        Dim reopened As New LootStore(Path.Combine(root, "test.json"))
+        Dim today = reopened.ReadDay(Date.Today, damaged, dropped:=True)
+        check(damaged = 0 AndAlso today.Length = 3 AndAlso today.Count(Function(r) r.Item = "Anillo") = 2 AndAlso
+              today.Any(Function(r) r.Id = first.Id) AndAlso reopened.ReadDay(Date.Today.AddDays(-1), damaged, dropped:=True).Single().Item = "Katar",
+              "Repeated drops remain separate across days and restarts without sharing pickup file errors")
+        Dim csv = Path.Combine(root, "drops.csv")
+        LootStore.Export(csv, today)
+        check(File.ReadAllLines(csv).Length = 4 AndAlso File.ReadAllLines(csv).Skip(1).All(Function(line) line.Contains("""Dropped""")) AndAlso
+              File.ReadAllText(csv).Contains("""Trizika+3"",1,3,"), "Drop CSV contains only confirmed drops with the correct upgrade")
+    End Sub
+
     Private Iterator Function Children(parent As Control) As IEnumerable(Of Control)
         For Each child As Control In parent.Controls
             Yield child
@@ -365,6 +427,15 @@ Friend Module ValuableLootChecks
         End Using
     End Sub
 
+    Private Sub WaitForRows(events As DataGridView, count As Integer)
+        Dim stopAt = Environment.TickCount64 + 2500
+        Dim clearAll = Children(events.Parent).OfType(Of Button)().Single(Function(b) b.Text.StartsWith("Clear all"))
+        While (events.RowCount <> count OrElse Not clearAll.Enabled) AndAlso Environment.TickCount64 < stopAt
+            Application.DoEvents()
+            Threading.Thread.Sleep(5)
+        End While
+    End Sub
+
     Private Sub CheckView(check As Action(Of Boolean, String), store As LootStore)
         Using font As New Font("Segoe UI", 10), host As New UserControl With {.Size = New Size(735, 305), .Font = font},
               tabs As New ModernTabControl With {.Dock = DockStyle.Fill},
@@ -379,6 +450,8 @@ Friend Module ValuableLootChecks
             Dim watch = views.TabPages(0), history = views.TabPages(1)
             Dim grid = watch.Controls.OfType(Of DataGridView)().Single()
             Dim buttons = Children(watch).OfType(Of Button)().ToArray()
+            Dim cleanup = Children(watch).OfType(Of CheckBox)().Single(Function(c) c.Text.StartsWith("Auto-drop"))
+            check(Not cleanup.Checked AndAlso cleanup.Enabled AndAlso cleanup.Right <= watch.Width, "Bag II cleanup starts off on the shared watchlist")
             check(grid.RowCount = 0 AndAlso buttons.Single(Function(btn) btn.Enabled).Text.StartsWith("Add item"),
                   "Only Add is available on an empty watchlist")
             Render(host, "loot-empty")
@@ -386,14 +459,27 @@ Friend Module ValuableLootChecks
             check(grid.RowCount = 2 AndAlso grid.Height >= 72 AndAlso buttons.All(Function(btn) btn.Enabled),
                   "The first watched item can be edited or marked immediately")
             Render(host, "loot-watch")
+            Dim enabled = store.Load()
+            enabled.DropSecondBagGear = True
+            store.Save(enabled)
+            page.Initialize(store, store.Load())
+            check(cleanup.Checked AndAlso store.Load().DropEnabled, "Global bag II opt-in survives a restart")
+            page.ShowDrop(4, "Archer", "Trizika", BagDropResult.Removed)
+            page.ShowDrop(2, "Mage", "Subadi", BagDropResult.CheckGame)
+            page.ShowDrop(9, "Monk", "Pataka", BagDropResult.CheckGame)
+            Dim status = Children(watch).OfType(Of Label)().Single(Function(l) l.Text.StartsWith("Dropped 1"))
+            page.ForgetDropWarning(2)
+            check(status.Text.Contains("Check game 9 ") AndAlso Not status.Text.Contains("game 2"),
+                  "Removing a disconnected game clears only its own drop warning")
+            page.ForgetDropWarning(9)
+            check(status.Text.StartsWith("Dropped 1 ") AndAlso Not status.Text.Contains("Check game"),
+                  "Clearing the last stale drop warning preserves the session count")
+            cleanup.Checked = False
+            check(Not store.Load().DropEnabled AndAlso store.Load().Items.Count = 2, "Turning off cleanup preserves the shared watchlist")
             views.SelectedIndex = 1
             page.RefreshHistory()
             Dim events = history.Controls.OfType(Of DataGridView)().Single()
-            Dim stopAt = Environment.TickCount64 + 2500
-            While events.RowCount < 2 AndAlso Environment.TickCount64 < stopAt
-                Application.DoEvents()
-                Threading.Thread.Sleep(5)
-            End While
+            WaitForRows(events, 2)
             check(events.RowCount = 2 AndAlso events.Height >= 72, "Saved history loads asynchronously into the compact view")
             Render(host, "loot-history")
             Dim search = Children(history).OfType(Of TextBox)().Single()
@@ -404,6 +490,38 @@ Friend Module ValuableLootChecks
             Dim filter = Children(history).OfType(Of ComboBox)().Single()
             filter.SelectedIndex = 1
             check(events.RowCount = 1 AndAlso CStr(events.Rows(0).Cells(1).Value) = filter.Text, "Daily character selection limits results to one owner")
+            filter.SelectedIndex = 0
+            Dim choices = Children(history).OfType(Of RadioButton)().ToArray()
+            Dim valuables = choices.Single(Function(c) c.Text = "Valiosos"), drops = choices.Single(Function(c) c.Text = "Dropped items")
+            check(valuables.Checked AndAlso Not drops.Checked AndAlso choices.All(Function(c) c.Parent.ClientRectangle.Contains(c.Bounds)),
+                  "Daily history opens on Valiosos with both options visible")
+            drops.Checked = True
+            valuables.Checked = True
+            drops.Checked = True
+            WaitForRows(events, 3)
+            check(events.RowCount = 3 AndAlso events.Height >= 72 AndAlso events.Rows.Cast(Of DataGridViewRow)().All(Function(r) CStr(r.Cells(5).Value) = "Dropped") AndAlso
+                  Not cleanup.Checked, "Rapid switching shows only the latest history and never enables automatic drops")
+            Render(host, "loot-drops")
+            filter.SelectedIndex = 1
+            check(events.RowCount = 2 AndAlso filter.Text = "2 · Mage", "Dropped items can be filtered by character")
+            filter.SelectedIndex = 0
+            search.Text = "trizika"
+            check(events.RowCount = 1 AndAlso CStr(events.Rows(0).Cells(4).Value) = "+3", "Dropped item search preserves upgrades")
+            search.Clear()
+            Dim picker = Children(history).OfType(Of DateTimePicker)().Single()
+            picker.Value = Date.Today.AddDays(-1)
+            WaitForRows(events, 1)
+            check(events.RowCount = 1 AndAlso CStr(events.Rows(0).Cells(2).Value) = "Katar", "Earlier dates show the selected day's drops")
+            valuables.Checked = True
+            WaitForRows(events, 1)
+            check(events.RowCount = 1 AndAlso CStr(events.Rows(0).Cells(2).Value) = "Claw" AndAlso picker.Value.Date = Date.Today.AddDays(-1),
+                  "Switching back to Valiosos keeps the selected date")
+            picker.Value = Date.Today.AddDays(-2)
+            drops.Checked = True
+            WaitForRows(events, 0)
+            check(Not Children(history).OfType(Of Button)().Single(Function(b) b.Text.StartsWith("Export")).Enabled AndAlso
+                  Children(history).OfType(Of Label)().Any(Function(l) l.Text = "No confirmed drops"),
+                  "Empty days show no confirmed drops and cannot export the previous view")
             Using editor As New LootItemEditor(store.Load().Items(0), Array.Empty(Of LauncherWindowNumbering.NumberedLauncher)(), False)
                 editor.ShowInTaskbar = False
                 editor.Opacity = 0
