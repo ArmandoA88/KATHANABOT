@@ -37,6 +37,7 @@
     <Compile Include="FarmBreadcrumbTrail.vb" />
     <Compile Include="RespawnReturn.vb" />
     <Compile Include="MapReturnControls.vb" />
+    <Compile Include="MapLearningDialog.vb" />
     <Compile Include="ReturnInventory.vb" />
     <Compile Include="CoveredGroundStep.vb" />
     <Compile Include="GMNoticePanel.vb" />
@@ -75,6 +76,8 @@
     <Compile Include="BuffControls.vb" />
     <Compile Include="BarSamplePreview.vb" />
     <Compile Include="TextWatch.vb" />
+    <Compile Include="AutoText.vb" />
+    <Compile Include="AutoTextControls.vb" />
     <Compile Include="TextTriggersTab.vb" />
     <Compile Include="ProfileBackup.vb" />
     <Compile Include="CtrlShiftShortcut.vb" />

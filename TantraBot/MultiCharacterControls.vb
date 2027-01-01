@@ -36,7 +36,7 @@ Partial Public Class SimpleKeyPresserForm
         _livePage = New LivePreviewPage(AddressOf ActivateGame, AddressOf QueueSettingsSave)
         _livePage.PointerBusy = Function(slot)
             Dim game = _sessions.GetValueOrDefault(slot)
-            Return game IsNot Nothing AndAlso (game._potionDragActive OrElse game._bagInputBusy)
+            Return game IsNot Nothing AndAlso (game._potionDragActive OrElse game._bagInputBusy OrElse game._autoTextBusy)
         End Function
         _previewOroSummary = AddOroSummary(_livePage)
         AddHandler _livePage.TargetSelectionChanged,
@@ -45,8 +45,10 @@ Partial Public Class SimpleKeyPresserForm
                 If game IsNot Nothing AndAlso game._running AndAlso (game.MobFilterActive OrElse game.MobLootActive) Then game.MobSelectionChanged(Environment.TickCount64)
             End Sub
         _sessionPage = New SessionPage(_statistics)
+        AddHandler _sessionPage.CharacterActivated, AddressOf ActivateSessionGame
         _sessionOroSummary = AddOroSummary(_sessionPage)
         _lootPage = New LootPage(AddressOf LootWindows, AddressOf ApplyLootSettings)
+        _lootOroSummary = AddOroSummary(_lootPage)
         tabs.TabPages.AddRange({BuildDashboardTab(), _livePage, _sessionPage, _lootPage})
     End Sub
 
@@ -145,6 +147,16 @@ Partial Public Class SimpleKeyPresserForm
         ActivateTarget(TryCast(game?._targets.SelectedItem, WindowChoice))
     End Sub
 
+    Private Sub ActivateSessionGame(character As SessionStatistics.Totals)
+        Dim game = _sessions.GetValueOrDefault(character.Slot)
+        If game IsNot Nothing AndAlso game.SessionName() <> character.Name Then
+            _status.Text = $"Game {character.Slot} is now showing a different character."
+            Return
+        End If
+        _status.Text = $"Selected {character} in Session."
+        ActivateGame(character.Slot)
+    End Sub
+
     Private Sub StartOpenGames()
         If _sessions.Count > 0 Then RunFromGeneral(True)
     End Sub
@@ -167,6 +179,8 @@ Partial Public Class SimpleKeyPresserForm
         For Each game In _sessions.Values.Append(Me)
             If Not game._running Then Continue For
             game.InterruptText()
+            game.CancelAutoText()
+            game.UpdateAutoTextControls()
             game.ResetMobEvidence()
             game._sentRepeat = False
             game._dashboardBars.Reset()

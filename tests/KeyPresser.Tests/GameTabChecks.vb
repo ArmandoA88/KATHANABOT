@@ -119,13 +119,13 @@ Friend Module GameTabChecks
                 Dim featureHandle = features.Handle
                 check(features Is session.Parent AndAlso features.TabPages(0).Text = "Dashboard",
                       "The General tab keeps Dashboard first and exposes live preview and session pages")
-                live.LoadPreferences(9, 2000)
+                live.LoadPreferences(12, 2000)
                 Dim settings = DirectCast(t.GetField("_settings", Members).GetValue(root), KeyPresserSettings)
                 settings.MiniPanelBounds = New Drawing.Rectangle(-5000, 8000, 410, 420)
                 t.GetMethod("SaveSettings", Members).Invoke(root, Nothing)
                 Dim saved = KeyPresserSettings.Load(pathName)
                 Dim area As New Drawing.Rectangle(-1920, 0, 1920, 1080)
-                check(saved.PreviewGrid = 9 AndAlso saved.PreviewRefreshMs = 2000 AndAlso Not saved.ShowMiniPanel AndAlso
+                check(saved.PreviewGrid = 12 AndAlso saved.PreviewRefreshMs = 2000 AndAlso Not saved.ShowMiniPanel AndAlso
                       saved.MiniPanelBounds = settings.MiniPanelBounds AndAlso
                       area.Contains(SimpleKeyPresserForm.FitPanel(saved.MiniPanelBounds, New Drawing.Size(340, 198), area)),
                       "Grid and refresh preferences persist and an off-screen mini panel returns to the available monitor")
@@ -691,9 +691,13 @@ Friend Module GameTabChecks
                     GetType(ListView).GetMethod("OnItemActivate", Members).Invoke(dashboard, {EventArgs.Empty})
                     check(WaitFor(Function() NativeMethods.GetForegroundWindow() = two.Handle AndAlso Not NativeMethods.IsIconic(two.Handle)) AndAlso
                           tabs.SelectedIndex = 0, "Double-clicking the dashboard account restores its game and keeps General selected")
-                    two.Hide()
                     originalPage.Controls.Add(dashboard)
                     dashboard.BringToFront()
+                    preview.Size = New Drawing.Size(960, 840)
+                    preview.Controls.Add(tabs)
+                    CheckSessionActivation(root, tabs, two, check)
+                    root.Controls.Add(tabs)
+                    two.Hide()
                 End Using
                 CheckOverviewTotals(root, tabs, game1, game2, check, render)
                 tabs.SelectedIndex = 1
@@ -812,6 +816,50 @@ Friend Module GameTabChecks
         End Try
     End Sub
 
+    Private Sub CheckSessionActivation(root As SimpleKeyPresserForm, tabs As TabControl, target As Form, check As Action(Of Boolean, String))
+        Dim t = root.GetType()
+        Dim session = DirectCast(t.GetField("_sessionPage", Members).GetValue(root), SessionPage)
+        Dim features = DirectCast(session.Parent, TabControl)
+        Dim tracker = DirectCast(t.GetField("_statistics", Members).GetValue(root), SessionStatistics)
+        Dim status = DirectCast(t.GetField("_status", Members).GetValue(root), Label)
+        tracker.Record(2, "Archer", SessionEvent.Note)
+        tracker.Record(2, "Former", SessionEvent.Note)
+        tracker.Record(7, "Closed", SessionEvent.Note)
+        features.SelectedTab = session
+        session.RefreshStatistics()
+        Dim body = session.Controls.OfType(Of TableLayoutPanel)().Single()
+        Dim rows = DirectCast(body.GetControlFromPosition(0, 1), SessionPage.SessionGrid(Of SessionStatistics.Totals))
+        Dim history = DirectCast(body.GetControlFromPosition(0, 4), DataGridView)
+        Dim filter = ModernUiChecks.Descendants(session).OfType(Of ComboBox)().Single()
+        Dim doubleClick As Action(Of DataGridView, Integer, Integer) = Sub(grid, row, column)
+            Dim mouse As New MouseEventArgs(MouseButtons.Left, 2, 5, 5, 0)
+            GetType(DataGridView).GetMethod("OnCellMouseDoubleClick", Members).Invoke(grid,
+                {New DataGridViewCellMouseEventArgs(column, row, 5, 5, mouse)})
+        End Sub
+        rows.SetSort(0, SortOrder.Ascending)
+        Dim indexFor As Func(Of String, Integer) = Function(name) rows.Rows.Cast(Of DataGridViewRow)().
+            Single(Function(row) DirectCast(row.Tag, SessionStatistics.Totals).Name = name).Index
+        target.WindowState = FormWindowState.Minimized
+        doubleClick(rows, -1, 0)
+        check(NativeMethods.IsIconic(target.Handle), "Double-clicking a Session column header leaves the game minimized")
+        doubleClick(rows, indexFor("Former"), 0)
+        check(NativeMethods.IsIconic(target.Handle) AndAlso status.Text.Contains("different character"),
+              "A previous character in a reused slot cannot bring the current game forward")
+        doubleClick(rows, indexFor("Closed"), 0)
+        check(status.Text.Contains("no longer open"), "A closed Session row reports its unavailable game")
+        doubleClick(rows, indexFor("Archer"), 0)
+        Dim restored As Func(Of Boolean) = Function() NativeMethods.GetForegroundWindow() = target.Handle AndAlso Not NativeMethods.IsIconic(target.Handle)
+        check(WaitFor(restored) AndAlso tabs.SelectedIndex = 0 AndAlso features.SelectedTab Is session AndAlso status.Text.Contains("Archer"),
+              "Double-clicking a sorted Session character restores its game and keeps General and Session selected")
+        filter.SelectedItem = rows.Rows(indexFor("Archer")).Tag
+        target.WindowState = FormWindowState.Minimized
+        doubleClick(history, 0, 1)
+        check(WaitFor(restored) AndAlso rows.RowCount = 1 AndAlso features.SelectedTab Is session,
+              "Double-clicking filtered Session history brings the matching game forward without resetting the filter")
+        filter.SelectedIndex = 0
+        features.SelectedIndex = 0
+    End Sub
+
     Private Sub CheckOverviewTotals(root As SimpleKeyPresserForm, tabs As TabControl, first As SimpleKeyPresserForm,
                                     second As SimpleKeyPresserForm, check As Action(Of Boolean, String), render As Boolean)
         Dim t = root.GetType()
@@ -826,6 +874,9 @@ Friend Module GameTabChecks
         Dim total = totals(0)
         Dim session = DirectCast(t.GetField("_sessionPage", Members).GetValue(root), SessionPage)
         Dim sessionTotal = session.Controls.OfType(Of Label)().Single(Function(l) l.AccessibleName = "Total Oro")
+        Dim loot = DirectCast(t.GetField("_lootPage", Members).GetValue(root), LootPage)
+        Dim lootTotal = loot.Controls.OfType(Of Label)().Single(Function(l) l.AccessibleName = "Total Oro")
+        Dim lootViews = loot.Controls.OfType(Of TabControl)().Single()
         Dim body = session.Controls.OfType(Of TableLayoutPanel)().Single()
         Dim filter = ModernUiChecks.Descendants(session).OfType(Of ComboBox)().Single()
         Dim board = DirectCast(live.GetType().GetField("_board", Members).GetValue(live), Panel)
@@ -876,6 +927,15 @@ Friend Module GameTabChecks
                 features.SelectedTab = session
                 check(sessionTotal.Visible AndAlso sessionTotal.Text = total.Text,
                       "Session opens with the same partial balance and hourly rate as Live preview")
+                features.SelectedTab = loot
+                check(lootTotal.Visible AndAlso lootTotal.Text = total.Text,
+                      "Valuable Loot opens with the same partial balance and hourly rate as Live preview")
+                lootViews.SelectedIndex = 1
+                readAt.SetValue(second, Environment.TickCount64 - OroProgress.ReadingLifetimeMs - 1)
+                refresh()
+                check(lootTotal.Text = dashboardTotal.Text AndAlso lootTotal.Text.Contains("0 of 2") AndAlso
+                      lootTotal.Text.Contains("Oro/hora  —"), "Daily history clears stale Oro while Dashboard is hidden")
+                features.SelectedTab = session
                 filter.SelectedIndex = 1
                 readAt.SetValue(second, readAt.GetValue(first))
                 refresh()
@@ -893,6 +953,13 @@ Friend Module GameTabChecks
                       "Mini panel restores totals when both readings become fresh again")
                 check(filter.SelectedIndex = 1 AndAlso sessionTotal.Text = total.Text,
                       "Filtering Session to one character keeps both accounts in the Oro footer")
+                features.SelectedTab = loot
+                Dim lootFilter = ModernUiChecks.Descendants(lootViews.SelectedTab).OfType(Of ComboBox)().Single()
+                lootFilter.SelectedIndex = lootFilter.Items.Add("2 · Archer")
+                refresh()
+                check(lootTotal.Text = total.Text AndAlso lootTotal.Text.Contains("30,123") AndAlso lootTotal.Text.Contains("5,400"),
+                      "Filtering Daily history to the zero-balance game keeps both games in the Valuable Loot footer")
+                lootFilter.SelectedIndex = 0
                 filter.SelectedIndex = 0
                 features.SelectedTab = live
 
@@ -917,6 +984,22 @@ Friend Module GameTabChecks
                     check(sessionTotal.Visible AndAlso sessionTotal.Dock = DockStyle.Bottom AndAlso body.Bottom <= sessionTotal.Top AndAlso
                           sessionTotal.Bounds = previewBounds AndAlso sessionTotal.Padding = total.Padding AndAlso sessionTotal.ForeColor = UiTheme.Warning,
                           $"Session keeps the gold footer below history at the Live preview position at {size.Width}x{size.Height}")
+                    features.SelectedTab = loot
+                    For Each view As TabPage In lootViews.TabPages
+                        lootViews.SelectedTab = view
+                        Dim grid = view.Controls.OfType(Of DataGridView)().Single()
+                        check(lootTotal.Visible AndAlso lootTotal.Dock = DockStyle.Bottom AndAlso lootTotal.Bounds = previewBounds AndAlso
+                              lootTotal.Padding = total.Padding AndAlso lootTotal.ForeColor = UiTheme.Warning AndAlso
+                              lootViews.Bottom <= lootTotal.Top AndAlso grid.Visible AndAlso grid.Height > grid.ColumnHeadersHeight,
+                              $"Valuable Loot keeps the gold footer clear of {view.Text} at the Live preview position at {size.Width}x{size.Height}")
+                        If render Then
+                            Using image As New Drawing.Bitmap(host.Width, host.Height)
+                                host.DrawToBitmap(image, host.ClientRectangle)
+                                Dim folder = IO.Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "layout"))
+                                image.Save(Path.Combine(folder.FullName, $"loot-totals-{size.Width}-{lootViews.SelectedIndex}.png"), Drawing.Imaging.ImageFormat.Png)
+                            End Using
+                        End If
+                    Next
                     features.SelectedTab = live
                 Next
                 If render Then

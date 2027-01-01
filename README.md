@@ -118,9 +118,12 @@ MANCO-BOT watches the red strip below the mob’s name, under your mana bar. It 
 Open the character’s numbered tab and select **Farm route**. From **General → Dashboard**, you can also select the character’s row and click **Farm route**. Every character already has the same Mandara, Jina, and Shambala routes. Record a walk only to add or replace a path.
 
 1. Leave **Record my walk after each respawn** checked. For a character already at spawn, click **Record from here** once. Stand still until the first breadcrumb appears. MANCO-BOT finds the map’s X/Y readout automatically in the 1024 × 768 game window, including after you drag the map.
-2. Keep the game unminimized. MANCO-BOT reads X/Y on the small or large map anywhere inside the game window. Starting a recording or following a route opens the large map to identify Mandara, Jina, Shambala, or a learned map. After that, you can move the map or switch to the small view while walking. Opening the **Farm route** tab alone leaves the map as you set it. For a new map, use **Learn map…** while the bot is stopped and mark a fixed label unique to that map.
+2. Keep the game unminimized. MANCO-BOT reads X/Y on the small or large map anywhere inside the game window. Starting a recording or following a route opens the large map to identify Mandara, Jina, Shambala, or a learned map. After that, you can move the map or switch to the small view while walking. Opening the **Farm route** tab alone leaves the map as you set it.
+
+   For an unlabeled map such as **Exilio**, stop the bot for that character, show the large map and choose **Learn map…**. Type a name, choose **Mark landmark…** and drag around a distinctive road junction, shoreline or fixed label. Avoid the player arrow and moving icons. If **Record from here** was already waiting, stand still until the bot confirms the same character, map and position twice. Otherwise, choose **Record from here** at spawn.
+
 3. Walk to the farming site with the map visible. Each new sampled position adds a dot to the **Farm route** trail. Standing still keeps one dot, and walking back through an earlier spot records the return leg. Recording continues when you switch MANCO-BOT tabs. The floating widget’s statistics line shows your latest X/Y and breadcrumb count.
-4. If the map label or X/Y disappears, keep walking. MANCO-BOT skips unreadable or inconsistent readings. If it loses track of the character or detects an unexpected jump on the small map, it uses the large map to confirm the location again. A gap longer than 30 coordinate units appears as a break in the trail.
+4. If the map landmark or X/Y disappears, keep walking. MANCO-BOT skips unreadable or inconsistent readings. If it loses track of the character or detects an unexpected jump on the small map, it uses the large map to confirm the location again. A gap longer than 30 coordinate units appears as a break in the trail.
 5. At the farming site, stop walking and click **Save farming route** once the endpoint is verified. Saving replaces that map’s path for **all characters**. **Cancel recording** keeps the previous save.
 
 ### Follow a saved route after death
@@ -207,6 +210,16 @@ On the approach to Ciudad Anu, MANCO-BOT moves the map left so the portal menu l
 
 ### Text triggers
 
+#### Auto text
+
+In a numbered character tab, open **Text triggers** and enter your local chat messages in the field beside **Auto text**. Separate messages with commas. Set **Every** to the number of seconds between messages (1 to 86,400, initially 60). Start the character and check **Auto text**. The first message waits one interval. With `Hello, How are you, I'm fine` and 30 seconds selected, the character sends `Hello` at 30 seconds, `How are you` at 60, `I'm fine` at 90, then `Hello` again at 120. Extra spaces around commas and empty entries are ignored.
+
+Uncheck **Auto text** to edit the list or use **Send once** for a single real message while the timer is off. Each character saves its own list, interval and switch. **Match to tabs…** and profile imports leave outgoing messages alone. You can use this feature without marking a text area.
+
+Keep the game unminimized with its normal 1024 × 768 chat bar visible. MANCO-BOT checks the character, local chat and empty input, presses Enter, types directly into that game, checks for a visible draft and presses Enter again. It leaves your clipboard alone. It skips an occupied chat box and waits during recovery, item drops and pauses. If typing starts but the draft cannot be verified, check that character’s chat before restarting it. A submission tells you the bot sent Enter. The game controls delivery.
+
+#### Incoming text rules
+
 In a game tab, open **Text triggers**, select **Loot / messages**, **System warnings**, or **Combat log**, and choose **Mark text area…**. Each area has independent filters and rules. Existing text triggers appear under **Loot / messages**. Drag tightly around a message line or a few lines of chat. Select **Green text filter** for green warnings such as `Nakhara esta apunto de romperse.` and **Gold text filter** for gold rewards such as `Gano 37 oro`. Enable both to watch both colors in the same area, or clear both for grayscale OCR. **Freeze / read once** captures the marked area while the bot is stopped. Edit a phrase, filter or action, then click **Test frozen rules** to see the recognized line and the proposed action on those same pixels. The tester sends no input. A phrase such as `de romperse` matches the warning even when the item name changes.
 
 In the blank row, enter a phrase, choose an action, and check **Use**. Actions can send a key, play a sound, flag the account on the dashboard, pause repeat keys or buffs, or stop the account. **Clear alert / resume** clears the text flag and resumes features paused by text. A stopped account needs **Start**. For example, **Gano # oro** matches both **Gano 37 oro** and **Gano 42 oro**. You can add different phrases with different keys. Matching ignores case, accents and punctuation and stays within one recognized line. Two consecutive readings of the same matching line queue its key once. A changed amount can trigger again. An identical line can trigger again after it disappears for two readings. Keys assigned to enabled **Send key** actions are excluded from unconditional timed repeats.
@@ -241,6 +254,8 @@ For an optional inventory check, open **Inventario** in an unminimized 1024 × 7
 **Dashboard** and **Session** show the valuable item count and last pickup by character. In **General → Valuable Loot → Daily history**, switch between **Valiosos** for valuable pickups and **Dropped items** for confirmed automatic drops from bag II. Switching views leaves the automatic drop setting unchanged. Each confirmed drop records local time, game, character, item and upgrade. Manual drops, unconfirmed attempts and drops before this update have no records.
 
 Both views let you filter by local day, character or item, sort by upgrade and export the filtered rows across all pages as CSV. **Clear day…** removes the selected date for all characters in the selected history. **Clear all…** removes all dates in that history. Both ask for confirmation, include rows hidden by filters and preserve the other history, watchlist and session counters. The watchlist and valuables history live in `%LOCALAPPDATA%\NeoimperioKeyPresser\ValuableLoot`. The `Dropped` subfolder holds the drop history. All survive a session reset or restart.
+
+The **Total Oro** and **Oro/hora** bar below **Shared watchlist** and **Daily history** shows the same live totals as **Dashboard** and **Live preview**. It includes all open numbered games regardless of the selected history date, character or item filter.
 
 ### Automatic respawn
 
@@ -278,7 +293,7 @@ On **General → Dashboard**, **Game FPS cap** defaults to **60**. Choose a whol
 
 MANCO-BOT uses NVIDIA's [per-application driver settings](https://developer.download.nvidia.com/NVAPI/NVIDIA_Driver_Settings_PG-12072-001_v01.pdf) for the numbered `HTLauncher-N.exe` copies in the selected Imperio Online or V2 folder. The cap works before Imperio Online creates `HTVisualSettings.ini`. The original launcher, custom executable names, other NVIDIA profiles, monitor refresh rate and preview refresh interval stay unchanged. MANCO-BOT removes its profile on normal exit or when the cap is turned off. If NVIDIA is unavailable, games can still launch without this cap.
 
-**General → Live preview** shows open numbered games. Choose 2, 4, 6 or 9 games per page and a refresh interval of 0.5, 1, 2 or 5 seconds. MANCO-BOT remembers these settings. The game you interact with refreshes faster while you control it. Captures stop when the page is hidden or MANCO-BOT is minimized.
+**General → Live preview** shows open numbered games. Choose 2, 4, 6, 9 or 12 games per page and a refresh interval of 0.5, 1, 2 or 5 seconds. MANCO-BOT remembers these settings. The game you interact with refreshes faster while you control it. Captures stop when the page is hidden or MANCO-BOT is minimized.
 
 The footer shows **Total Oro** and **Oro/hora** across all open numbered games, including those on other preview pages. When some balances are unavailable, it shows how many are visible. **Start**, **Stop**, **Launch all saved**, **Force close all games** and the running account count stay below the totals, just as on Dashboard.
 
@@ -301,6 +316,8 @@ The mini panel shows **Total Oro** and **Oro/hour** across all open numbered gam
 - **Stop all** works like F10. It stops keys and navigation, cancels pending login attempts and suspends automatic game recovery.
 
 **General → Session** keeps separate totals by slot and character until you reset the session or exit MANCO-BOT. Select a character to filter the totals and the 500 most recent history entries. Reopening a game in its slot preserves its totals. Repeated potion presses and gains are grouped for readability.
+
+Double-click a row in the character totals or activity history to bring that character’s game to the front. This also restores minimized windows. If the game has closed or its slot now belongs to another character, MANCO-BOT leaves the other windows in place.
 
 Below the activity history, **Total Oro** and **Oro/hora** show the same combined balance and hourly rate as **Live preview**. The footer includes all open numbered games even when you filter the tables to one character.
 

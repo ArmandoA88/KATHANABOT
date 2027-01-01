@@ -14,6 +14,7 @@ Friend NotInheritable Class SessionPage
     Private _characterVersion As Long = -1
     Private _shownVersion As Long = -1
     Private _selected As SessionStatistics.Totals
+    Friend Event CharacterActivated(character As SessionStatistics.Totals)
 
     Friend Sub New(tracker As SessionStatistics)
         MyBase.New("Session")
@@ -47,6 +48,8 @@ Friend NotInheritable Class SessionPage
         _history.AddField("Event", 146, Function(entry) EventText(entry.Kind), comparer:=StringComparer.CurrentCultureIgnoreCase)
         _history.AddField("Details", 220, Function(entry) entry.Detail, weight:=450, comparer:=StringComparer.CurrentCultureIgnoreCase)
         _history.SetSort(0, SortOrder.Descending)
+        AddHandler _totals.CellMouseDoubleClick, AddressOf OpenCharacter
+        AddHandler _history.CellMouseDoubleClick, AddressOf OpenCharacter
         AddHandler _totals.SortChanged, AddressOf RefreshStatistics
         AddHandler _history.SortChanged, Sub()
             _shownVersion = -1
@@ -76,6 +79,14 @@ Friend NotInheritable Class SessionPage
             RefreshStatistics()
         End Sub
         UiTheme.Apply(Me)
+    End Sub
+
+    Private Sub OpenCharacter(sender As Object, e As DataGridViewCellMouseEventArgs)
+        If e.Button <> MouseButtons.Left OrElse e.RowIndex < 0 OrElse e.ColumnIndex < 0 Then Return
+        ' Both grids can reorder or filter their rows while the session runs.
+        Dim item = DirectCast(sender, DataGridView).Rows(e.RowIndex).Tag
+        Dim character = If(TryCast(item, SessionStatistics.Totals), TryCast(item, SessionStatistics.HistoryEntry)?.Character)
+        If character IsNot Nothing Then RaiseEvent CharacterActivated(character)
     End Sub
 
     Friend Sub RefreshStatistics()

@@ -58,7 +58,7 @@ Partial Public Class SimpleKeyPresserForm
     Private _deathEvidenceSince As Long
     Private ReadOnly _respawnNameConfirmation As New CharacterNameConfirmation()
     Private _accountSummary As Label
-    Private _oroSummary, _previewOroSummary, _sessionOroSummary As Label
+    Private _oroSummary, _previewOroSummary, _sessionOroSummary, _lootOroSummary As Label
     Private ReadOnly _knownNicknames As New Dictionary(Of Long, String)
     Private _characterName As String = ""
     Private _characterRead As Task(Of CharacterNameReader.HudReading)
@@ -477,6 +477,7 @@ Partial Public Class SimpleKeyPresserForm
             _expectedCharacter.Text = _settings.ExpectedCharacterName
             _autoRespawn.Checked = _settings.AutoRespawn
             LoadTextControls(_settings.TextWatch)
+            If _boundLauncher IsNot Nothing Then LoadAutoText(_settings.AutoText)
             LoadMobFilterControls(_settings.MobFilter)
             _criticalWatch.LoadRule(_settings.CriticalPixel)
             _healthWatch.LoadRule(_settings.HealthPixel)
@@ -1057,6 +1058,7 @@ Partial Public Class SimpleKeyPresserForm
         _oroSummary.Text = totalLabel
         _previewOroSummary.Text = totalLabel
         _sessionOroSummary.Text = totalLabel
+        _lootOroSummary.Text = totalLabel
         If Not drawDashboard Then Return
         Dim openCount = _sessions.Count + If(manual, 1, 0)
         _flashTimer.Enabled = _inactiveRows.Count > 0

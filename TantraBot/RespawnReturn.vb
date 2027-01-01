@@ -5,9 +5,12 @@ Friend Class PromptPattern
     Public Property Area As Rectangle
     Public Property Light As Integer() = {}
     Public Property Dark As Integer() = {}
+    ' Omit the flag on legacy labels and death prompts, including in saved route revisions.
+    <System.Text.Json.Serialization.JsonIgnore(Condition:=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)>
+    Public Property Artwork As Boolean
 
     Public Function Valid() As Boolean
-        If Area.Width < 5 OrElse Area.Height < 5 OrElse Area.Width > 420 OrElse Area.Height > 100 OrElse
+        If Area.Width < 5 OrElse Area.Height < 5 OrElse Area.Width > If(Artwork, 514, 420) OrElse Area.Height > If(Artwork, 503, 100) OrElse
             Not New Rectangle(MapPoint.Empty, MapNavigator.GameSize).Contains(Area) OrElse Light Is Nothing OrElse Dark Is Nothing OrElse
             Light.Length < 24 OrElse Light.Length > 512 OrElse Light.Length <> Dark.Length Then Return False
         Dim limit = Area.Width * Area.Height
@@ -41,15 +44,51 @@ Friend Class PromptPattern
         Return If(pattern.Valid(), pattern, Nothing)
     End Function
 
+    ' Terrain can have gradual changes in brightness with no sharp text strokes.
+    ' Sample one light/dark pair per patch so a tiny icon cannot dominate a large selection.
+    Friend Shared Function LearnArtwork(frame As GameTextReading, box As Rectangle) As PromptPattern
+        If frame Is Nothing OrElse frame.Pixels Is Nothing OrElse frame.Pixels.Length < frame.CapturedArea.Width * frame.CapturedArea.Height OrElse
+            box.Width < 5 OrElse box.Height < 5 OrElse Not frame.CapturedArea.Contains(box) Then Return Nothing
+        Dim high As New List(Of Integer), low As New List(Of Integer)
+        Dim stride = frame.CapturedArea.Width
+        Dim start = (box.Y - frame.CapturedArea.Y) * stride + box.X - frame.CapturedArea.X
+        ' At most 22 × 22 pairs. Overlap neighboring patches to catch features on their edges.
+        Dim dx = Math.Max(2, (box.Width + 21) \ 22), dy = Math.Max(2, (box.Height + 21) \ 22)
+        For top = 0 To box.Height - 1 Step dy
+            For patchX = 0 To box.Width - 1 Step dx
+                Dim maxLuma = -1, minLuma = 256, brightest = 0, darkest = 0
+                For y = top To Math.Min(box.Height - 1, top + dy + dy \ 2)
+                    For x = patchX To Math.Min(box.Width - 1, patchX + dx + dx \ 2)
+                        Dim value = Luma(frame.Pixels(start + y * stride + x))
+                        If value > maxLuma Then
+                            maxLuma = value
+                            brightest = y * box.Width + x
+                        End If
+                        If value < minLuma Then
+                            minLuma = value
+                            darkest = y * box.Width + x
+                        End If
+                    Next
+                Next
+                If maxLuma - minLuma < 36 Then Continue For
+                high.Add(brightest)
+                low.Add(darkest)
+            Next
+        Next
+        Dim pattern As New PromptPattern With {.Area = box, .Light = high.ToArray(), .Dark = low.ToArray(), .Artwork = True}
+        Return If(pattern.Valid(), pattern, Nothing)
+    End Function
+
     Public Function Matches(frame As GameTextReading) As Boolean
         If frame Is Nothing OrElse frame.Pixels Is Nothing OrElse Not frame.CapturedArea.Contains(Area) Then Return False
         Dim stride = frame.CapturedArea.Width
         Dim start = (Area.Y - frame.CapturedArea.Y) * stride + Area.X - frame.CapturedArea.X
         Dim hits As Integer
+        Dim contrast = If(Artwork, 22, 42)
         For i = 0 To Light.Length - 1
             Dim a = start + (Light(i) \ Area.Width) * stride + (Light(i) Mod Area.Width)
             Dim b = start + (Dark(i) \ Area.Width) * stride + (Dark(i) Mod Area.Width)
-            If Luma(frame.Pixels(a)) - Luma(frame.Pixels(b)) >= 42 Then hits += 1
+            If Luma(frame.Pixels(a)) - Luma(frame.Pixels(b)) >= contrast Then hits += 1
         Next
         Return hits >= Light.Length * 0.92
     End Function

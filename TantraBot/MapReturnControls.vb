@@ -394,75 +394,90 @@ Partial Friend NotInheritable Class MapNavigator
 
     Private Async Sub LearnMap()
         If _learningPrompt OrElse (_combatRunning IsNot Nothing AndAlso _combatRunning()) Then Return
+        If _farmDraft IsNot Nothing OrElse _draft IsNot Nothing Then
+            Dim warning = "Save or cancel the current walk before learning another map."
+            If _farmRecording Then _farmNotice.Text = warning Else _notice.Text = warning
+            Return
+        End If
         If Not Ready(AddressOf LearnMap, namedMap:=False) Then Return
+        Await LearnMapFromCapture(AddressOf CaptureSetupFrame)
+    End Sub
+
+    Friend Async Function LearnMapFromCapture(capture As Func(Of Task(Of GameTextReading))) As Task
         _learningPrompt = True
-        Halt("Select a landmark unique to this map.")
+        If _farmRecording Then
+            ' Keep the user's Record from here request and its original owner.
+            ' Discard pre-dialog samples so a new landmark needs two fresh spawn readings.
+            _generation += 1
+            _spawnCandidate = Nothing
+            _farmSampleAt = 0
+            _farmNotice.Text = "Learning the map. Stand still until recording starts."
+        Else
+            Halt("Select a landmark unique to this map.")
+            _mapCleanupPending = False
+        End If
         Dim generation = _generation
         _setup.Enabled = False
         Try
-            Dim frame = Await CaptureSetupFrame()
+            Dim frame = Await capture()
             If IsDisposed OrElse generation <> _generation Then Return
             Dim readout = FindMapReadout(frame)
             If readout.IsEmpty Then
-                _notice.Text = "Open the map at 1024 × 768 with its X/Y readout visible."
+                MapLearningError("Open the map at 1024 × 768 with its X/Y readout visible.")
                 Return
             End If
             If readout.Size = CompactMapSize Then
-                _notice.Text = "Press M to expand the map before marking its landmark."
+                MapLearningError("Press M to expand the map before marking its landmark.")
                 Return
             End If
             Dim mapFrame = Crop(frame, readout)
             Dim knownMap = IdentifyMap(frame, mapFrame, _returnPlan)
-            If knownMap = RespawnPlan.BuiltInMap OrElse (knownMap = RespawnPlan.JinaMap AndAlso Not _returnPlan.OtherMaps.ContainsKey(knownMap)) Then
+            If MapLearningDialog.BuiltIn(knownMap) Then
                 _mapChoice.SelectedItem = knownMap
                 _notice.Text = $"{knownMap} is already recognized. Record from its safe zone to its farming area."
                 Return
             End If
-            Dim name = Microsoft.VisualBasic.Interaction.InputBox("Name this map. To update a landmark, enter its saved name.", "Learn map").Trim()
-            If name = "" OrElse IsDisposed OrElse generation <> _generation Then Return
-            If name.Length > 50 OrElse name.Equals(RespawnPlan.BuiltInMap, StringComparison.OrdinalIgnoreCase) OrElse
-                (name.Equals(RespawnPlan.JinaMap, StringComparison.OrdinalIgnoreCase) AndAlso Not _returnPlan.OtherMaps.Keys.Contains(name, StringComparer.OrdinalIgnoreCase)) Then
-                _notice.Text = "Choose a map name of up to 50 characters. Mandara and Jina are built in."
-                Return
-            End If
-            Dim priorName = _returnPlan.OtherMaps.Keys.FirstOrDefault(Function(label) String.Equals(label, name, StringComparison.OrdinalIgnoreCase))
-            If priorName IsNot Nothing Then name = priorName
-            Using bitmap = frame.CreateBitmap(), picker As New PixelPickerForm(bitmap, "Mark a fixed label unique to " & name, markBar:=True, textArea:=True)
-                If picker.ShowDialog(FindForm()) <> DialogResult.OK OrElse IsDisposed OrElse generation <> _generation Then Return
-                Dim artwork = New Rectangle(510, 0, GameSize.Width - 510, 503)
-                artwork.Offset(readout.X - MapArea.X, readout.Y - MapArea.Y)
-                If Not artwork.Contains(picker.BarArea) Then
-                    _notice.Text = "Mark a fixed label inside the map, above the coordinate readout."
+            Using dialog As New MapLearningDialog(frame, readout, knownMap, _returnPlan)
+                If dialog.ShowDialog(FindForm()) <> DialogResult.OK Then
+                    _notice.Text = "Map learning canceled."
                     Return
                 End If
-                Dim landmark = PromptPattern.Learn(bitmap, picker.BarArea)
-                If landmark Is Nothing Then
-                    _notice.Text = "Mark a tightly framed, high-contrast map label, up to 420 × 100 pixels."
-                    Return
-                End If
-                Dim canonical = landmark.Area
-                canonical.Offset(MapArea.X - readout.X, MapArea.Y - readout.Y)
-                landmark.Area = canonical
-                Dim plan = _returnPlan.Copy()
-                Dim learned = If(plan.ForMap(name), New ReturnMap With {.SpawnRadius = ReturnMap.DefaultSpawnRadius}).Copy()
-                learned.Landmark = landmark
-                plan.SetMap(name, learned)
-                If IdentifyMap(frame, mapFrame, plan) <> name Then
-                    _notice.Text = "This view also matches another saved map. Relearn its landmark using text unique to that map."
-                    Return
-                End If
-                If StorePlan(plan, name) Then
-                    If priorName Is Nothing Then _mapChoice.Items.Add(name)
-                    _mapChoice.SelectedItem = name
-                    _notice.Text = $"Learned {name}. Record a path from its safe zone to the farming zone."
-                End If
+                If IsDisposed OrElse generation <> _generation Then Return
+                SaveLandmark(frame, readout, dialog.MapName, dialog.Landmark)
             End Using
         Catch ex As Exception
-            If Not IsDisposed Then _notice.Text = "Could not learn map: " & ex.Message
+            If Not IsDisposed Then MapLearningError("Could not learn map: " & ex.Message)
         Finally
             _learningPrompt = False
             If Not IsDisposed Then _setup.Enabled = _combatRunning Is Nothing OrElse Not _combatRunning()
         End Try
+    End Function
+
+    Private Sub MapLearningError(message As String)
+        _notice.Text = message
+        ' The recorder hides the regular notice and refreshes its own status every sample.
+        If _farmRecording Then MessageBox.Show(FindForm(), message, "Learn map", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+    End Sub
+
+    Private Sub SaveLandmark(frame As GameTextReading, readout As Rectangle, name As String, landmark As PromptPattern)
+        Dim plan = _returnPlan.Copy()
+        Dim previous = plan.ForMap(name)
+        Dim learned = If(previous, New ReturnMap With {.SpawnRadius = ReturnMap.DefaultSpawnRadius}).Copy()
+        learned.Landmark = landmark
+        plan.SetMap(name, learned)
+        If IdentifyMap(frame, Crop(frame, readout), plan) <> name Then
+            MapLearningError("Could not uniquely identify the map. Uncover the map and mark a distinctive feature.")
+            Return
+        End If
+        If Not StorePlan(plan, name) Then
+            MapLearningError(_notice.Text)
+            Return
+        End If
+        If previous Is Nothing Then _mapChoice.Items.Add(name)
+        _mapChoice.SelectedItem = name
+        _nextIdleMapCheck = 0
+        _notice.Text = $"Learned {name}. Choose Record from here at spawn."
+        If _farmRecording Then _farmNotice.Text = $"Learned {name}. Stand still while the recorder verifies your position."
     End Sub
 
     Private Async Sub LearnPrompt()

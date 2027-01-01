@@ -6,7 +6,7 @@ Friend NotInheritable Class LivePreviewPage
     Inherits TabPage
     Implements IMessageFilter
 
-    Private Shared ReadOnly Grids As Integer() = {2, 4, 6, 9}
+    Private Shared ReadOnly Grids As Integer() = {2, 4, 6, 9, 12}
     Private Shared ReadOnly Intervals As Integer() = {500, 1000, 2000, 5000}
     Private ReadOnly _activate As Action(Of Long)
     Private ReadOnly _save As Action

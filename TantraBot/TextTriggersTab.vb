@@ -16,7 +16,7 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _inventoryControls As New FlowLayoutPanel With {.AutoSize = True, .Dock = DockStyle.Top}
     Private ReadOnly _inventoryEnabled As New CheckBox With {.Text = "Warn below", .AutoSize = True}
     Private ReadOnly _inventoryLimit As New NumericUpDown With {.Minimum = 1, .Maximum = 999999, .Value = 10}
-    Private ReadOnly _ruleHint As New Label With {.AutoSize = True, .Text = "Enter a phrase and action. Use # for a number, e.g. Gano # oro."}
+    Private ReadOnly _ruleHint As New Label With {.AutoSize = True, .Tag = "muted", .Text = "Use # for a number, e.g. Gano # oro."}
     Private ReadOnly _acknowledge As New ModernButton With {.Text = "Clear alert / resume", .AutoSize = True, .Visible = False}
     Private _editedAreas As New TextWatchSettings()
     Private _shownArea As Integer
@@ -39,8 +39,8 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Function BuildTextTab() As TabPage
         Dim page As New TabPage("Text triggers")
-        Dim layout As New TableLayoutPanel With {.ColumnCount = 1, .RowCount = 5, .Padding = New Padding(8), .Dock = DockStyle.Fill}
-        For Each sizing In {SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent, SizeType.Absolute}
+        Dim layout As New TableLayoutPanel With {.ColumnCount = 1, .RowCount = 4, .Padding = New Padding(8), .Dock = DockStyle.Fill, .AutoScroll = True}
+        For Each sizing In {SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent, SizeType.Absolute}
             layout.RowStyles.Add(New RowStyle(sizing, If(sizing = SizeType.Percent, 100, 57)))
         Next
         Dim tools As New FlowLayoutPanel With {.AutoSize = True, .Dock = DockStyle.Fill}
@@ -59,11 +59,12 @@ Partial Public Class SimpleKeyPresserForm
             tools.Controls.Add(loot)
         End If
         layout.Controls.Add(tools, 0, 0)
-        layout.Controls.Add(_textRegionLabel, 0, 1)
-        layout.Controls.Add(_ruleHint, 0, 2)
+        Dim hints As New FlowLayoutPanel With {.AutoSize = True, .Dock = DockStyle.Fill, .Margin = Padding.Empty}
+        hints.Controls.AddRange({_textRegionLabel, _ruleHint})
+        layout.Controls.Add(hints, 0, 1)
         _inventoryControls.Controls.AddRange({_inventoryEnabled, _inventoryLimit, New Label With {.Text = "items. Mark just the stack digits.", .AutoSize = True}})
         _inventoryControls.Visible = False
-        Dim editor As New Panel With {.Dock = DockStyle.Fill}
+        Dim editor As New Panel With {.Dock = DockStyle.Fill, .MinimumSize = New Size(0, 62)}
         editor.Controls.AddRange({_textGrid, _inventoryControls})
         _textGrid.Columns.Add(New DataGridViewCheckBoxColumn With {.Name = "Use", .FillWeight = 14})
         _textGrid.Columns.Add(New DataGridViewTextBoxColumn With {.Name = "Phrase", .FillWeight = 75})
@@ -102,12 +103,13 @@ Partial Public Class SimpleKeyPresserForm
         End Sub
         AddHandler _inventoryEnabled.CheckedChanged, Sub() QueueSettingsSave()
         AddHandler _inventoryLimit.ValueChanged, Sub() QueueSettingsSave()
-        layout.Controls.Add(editor, 0, 3)
+        layout.Controls.Add(editor, 0, 2)
         Dim readingPanel As New Panel With {.Dock = DockStyle.Fill}
         readingPanel.Controls.AddRange({_textOutput, _frozenPicture})
-        layout.Controls.Add(readingPanel, 0, 4)
+        layout.Controls.Add(readingPanel, 0, 3)
         AddHandler _frozenPicture.Disposed, Sub() _frozenPicture.Image?.Dispose()
         page.Controls.Add(layout)
+        If _boundLauncher IsNot Nothing Then page.Controls.Add(BuildAutoTextControls())
         SetTextArea(Rectangle.Empty)
         Return page
     End Function

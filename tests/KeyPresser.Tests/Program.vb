@@ -53,6 +53,11 @@ Friend Module Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware)
         Application.EnableVisualStyles()
         Application.SetCompatibleTextRenderingDefault(False)
+        If args.Contains("--auto-text") Then
+            RunWithMessageLoop(Sub() AutoTextChecks.Run(AddressOf Check))
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
         If args.Contains("--bag-drop-window") Then
             RunWithMessageLoop(Sub() SecondBagChecks.WindowTest(AddressOf Check))
             Environment.ExitCode = If(_failures = 0, 0, 1)
@@ -210,6 +215,11 @@ Friend Module Program
         If args.Contains("--map-resize") Then
             MapResizeChecks.Run(AddressOf Check)
             RespawnRouteRecordingChecks.CheckManualResize(AddressOf Check)
+            Environment.ExitCode = If(_failures = 0, 0, 1)
+            Return
+        End If
+        If args.Contains("--map-learning") Then
+            RespawnRouteRecordingChecks.CheckMapLearning(AddressOf Check)
             Environment.ExitCode = If(_failures = 0, 0, 1)
             Return
         End If

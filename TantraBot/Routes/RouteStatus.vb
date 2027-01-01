@@ -94,7 +94,12 @@ Partial Friend NotInheritable Class MapNavigator
             If sample.CoordinateStrip.IntersectsWith(ChatArea) Then Return "Cannot read X/Y over chat. Move the map above chat."
             Return "Cannot read X/Y. Uncover the coordinates at the bottom of the map."
         End If
-        If sample.MapName = "" Then Return "X/Y visible, map unrecognized. Uncover the map label or use Learn map."
+        If sample.MapName = "" Then
+            If _farmRecording AndAlso _farmDraft Is Nothing AndAlso _setup.Enabled Then
+                Return "X/Y visible. Choose Learn map and mark a fixed feature."
+            End If
+            Return "X/Y visible, map unrecognized. Uncover the landmark or use Learn map with the bot stopped."
+        End If
         Return "Waiting for a fresh reading of the same character and map."
     End Function
 

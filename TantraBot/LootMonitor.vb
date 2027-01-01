@@ -218,7 +218,7 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Private Function MayHover(tracker As LootTracker, Optional cleanup As Boolean = False) As Boolean
-        Return Not IsDisposed AndAlso Not Disposing AndAlso _valuableLootTracker Is tracker AndAlso
+        Return Not IsDisposed AndAlso Not Disposing AndAlso Not _autoTextBusy AndAlso _valuableLootTracker Is tracker AndAlso
             _workspace._autoHover AndAlso CanTrackLoot() AndAlso Not _potionDragActive AndAlso (cleanup OrElse _potionCheck Is Nothing) AndAlso
             Not _pickingPixel AndAlso Not _workspace._livePage.Visible AndAlso
             _workspace._sessions.GetValueOrDefault(_boundLauncher.Number) Is Me

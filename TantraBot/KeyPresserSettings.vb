@@ -123,6 +123,8 @@ Public Class KeyPresserSettings
     End Function
     Public Property NoProgressMinutes As Integer
     Public Property TextWatch As New TextWatchSettings
+    ' Matching incoming rules or importing a profile must not enable outgoing chat.
+    Public Property AutoText As New AutoTextSettings
     Public Property MobFilter As New MobTargetFilter
     Public Property Rules As List(Of KeyPresserRule) = CreateDefaultRules()
 
@@ -152,6 +154,8 @@ Public Class KeyPresserSettings
         If DashboardColumnOrder Is Nothing Then DashboardColumnOrder = Array.Empty(Of String)()
         If DashboardColumnWidths Is Nothing Then DashboardColumnWidths = New Dictionary(Of String, Integer)
         If TextWatch Is Nothing Then TextWatch = New TextWatchSettings()
+        If AutoText Is Nothing Then AutoText = New AutoTextSettings()
+        AutoText.Normalize()
         If MobFilter Is Nothing Then MobFilter = New MobTargetFilter()
         TextWatch.Normalize()
         If LauncherAccounts Is Nothing Then LauncherAccounts = New Dictionary(Of Long, String)

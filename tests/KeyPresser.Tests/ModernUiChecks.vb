@@ -107,7 +107,7 @@ Friend Module ModernUiChecks
                 layout.Dock = DockStyle.Fill
                 host.CreateControl()
                 LayoutTree(host)
-                Dim tabs = Descendants(host).OfType(Of ModernTabControl)().Single()
+                Dim tabs = layout.Controls.OfType(Of ModernTabControl)().Single()
                 check(tabs.SelectedTab.Text = "Dashboard", "General opens on the all-bot dashboard")
                 For index = 0 To tabs.TabPages.Count - 1
                     tabs.SelectedIndex = index

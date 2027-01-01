@@ -586,7 +586,7 @@ Partial Friend NotInheritable Class MapNavigator
         _mapCleanupPending = True
         _nextIdleMapCheck = 0
         _timer.Start()
-        _notice.Text = If(MapPanelVisible AndAlso Not _compactMapVisible, "Waiting for the map label and X/Y.", "Opening the full map for this action.")
+        _notice.Text = If(MapPanelVisible AndAlso Not _compactMapVisible, "Waiting for the map landmark and X/Y.", "Opening the full map for this action.")
         Return False
     End Function
 

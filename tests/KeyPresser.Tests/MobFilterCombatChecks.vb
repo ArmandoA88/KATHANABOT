@@ -24,14 +24,15 @@ Friend Module MobFilterCombatChecks
 
     Friend Class Session
         Implements IDisposable
-        Friend ReadOnly Game As New Receiver()
+        Friend ReadOnly Game As Receiver
         Friend ReadOnly Root As New SimpleKeyPresserForm()
         Friend ReadOnly Account As SimpleKeyPresserForm
         Friend ReadOnly Rules As KeyPresserSettings
         Private ReadOnly _dir As IO.DirectoryInfo = IO.Directory.CreateTempSubdirectory("NeoBot-mob-combat-")
         Private ReadOnly _type As Type = GetType(SimpleKeyPresserForm)
 
-        Public Sub New(Optional owner As String = "Hero")
+        Public Sub New(Optional owner As String = "Hero", Optional target As Receiver = Nothing)
+            Game = If(target, New Receiver())
             _type.GetField("_settingsPath", Members).SetValue(Root, IO.Path.Combine(_dir.FullName, "settings.json"))
             _type.GetMethod("InitializeGameTabs", Members).Invoke(Root, Nothing)
             Using process = Diagnostics.Process.GetCurrentProcess()

@@ -131,14 +131,14 @@ Friend Module LivePreviewChecks
                   "The native portal fixture scales down to a nonblank thumbnail with its aspect ratio intact")
         End Using
         Dim games As New List(Of GameOverview)
-        For slot = 10 To 1 Step -1
+        For slot = 13 To 1 Step -1
             ' A zero HWND keeps this isolated from real applications and the capture DLL.
             games.Add(New GameOverview With {.Slot = slot, .Name = $"Player{slot}", .MapName = If(slot Mod 2 = 0, "Mandara", "Shambala"),
                 .Hp = 100 - slot * 3, .Status = If(slot = 3, "Returning", "Running"), .Alert = If(slot = 2, "Low HP", ""),
                 .Accent = If(slot = 2, UiTheme.Health, If(slot = 3, UiTheme.Warning, UiTheme.Success)),
                 .Window = New LauncherWindowNumbering.NumberedLauncher With {.Number = slot, .Pid = slot, .Started = 123}})
         Next
-        games.Add(New GameOverview With {.Slot = 11, .Name = "Closed"})
+        games.Add(New GameOverview With {.Slot = 14, .Name = "Closed"})
         Using host As New PreviewHost With {.ClientSize = New Size(930, 590), .ShowInTaskbar = False,
                 .Font = New Font("Segoe UI", 10.0F), .StartPosition = FormStartPosition.Manual, .Location = New Point(-22000, -22000)}
             Dim tabs As New ModernTabControl With {.Dock = DockStyle.Fill}
@@ -156,7 +156,7 @@ Friend Module LivePreviewChecks
             check(page.GridCount = 4 AndAlso page.RefreshMs = 1000 AndAlso saves = 0,
                   "Invalid preview settings use safe defaults without saving during a load")
             page.UpdateGames(games)
-            For Each n In {2, 4, 6, 9}
+            For Each n In {2, 4, 6, 9, 12}
                 page.LoadPreferences(n, 2000)
                 host.ClientSize = If(n = 6, New Size(740, 480), New Size(930, 590))
                 Application.DoEvents()
@@ -191,7 +191,7 @@ Friend Module LivePreviewChecks
             page.UpdateGames(games)
             check(current.IsDisposed AndAlso Not HasPreview(cards().First()), "A reused PID and slot discard the previous process image")
             forward.PerformClick()
-            check(cards().Length = 1 AndAlso cards().First().Slot = 10 AndAlso Not forward.Enabled AndAlso back.Enabled,
+            check(cards().Length = 1 AndAlso cards().First().Slot = 13 AndAlso Not forward.Enabled AndAlso back.Enabled,
                   "The final page omits closed games and cannot advance past its last slot")
             Dim lastTile = cards().First()
             Dim location As New IntPtr((20 << 16) Or 20)
@@ -200,14 +200,22 @@ Friend Module LivePreviewChecks
             check(selected = 0, "A single click never opens another window")
             NativeMethods.SendMessage(lastTile.Handle, &H203, New IntPtr(1), location)
             NativeMethods.SendMessage(lastTile.Handle, &H202, IntPtr.Zero, location)
-            check(selected = 10, "Double-clicking a preview opens its numbered game")
-            games.Single(Function(g) g.Slot = 10).Window = Nothing
+            check(selected = 13, "Double-clicking a preview opens its numbered game")
+            games.Single(Function(g) g.Slot = 13).Window = Nothing
             page.UpdateGames(games)
-            check(cards().Length = 9 AndAlso cards().First().Slot = 1, "Closing the last game on a page selects a valid page")
+            check(cards().Length = 12 AndAlso cards().First().Slot = 1 AndAlso Not forward.Visible AndAlso Not back.Visible,
+                  "Closing game 13 returns to a single page with all twelve previews")
             Dim options = bar.Controls.OfType(Of ComboBox)().ToArray()
             options(0).SelectedIndex = 0
             options(1).SelectedIndex = 3
             check(page.GridCount = 2 AndAlso page.RefreshMs = 5000 AndAlso saves = 2, "Each preview preference change requests one save")
+            games.Single(Function(g) g.Slot = 12).Window = Nothing
+            page.UpdateGames(games)
+            forward.PerformClick()
+            options(0).SelectedItem = "12 games"
+            check(page.GridCount = 12 AndAlso page.RefreshMs = 5000 AndAlso saves = 3 AndAlso
+                  cards().Length = 11 AndAlso cards().First().Slot = 1 AndAlso cards().Last().Slot = 11 AndAlso
+                  Not forward.Visible AndAlso Not back.Visible, "Selecting 12 games brings all eleven open games together and keeps the refresh interval")
             Dim first = cards().First()
             first.SetPreview(Tile.Thumbnail(frame, first.ClientSize))
             tabs.SelectedIndex = 1

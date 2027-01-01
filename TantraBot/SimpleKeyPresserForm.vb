@@ -535,6 +535,7 @@ Partial Public Class SimpleKeyPresserForm
                 _settings.AdditionalBuffs = New KeyPresserSettings().AdditionalBuffs
                 _settings.NoProgressMinutes = 0
                 _settings.TextWatch = New TextWatchSettings()
+                _settings.AutoText = New AutoTextSettings()
                 _settings.MobFilter = New MobTargetFilter()
             End If
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is System.Text.Json.JsonException
@@ -707,7 +708,7 @@ Partial Public Class SimpleKeyPresserForm
                 End If
                 ' A verified launcher with an unresponsive first window can
                 ' be checked for a freeze, but must not receive dialog input.
-                If game Is Nothing OrElse game._potionDragActive OrElse game._bagInputBusy Then Continue For
+                If game Is Nothing OrElse game._potionDragActive OrElse game._bagInputBusy OrElse game._autoTextBusy Then Continue For
                 Dim reportDeath As Action = If(watchDeath, New Action(AddressOf game.ReportCharacterDeath), Nothing)
                 Dim reportDeathCleared As Action = If(watchDeath, New Action(AddressOf game.ReportDeathPromptCleared), Nothing)
                 Dim autoRespawn = watchDeath AndAlso game._settings.AutoRespawn AndAlso Not If(game._map?.OwnsRespawnClick, False)
@@ -1252,6 +1253,7 @@ Partial Public Class SimpleKeyPresserForm
         _settings.FloatingButtonOnText = FloatingToggleForm.NormalizeLabel(_onText.Text, FloatingToggleForm.DefaultOnLabel)
         _settings.Nickname = _nickname.Text.Trim()
         _settings.TextWatch = ReadTextControls()
+        If _boundLauncher IsNot Nothing Then _settings.AutoText = ReadAutoText()
         _settings.MobFilter = ReadMobFilterControls()
         _criticalWatch.UseHealthArea(_healthWatch.ReadRule())
         _settings.CriticalPixel = _criticalWatch.ReadRule()
@@ -1333,7 +1335,7 @@ Partial Public Class SimpleKeyPresserForm
             Return
         End If
         Dim textEnabled = Enumerable.Range(0, 4).Any(AddressOf _settings.TextWatch.Active)
-        If Not (_boundLauncher IsNot Nothing AndAlso _settings.AutoRespawn) AndAlso Not _settings.MobFilter.LootOnDeath AndAlso Not OroRecoveryEnabled AndAlso Not textEnabled AndAlso
+        If Not (_boundLauncher IsNot Nothing AndAlso (_settings.AutoRespawn OrElse _settings.AutoText.Enabled)) AndAlso Not _settings.MobFilter.LootOnDeath AndAlso Not OroRecoveryEnabled AndAlso Not textEnabled AndAlso
             Not _settings.Rules.Any(Function(rule) rule.Enabled) AndAlso Not PixelRules().Any(Function(rule) rule.NeedsSample()) Then
             _status.Text = "Enable an action or mark a bar area to monitor."
             Return
@@ -1425,6 +1427,7 @@ Partial Public Class SimpleKeyPresserForm
             _map.RestoreReturnCheckpoint(_confirmedWindowName, _settings.ExpectedCharacterName)
         End If
         _sessionStart = _clock.ElapsedMilliseconds
+        ResetAutoText()
         _sessionElapsed = TimeSpan.Zero
         _wasReady = False
         SetEditingEnabled(False)
@@ -1439,6 +1442,7 @@ Partial Public Class SimpleKeyPresserForm
     End Sub
 
     Private Sub StopPressing(message As String)
+        CancelAutoText()
         ResetPotionRefills()
         If _boundLauncher IsNot Nothing Then _workspace._recoveries.GetValueOrDefault(_boundLauncher.Number)?.ResetRespawn()
         _entryWaitingForCharacter = False
@@ -1490,6 +1494,7 @@ Partial Public Class SimpleKeyPresserForm
         _areaSelect.Enabled = enabled OrElse _running
         _inventoryControls.Enabled = enabled
         _tryFrozen.Enabled = enabled
+        UpdateAutoTextControls()
         Dim allowLiveTiming = _running AndAlso Not _pickingPixel
         _targets.Enabled = enabled
         _refresh.Enabled = enabled
@@ -1519,6 +1524,8 @@ Partial Public Class SimpleKeyPresserForm
 
     Private Sub OnTimerTick(sender As Object, e As EventArgs)
         If Not _running Then Return
+        ' A recovery, buff or repeat key while chat is open would become text.
+        If _autoTextBusy Then Return
         If _mobLootKey.Holding AndAlso (Not MobLootActive OrElse Not MobWindowReady() OrElse _pauseRepeats OrElse
             GroupPaused OrElse FreezePending OrElse LoginPending OrElse _unresponsive) Then _mobLootKey.Release()
         If FreezePending Then
@@ -1592,6 +1599,7 @@ Partial Public Class SimpleKeyPresserForm
         If _bagInputBusy Then Return
         If Not CheckTextTriggers(now) Then Return
         If targetUpdated AndAlso MobLootActive AndAlso Not CheckMobLoot() Then Return
+        If PollAutoText(now) Then Return
         If _potionCheck Is Nothing Then CheckMissingOro(Environment.TickCount64)
         If _pauseRepeats Then Return
         Dim paused = ReservedKeys(now)
