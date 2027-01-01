@@ -48,6 +48,12 @@ Friend NotInheritable Class FarmCameraGuide
             Return Angle.HasValue OrElse _probeAngle.HasValue
         End Get
     End Property
+    Friend ReadOnly Property TryOppositeSide As Boolean
+        Get
+            ' At a wall the only exposed half of the screen can be impassable.
+            Return Not HasBearing AndAlso _retry >= 2
+        End Get
+    End Property
     Friend ReadOnly Property Scale As Double = 1
     Friend ReadOnly Property PredictionError As Double?
     Friend Property RecoveryAim As MapPoint?
@@ -82,6 +88,8 @@ Friend NotInheritable Class FarmCameraGuide
 
     Friend ReadOnly Property Status As String
         Get
+            If TryOppositeSide Then Return "Checking the opposite side for clear ground"
+            If Not Angle.HasValue AndAlso _probeAngle.HasValue Then Return "Confirming camera direction toward the route"
             If Not Angle.HasValue Then Return "Measuring camera direction from a short ground click"
             If RecoveryAim.HasValue Then Return $"{RecoveryStatus} toward {RecoveryAim.Value.X} / {RecoveryAim.Value.Y}"
             If _checkingTurn Then Return "Checking the changed camera direction"
@@ -121,8 +129,12 @@ Friend NotInheritable Class FarmCameraGuide
         _retry = 0
         Dim aim = FarmProjection.Axes(click)
         Dim expected = Math.Sqrt(aim.West ^ 2 + aim.Side ^ 2)
+        ' At very close zoom the first click can move only one unit on each
+        ' axis. Keep that direction for a confirming click instead of repeating
+        ' the same screen bearing farther away from the road.
+        Dim shortProbe = Not Angle.HasValue AndAlso _shortStep
         If distance > MapNavigator.MaxFarmStep OrElse expected < 3 OrElse
-            distance < expected * MinimumScale OrElse distance > expected * 1.65 Then
+            (Not shortProbe AndAlso distance < expected * MinimumScale) OrElse distance > expected * 1.65 Then
             _probeAngle = Nothing
             _turnCandidate = Nothing
             Return
@@ -135,15 +147,16 @@ Friend NotInheritable Class FarmCameraGuide
         ' tight, two consecutive agreeing short movements can confirm it.
         Dim paired = False
         If distance <= 3 Then
-            If distance < 1.8 OrElse (Angle.HasValue AndAlso
-                (Math.Abs(Math.IEEERemainder(observed - Angle.Value, Math.Tau)) <= Math.PI / 4 OrElse
-                 Math.Abs(ratio / Scale - 1) > 0.4)) Then
+            If Angle.HasValue AndAlso (distance < 1.8 OrElse
+                Math.Abs(Math.IEEERemainder(observed - Angle.Value, Math.Tau)) <= Math.PI / 4 OrElse
+                Math.Abs(ratio / Scale - 1) > 0.4) Then
                 _probeAngle = Nothing
                 _turnCandidate = Nothing
                 Return
             End If
             Dim offset = Math.IEEERemainder(observed - _probeAngle.GetValueOrDefault(), Math.Tau)
-            If Not _probeAngle.HasValue OrElse previous <> _probeEnd OrElse Math.Abs(offset) > Math.PI / 8 OrElse
+            If Not _probeAngle.HasValue OrElse previous <> _probeEnd OrElse distance + _probeDistance < 3 OrElse
+                Math.Abs(offset) > Math.PI / 8 OrElse
                 Math.Abs(ratio / (_probeDistance / _probeExpected) - 1) > 0.4 Then
                 _probeAngle = observed
                 _probeEnd = current
@@ -326,8 +339,10 @@ Friend NotInheritable Class FarmCameraGuide
             bearing = If(direction.X > 0, -Math.PI / 2, Math.PI / 2)
             If _probeAngle.HasValue AndAlso current = _probeEnd Then
                 bearing = Math.Atan2(direction.Y, -direction.X) - _probeAngle.Value
+            ElseIf TryOppositeSide Then
+                bearing += Math.PI
             End If
-            stride = If(_shortStep, 12.0, 5.25)
+            stride = If(_shortStep OrElse TryOppositeSide, 12.0, 5.25)
         ElseIf distance < MinStride * Scale - 1 Then
             ' Two safe sides of a triangle instead of repeatedly overshooting.
             Const reach As Double = 5.25
@@ -347,6 +362,7 @@ Friend NotInheritable Class FarmCameraGuide
         ' A single ignored click is common in a busy client. Vary the stride
         ' first, preserving the measured heading before trying wider angles.
         Dim first = If(RecoveryAim.HasValue AndAlso Not probe, 0, Math.Max(0, _retry - If(HasBearing, 1, 0)))
+        If TryOppositeSide Then first = _retry - 2
         Dim fallback As MapPoint?
         For i = 0 To Bearings.Length - 1
             Dim index = (i + first) Mod Bearings.Length

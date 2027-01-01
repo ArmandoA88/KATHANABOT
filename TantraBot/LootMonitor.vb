@@ -13,8 +13,8 @@ Partial Public Class SimpleKeyPresserForm
     Private _currentScan As LootBagScan
     Private _hoverBusy, _capturingTooltip As Boolean
     Private _bagInputBusy As Boolean
-    Private _pendingBagSlot As LootSlot
-    Private _pendingBagOwner As String
+    Private _pendingDrop As BagDropRecovery
+    Private _bagQuestion As Boolean
     Private _nextBagOpen, _nextBagCheck As Long
     Private _bagsVisible As Integer = -1
     Private _nextHover As Long
@@ -48,7 +48,10 @@ Partial Public Class SimpleKeyPresserForm
         _markedLoot = If(config.VerifyInventory, config.EnabledItems().Where(Function(i) i.Icon IsNot Nothing).ToArray(), Array.Empty(Of LootItem)())
         For Each game In _sessions.Values
             game.ResetLoot()
-            If Not config.DropEnabled Then game._pendingBagSlot = Nothing
+            If Not config.DropEnabled Then
+                game._pendingDrop = Nothing
+                game._bagQuestion = False
+            End If
             For Each scan In game._bagScans.Values
                 scan.RecheckSecondBag()
             Next
@@ -95,6 +98,7 @@ Partial Public Class SimpleKeyPresserForm
     End Function
 
     Private Sub ResetLoot()
+        _pendingDrop?.Disarm()
         _valuableLootTracker = Nothing
         _currentScan?.Hide()
         _currentScan = Nothing
@@ -136,16 +140,22 @@ Partial Public Class SimpleKeyPresserForm
                 End If
             End If
         End If
-        If _currentScan IsNot Nothing AndAlso Not _hoverBusy AndAlso now >= _nextHover Then
+        If _currentScan IsNot Nothing AndAlso Not _hoverBusy AndAlso now >= _nextHover AndAlso LootHover.MouseIdle() Then
             _nextHover = now + 500
             Dim cleanup = _workspace._lootOptions.DropEnabled
-            If cleanup AndAlso _pendingBagSlot IsNot Nothing Then
-                If now >= _nextBagCheck AndAlso _lootOwner = _pendingBagOwner AndAlso MayHover(_valuableLootTracker) Then
-                    _nextBagCheck = now + 10000
+            If cleanup AndAlso _pendingDrop IsNot Nothing Then
+                If _lootOwner <> _pendingDrop.Owner OrElse _boundLauncher IsNot _pendingDrop.Window Then
+                    _pendingDrop = Nothing
+                    _workspace._lootPage.ForgetDropWarning(_boundLauncher.Number)
+                ElseIf now >= _nextBagCheck AndAlso MayHover(_valuableLootTracker) Then
+                    _nextBagCheck = now + 3000
                     InspectLootSlot(Nothing, _valuableLootTracker, _currentScan)
                 End If
+            ElseIf cleanup AndAlso _bagQuestion Then
+                ' A pre-existing drop dialog has no verified drag in this session.
+                ' Only passive HUD readings can release this hold.
             ElseIf cleanup AndAlso _bagsVisible >= 0 AndAlso _bagsVisible < 2 AndAlso now >= _nextBagOpen AndAlso MayDrop(_valuableLootTracker) Then
-                _nextBagOpen = now + 30000
+                _nextBagOpen = now + 6000
                 InspectLootSlot(Nothing, _valuableLootTracker, _currentScan)
             Else
                 Dim slot = _currentScan.NextSlot(now, cleanup, _workspace._lootOptions.MinimumUpgrade = 0)
@@ -213,21 +223,28 @@ Partial Public Class SimpleKeyPresserForm
             Not reading.LootChecked OrElse _lootOwner <> reading.CharacterName OrElse Not CanTrackLoot() OrElse
             now - reading.ObservedAt > 5000 OrElse _potionDragActive OrElse _capturingTooltip Then Return
         _bagsVisible = If(reading.LootBags?.Bags, 0)
+        If _workspace._lootOptions.DropEnabled AndAlso _pendingDrop Is Nothing AndAlso reading.BagQuestion <> _bagQuestion Then
+            _bagQuestion = reading.BagQuestion
+            _workspace._lootPage.ShowDrop(_boundLauncher.Number, _lootOwner, "",
+                                         If(_bagQuestion, BagDropResult.CheckGame, BagDropResult.Deferred))
+        End If
         _currentScan?.Refresh(reading.LootBags, now, _valuableLootTracker)
         _valuableLootTracker.ObserveBags(reading.LootBags, now)
     End Sub
 
     Private Function MayHover(tracker As LootTracker, Optional cleanup As Boolean = False) As Boolean
         Return Not IsDisposed AndAlso Not Disposing AndAlso Not _autoTextBusy AndAlso _valuableLootTracker Is tracker AndAlso
-            _workspace._autoHover AndAlso CanTrackLoot() AndAlso Not _potionDragActive AndAlso (cleanup OrElse _potionCheck Is Nothing) AndAlso
-            Not _pickingPixel AndAlso Not _workspace._livePage.Visible AndAlso
+            _workspace._autoHover AndAlso CanTrackLoot() AndAlso Not _potionDragActive AndAlso
+            (cleanup OrElse (_potionCheck Is Nothing AndAlso Not _mobLootKey.Holding)) AndAlso
+            Not _pickingPixel AndAlso (Not _workspace._livePage.Visible OrElse
+                (_workspace._lootOptions.DropEnabled AndAlso Not _workspace._livePage.UsingBagPointer(_boundLauncher.Number))) AndAlso
+            Not KeyPresserInput.IsTargetForeground(_boundLauncher.Handle, _boundLauncher.Pid) AndAlso
             _workspace._sessions.GetValueOrDefault(_boundLauncher.Number) Is Me
     End Function
 
-    Private Function MayDrop(tracker As LootTracker) As Boolean
-        Return MayHover(tracker) AndAlso _workspace._lootOptions.DropEnabled AndAlso _pendingBagSlot Is Nothing AndAlso
-            _settings.BackgroundMode AndAlso CanSendPotionInput(_lootOwner) AndAlso
-            Not KeyPresserInput.IsTargetForeground(_boundLauncher.Handle, _boundLauncher.Pid)
+    Private Function MayDrop(tracker As LootTracker, Optional recovery As BagDropRecovery = Nothing) As Boolean
+        Return MayHover(tracker) AndAlso _workspace._lootOptions.DropEnabled AndAlso _pendingDrop Is recovery AndAlso
+            Not _bagQuestion AndAlso _settings.BackgroundMode AndAlso CanSendPotionInput(_lootOwner)
     End Function
 
     Private Async Function RemoveSecondBagGear(gear As SecondBagGear, slot As LootSlot, tracker As LootTracker, scan As LootBagScan) As Task
@@ -237,11 +254,12 @@ Partial Public Class SimpleKeyPresserForm
             Return
         End If
         Dim owner = _lootOwner, window = _boundLauncher
+        Dim recovery As New BagDropRecovery(window, owner, slot)
         Dim result = BagDropResult.CheckGame
         Try
             result = Await SecondBagDrop.TryRemoveAsync(window, owner, slot, gear, options,
                 Function() MayDrop(tracker) AndAlso _boundLauncher Is window AndAlso _workspace._lootOptions Is options,
-                Sub() _bagInputBusy = True)
+                Sub() _bagInputBusy = True, recovery)
             _workspace._lootStore.RecordDrop(window.Number, owner, gear.Name, result)
         Finally
             _bagInputBusy = False
@@ -250,9 +268,9 @@ Partial Public Class SimpleKeyPresserForm
             ' reattach an old prompt warning to the new window in this slot.
             Dim current = Not _workspace.IsDisposed AndAlso _workspace._sessions.GetValueOrDefault(window.Number) Is Me
             If current AndAlso result = BagDropResult.CheckGame AndAlso _workspace._lootOptions.DropEnabled Then
-                _pendingBagSlot = slot
-                _pendingBagOwner = owner
-                _nextBagCheck = Environment.TickCount64 + 5000
+                If _valuableLootTracker IsNot tracker Then recovery.Disarm()
+                _pendingDrop = recovery
+                _nextBagCheck = Environment.TickCount64 + 1500
             End If
             If current AndAlso (result = BagDropResult.Removed OrElse result = BagDropResult.CheckGame) Then
                 _workspace._lootPage.ShowDrop(window.Number, owner, gear.Name, result)
@@ -260,21 +278,48 @@ Partial Public Class SimpleKeyPresserForm
         End Try
     End Function
 
+    Private Async Function RecoverBagDrop(pending As BagDropRecovery, tracker As LootTracker, scan As LootBagScan) As Task
+        Dim window = pending.Window, owner = pending.Owner, options = _workspace._lootOptions
+        Dim current As Func(Of Boolean) = Function() MayHover(tracker) AndAlso _boundLauncher Is window AndAlso
+            _pendingDrop Is pending AndAlso _lootOwner = owner AndAlso _workspace._lootOptions Is options
+        Dim allowed As Func(Of Boolean) = Function() current() AndAlso MayDrop(tracker, pending)
+        If Not current() Then Return
+        If Await SecondBagDrop.IsClearAsync(window, owner, pending.Slot, current) Then
+            _pendingDrop = Nothing
+            scan.FinishDrop(pending.Slot, BagDropResult.Deferred, Environment.TickCount64)
+            _workspace._lootPage.ShowDrop(window.Number, owner, "", BagDropResult.Deferred)
+            Return
+        End If
+        If Not allowed() Then Return
+        If pending.CanCancel(options) Then
+            _bagInputBusy = True
+            Try
+                If Await SecondBagDrop.CancelStalledAsync(pending, options, allowed) Then
+                    _nextBagCheck = Environment.TickCount64 + 500
+                    Return
+                End If
+            Finally
+                _bagInputBusy = False
+            End Try
+        End If
+        ' Returning an interrupted drag to its source can leave a tooltip
+        ' over either grid. Clear it from the verified inventory header.
+        ' Expansion still requires two clear views and no open question.
+        If _bagsVisible >= 0 AndAlso _bagsVisible < 2 AndAlso Environment.TickCount64 >= _nextBagOpen AndAlso allowed() Then
+            _nextBagOpen = Environment.TickCount64 + 6000
+            Await SecondBagDrop.ExpandAsync(window, owner, allowed)
+        End If
+    End Function
+
     Private Async Sub InspectLootSlot(slot As LootSlot, tracker As LootTracker, scan As LootBagScan)
         _hoverBusy = True
         Try
             Await HoverWorkers.WaitAsync()
             Try
-                If Not MayHover(tracker) Then Return
+                If Not MayHover(tracker) OrElse Not LootHover.MouseIdle() Then Return
                 Dim owner = _lootOwner
-                If _pendingBagSlot IsNot Nothing Then
-                    Dim pending = _pendingBagSlot, window = _boundLauncher
-                    If owner = _pendingBagOwner AndAlso Await SecondBagDrop.IsClearAsync(window, owner, pending,
-                        Function() MayHover(tracker) AndAlso _boundLauncher Is window AndAlso _pendingBagSlot Is pending) Then
-                        _pendingBagSlot = Nothing
-                        scan.FinishDrop(pending, BagDropResult.Deferred, Environment.TickCount64)
-                        _workspace._lootPage.ShowDrop(window.Number, owner, "", BagDropResult.Deferred)
-                    End If
+                If _pendingDrop IsNot Nothing Then
+                    Await RecoverBagDrop(_pendingDrop, tracker, scan)
                     Return
                 End If
                 _capturingTooltip = True
@@ -294,7 +339,8 @@ Partial Public Class SimpleKeyPresserForm
                     If gear IsNot Nothing Then Return gear.Name
                     Return LootTooltip.Read(image, slot.Box)
                 End Function)
-                If Not MayHover(tracker) OrElse Not scan.Complete(slot, title, Environment.TickCount64, tracker, checkGear) Then Return
+                If Not MayHover(tracker) OrElse Not scan.Complete(slot, title, Environment.TickCount64, tracker,
+                    checkedDrop:=checkGear, incompleteCard:=checkGear AndAlso gear Is Nothing) Then Return
                 If gear IsNot Nothing AndAlso gear.CanDrop(_workspace._lootOptions, slot) Then
                     Await RemoveSecondBagGear(gear, slot, tracker, scan)
                 End If

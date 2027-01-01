@@ -8,6 +8,7 @@ Friend Module RotatingFarmChecks
     Friend Sub Run(check As Action(Of Boolean, String))
         ProbeChecks(check)
         LiveStepChecks(check)
+        CloseJinaSpawn(check)
         StalledReturnChecks(check)
         Dim road = {Spawn, New Point(360, 818), New Point(384, 818), New Point(408, 818),
                     New Point(432, 818), New Point(456, 818), New Point(480, 818), Farm}
@@ -22,6 +23,45 @@ Friend Module RotatingFarmChecks
               Not FarmCameraGuide.Passed(before, after, Spawn, bends(1), Spawn) AndAlso
               Not FarmCameraGuide.Passed(before, after, Spawn, bends(1), Farm),
               "A straight-line shortcut cannot skip a turn, reversal or manual gap")
+    End Sub
+
+    Private Sub CloseJinaSpawn(check As Action(Of Boolean, String))
+        ' Game 2's Jina return started at 335/821. A left click moved it
+        ' southwest, and three longer clicks in that direction led to a wall.
+        Dim guide As New FarmCameraGuide()
+        Dim start As New Point(335, 821), first As New Point(334, 822), nextMarker As New Point(360, 818)
+        Dim panel As New Rectangle(510, 0, 514, 520)
+        guide.StartLeg(Nothing, Spawn)
+        Dim initial = guide.Choose(start, Spawn, nextMarker, Function(p) panel.Contains(p)).Value
+        guide.Observe(start, first, initial)
+        check(initial = New Point(412, 408) AndAlso guide.HasBearing AndAlso Not guide.Angle.HasValue AndAlso
+              Not guide.Predict(first, initial).HasValue, "The 335/821 to 334/822 drift guides a probe without certifying the camera")
+        Dim correction = guide.Choose(first, Spawn, nextMarker, Nothing).Value
+        Dim landing = JinaCameraChecks.Landing(first, correction, 153 * Math.PI / 180, 0.19)
+        check(FarmGround.Clear(correction) AndAlso panel.Contains(correction) AndAlso
+              landing.X > first.X AndAlso landing.Y < first.Y AndAlso RespawnPlan.Distance(landing, Spawn) < RespawnPlan.Distance(start, Spawn),
+              $"Game 2 requests the covered side and turns back toward 336/818 on click two ({correction} to {landing})")
+        guide.Observe(first, landing, correction)
+        check(guide.Angle.HasValue AndAlso guide.Scale > 0.15 AndAlso guide.Scale < 0.23,
+              "Two matching small moves calibrate a close view below the normal single-step threshold")
+
+        guide.ResetView()
+        guide.Observe(start, first, initial)
+        guide.Observe(first, New Point(333, 824), New Point(284, 421))
+        check(guide.Angle.HasValue AndAlso guide.Choose(New Point(333, 824), Spawn, nextMarker, Nothing).Value.X > 512,
+              "The actual first two settled movements also agree on the way back to the Jina road")
+        guide.ResetView()
+        Dim wall As New Point(328, 830)
+        For attempt = 1 To 2
+            Dim stuck = guide.Choose(wall, Spawn, nextMarker, Function(p) panel.Contains(p)).Value
+            guide.Observe(wall, wall, stuck)
+        Next
+        Dim escape = guide.Choose(wall, Spawn, nextMarker, Nothing).Value
+        check(guide.TryOppositeSide AndAlso Not guide.HasBearing AndAlso panel.Contains(escape) AndAlso
+              FarmGround.Clear(escape) AndAlso RespawnPlan.Distance(JinaCameraChecks.Landing(wall, escape, 153 * Math.PI / 180, 0.19), Spawn) <
+              RespawnPlan.Distance(wall, Spawn), "At 328/830 two blocked left clicks request a probe on the other side of the map")
+        guide.ResetView()
+        check(Not guide.TryOppositeSide AndAlso Not guide.HasBearing, "A new camera view discards both the probe and the blocked side")
     End Sub
 
     Private Sub StalledReturnChecks(check As Action(Of Boolean, String))

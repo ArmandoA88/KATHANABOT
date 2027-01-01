@@ -147,6 +147,12 @@ Friend NotInheritable Class LivePreviewPage
         End Get
     End Property
 
+    ' A passive preview of one game must not suspend every inventory.
+    ' Pointer motion reaches the game even before a click arms the tile.
+    Friend Function UsingBagPointer(slot As Long) As Boolean
+        Return Visible AndAlso _cards.Any(Function(card) card.Slot = slot AndAlso card.UsingPointer)
+    End Function
+
     Private Sub UpdateInput(sender As Object, e As EventArgs)
         If _closed Then Return
         UpdateHint()
@@ -364,6 +370,7 @@ Friend NotInheritable Class LivePreviewPage
         Private ReadOnly _input As PreviewInput
         Private _blocked, _armed, _opening As Boolean
         Private _feedbackUntil As Long
+        Private _pointerUntil As Long
         Friend Event InputChanged As EventHandler
         Friend Event TargetSelectionChanged(slot As Long)
         Private _message As String = "Waiting for a frame"
@@ -552,6 +559,12 @@ Friend NotInheritable Class LivePreviewPage
             End Get
         End Property
 
+        Friend ReadOnly Property UsingPointer As Boolean
+            Get
+                Return Controlling OrElse NeedsFeedback OrElse _opening OrElse Environment.TickCount64 < _pointerUntil
+            End Get
+        End Property
+
         Private Sub RequestFeedback()
             Dim idle = Environment.TickCount64 >= _feedbackUntil
             _feedbackUntil = Environment.TickCount64 + 1200
@@ -561,6 +574,7 @@ Friend NotInheritable Class LivePreviewPage
         Friend Sub ReleaseInput()
             _opening = False
             _feedbackUntil = 0
+            _pointerUntil = 0
             _input.ReleaseAll()
             If IsHandleCreated AndAlso Capture Then Capture = False
             If Not _armed Then Return
@@ -633,7 +647,11 @@ Friend NotInheritable Class LivePreviewPage
             ElseIf Not _input.Dragging AndAlso Capture Then
                 Capture = False
             End If
-            If msg <> PreviewInput.MouseMove Then RequestFeedback()
+            If msg = PreviewInput.MouseMove Then
+                _pointerUntil = Environment.TickCount64 + 1200
+            Else
+                RequestFeedback()
+            End If
         End Sub
 
         Protected Overrides Sub WndProc(ByRef m As Message)

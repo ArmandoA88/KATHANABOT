@@ -30,9 +30,18 @@ Friend Module BagDropDialog
             (frame.Pixels(329 * w + 355) And &HFFFFFF) = &H855320
     End Function
 
+    Friend Function HasButtons(frame As GameTextReading) As Boolean
+        Return HasFrame(frame) AndAlso Button(frame, 466, AcceptRows) AndAlso Button(frame, 569, CancelRows)
+    End Function
+
+    Friend Function IsDropQuestion(frame As GameTextReading) As Boolean
+        If Not HasButtons(frame) Then Return False
+        Dim body = LootInventory.Crop(frame, New Rectangle(363, 349, 297, 13))
+        Return LootTooltip.ReadLine(body, 148, 0).StartsWith("Desea tirar ", StringComparison.Ordinal)
+    End Function
+
     Friend Function AcceptFor(frame As GameTextReading, item As String) As Pixel?
-        If Not HasFrame(frame) OrElse String.IsNullOrWhiteSpace(item) OrElse
-            Not Button(frame, 466, AcceptRows) OrElse Not Button(frame, 569, CancelRows) Then Return Nothing
+        If String.IsNullOrWhiteSpace(item) OrElse Not HasButtons(frame) Then Return Nothing
         If LootTooltip.HasValueMarker(frame, New Rectangle(347, 321, 329, 125)) Then Return Nothing
         Dim body = LootInventory.Crop(frame, New Rectangle(363, 349, 297, 13))
         If LootTooltip.ReadLine(body, 148, 0) <> $"Desea tirar {item}?" Then Return Nothing
@@ -47,6 +56,42 @@ Friend Enum BagDropResult
     Kept
 End Enum
 
+' A short-lived record of a drag that this running game actually completed.
+' Never reconstruct it from a dialog that happens to be open at startup.
+Friend NotInheritable Class BagDropRecovery
+    Friend ReadOnly Window As GameWindow
+    Friend ReadOnly Owner As String
+    Friend ReadOnly Slot As LootSlot
+    Private _gear As SecondBagGear
+    Private _options As LootOptions
+    Private _until As Long
+
+    Friend Sub New(window As GameWindow, owner As String, slot As LootSlot)
+        Me.Window = window
+        Me.Owner = owner
+        Me.Slot = slot
+    End Sub
+
+    Friend Sub Dragged(gear As SecondBagGear, options As LootOptions)
+        _gear = gear
+        _options = options
+        _until = Environment.TickCount64 + 45000
+    End Sub
+
+    Friend Sub Disarm()
+        _gear = Nothing
+        _options = Nothing
+    End Sub
+
+    Friend Function CanCancel(options As LootOptions) As Boolean
+        Return _gear IsNot Nothing AndAlso options Is _options AndAlso options.DropEnabled AndAlso Environment.TickCount64 <= _until
+    End Function
+
+    Friend Function Matches(frame As GameTextReading, options As LootOptions) As Boolean
+        Return CanCancel(options) AndAlso SecondBagDrop.CheckPrompt(frame, Owner, Slot, _gear, options).HasValue
+    End Function
+End Class
+
 Friend Module SecondBagDrop
     Private ReadOnly Destination As New Pixel(MapNavigator.GameSize.Width \ 2, MapNavigator.GameSize.Height \ 2)
     Private ReadOnly Bounds As New Rectangle(Pixel.Empty, MapNavigator.GameSize)
@@ -56,11 +101,16 @@ Friend Module SecondBagDrop
             frame.Pixels IsNot Nothing AndAlso frame.Pixels.Length = Bounds.Width * Bounds.Height
     End Function
 
-    Private Function SameCell(frame As GameTextReading, owner As String, slot As LootSlot, Optional dropPrompt As Boolean = False) As Boolean
+    Private Function VerifiedCell(frame As GameTextReading, owner As String, slot As LootSlot, Optional dropPrompt As Boolean = False) As Rectangle
         If Not FullFrame(frame) OrElse Not SecondBagGear.IsSecond(slot) OrElse String.IsNullOrEmpty(owner) OrElse
-            LootHover.Owner(frame) <> owner OrElse DeathDialogReader.FindButton(frame).HasValue Then Return False
+            LootHover.Owner(frame) <> owner OrElse DeathDialogReader.FindButton(frame).HasValue Then Return Rectangle.Empty
         Dim cells = LootInventory.Cells(frame, dropPrompt)
-        Return cells.Count = 48 AndAlso cells(slot.Index) = slot.Box
+        Return If(cells.Count = 48, cells(slot.Index), Rectangle.Empty)
+    End Function
+
+    Private Function SameCell(frame As GameTextReading, owner As String, slot As LootSlot, Optional dropPrompt As Boolean = False) As Boolean
+        Dim box = VerifiedCell(frame, owner, slot, dropPrompt)
+        Return Not box.IsEmpty AndAlso box = slot.Box
     End Function
 
     Private Function SameSource(frame As GameTextReading, owner As String, slot As LootSlot, Optional dropPrompt As Boolean = False) As Boolean
@@ -170,24 +220,59 @@ Friend Module SecondBagDrop
         Return matched
     End Function
 
-    Friend Function Released(frame As GameTextReading, owner As String, slot As LootSlot) As Boolean
-        If Not SameCell(frame, owner, slot) OrElse BagDropDialog.HasFrame(frame) OrElse HeldAtDestination(frame) Then Return False
+    Private Function ReleasedCell(frame As GameTextReading, owner As String, slot As LootSlot) As Rectangle
+        If BagDropDialog.HasFrame(frame) OrElse HeldAtDestination(frame) Then Return Rectangle.Empty
+        Dim cell = VerifiedCell(frame, owner, slot)
+        If cell.IsEmpty Then Return Rectangle.Empty
         Dim panel = MapNavigator.FindReturnInventory(frame)
-        Return ClearPanels(frame, panel, ManaSlotReader.ExpandedInventory(frame, panel))
+        If Not ClearPanels(frame, panel, ManaSlotReader.ExpandedInventory(frame, panel)) Then Return Rectangle.Empty
+        Return cell
     End Function
 
-    ' Read-only recovery. A missed frame, interrupted drag or delayed update
-    ' does not have to lock out an entire game until the user toggles it.
-    ' Never click a prompt in recovery. A new attempt starts at the first hover.
+    Friend Function Released(frame As GameTextReading, owner As String, slot As LootSlot) As Boolean
+        Return Not ReleasedCell(frame, owner, slot).IsEmpty
+    End Function
+
+    ' A read-only check after a missed frame, failed drag or cancellation.
+    ' Any new drop attempt starts with a fresh hover.
     Friend Async Function IsClearAsync(window As GameWindow, owner As String, slot As LootSlot, allowed As Func(Of Boolean)) As Task(Of Boolean)
-        If Not allowed() OrElse Not Released(Await Fresh(window), owner, slot) Then Return False
+        If Not allowed() Then Return False
+        Dim first = ReleasedCell(Await Fresh(window), owner, slot)
+        If first.IsEmpty OrElse Not allowed() Then Return False
         Await Task.Delay(350)
-        Return allowed() AndAlso Released(Await Fresh(window), owner, slot) AndAlso allowed()
+        ' The user may have moved Inventario after closing the dialog. This
+        ' only releases the hold, never authorizes input at a different cell.
+        Return allowed() AndAlso ReleasedCell(Await Fresh(window), owner, slot) = first AndAlso allowed()
+    End Function
+
+    ' A missed Aceptar can leave a modal question indefinitely. Only cancel
+    ' our own recent, still-matching drag. Never accept from recovery or send
+    ' a second click if the first cancellation was slow to take effect.
+    Friend Async Function CancelStalledAsync(pending As BagDropRecovery, options As LootOptions,
+                                            allowed As Func(Of Boolean)) As Task(Of Boolean)
+        Dim window = pending.Window
+        Using pointer As New PreviewInput(window)
+            Dim ready As Func(Of Boolean) = Function() LootHover.Ready(window, pointer, allowed)
+            For pass = 1 To 2
+                If Not ready() Then Return False
+                Dim frame = Await Fresh(window)
+                If Not ready() Then Return False
+                If Not pending.Matches(frame, options) Then
+                    If BagDropDialog.HasFrame(frame) Then pending.Disarm()
+                    Return False
+                End If
+                If pass = 1 Then Await Task.Delay(350)
+            Next
+            If Not ready() OrElse Not pending.CanCancel(options) Then Return False
+            pending.Disarm()
+            Return SendClick(window, New Pixel(596, 422))
+        End Using
     End Function
 
     Friend Async Function TryRemoveAsync(window As GameWindow, owner As String, slot As LootSlot, gear As SecondBagGear,
                                          options As LootOptions, allowed As Func(Of Boolean),
-                                         Optional reserveInput As Action = Nothing) As Task(Of BagDropResult)
+                                         Optional reserveInput As Action = Nothing,
+                                         Optional recovery As BagDropRecovery = Nothing) As Task(Of BagDropResult)
         If window Is Nothing OrElse gear Is Nothing OrElse Not gear.CanDrop(options, slot) Then Return BagDropResult.Deferred
         Using pointer As New PreviewInput(window)
             Dim ready As Func(Of Boolean) = Function() LootHover.Ready(window, pointer, allowed)
@@ -208,7 +293,14 @@ Friend Module SecondBagDrop
             ' and suspend competing keys only for the actual drag and dialog.
             reserveInput?.Invoke()
             Dim source As New Pixel(slot.Box.X + 16, slot.Box.Y + 16)
-            If Not Await ManaSlotDrag.TryDragAsync(window, source, Destination, ready) Then Return BagDropResult.CheckGame
+            ' Losing input before mouse-down cannot have lifted the item.
+            ' Leave this cell for a fresh scan without blocking the whole bag.
+            Dim lifted = False
+            If Not Await ManaSlotDrag.TryDragAsync(window, source, Destination, ready, Sub() lifted = True) Then
+                Return If(lifted, BagDropResult.CheckGame, BagDropResult.Deferred)
+            End If
+            If recovery IsNot Nothing AndAlso recovery.Window Is window AndAlso recovery.Owner = owner AndAlso
+                recovery.Slot Is slot Then recovery.Dragged(gear, options)
 
             ' Never accept a pre-existing prompt, an unrelated Aceptar, a different
             ' item's prompt or a prompt that only appeared in one capture.
@@ -231,7 +323,10 @@ Friend Module SecondBagDrop
                 If BagDropDialog.HasFrame(frame) AndAlso Not target.HasValue Then
                     ' Never accept a different question. A transient unreadable
                     ' HUD during a matching prompt still needs two fresh matches.
-                    If Not BagDropDialog.AcceptFor(frame, gear.PromptName()).HasValue Then Return BagDropResult.CheckGame
+                    If Not BagDropDialog.AcceptFor(frame, gear.PromptName()).HasValue Then
+                        recovery?.Disarm()
+                        Return BagDropResult.CheckGame
+                    End If
                 End If
             Loop
             For attempt = 1 To 5

@@ -33,6 +33,7 @@ Friend Module CharacterNameReader
         Public Oro As Long?
         Friend LootBags As LootBagReading
         Friend LootChecked As Boolean
+        Friend BagQuestion As Boolean
     End Class
 
     Friend Function CaptureRegion(capture As BackgroundPixelCapture, area As Rectangle, size As Size) As GameTextReading
@@ -66,6 +67,7 @@ Friend Module CharacterNameReader
                 If loot IsNot Nothing AndAlso (loot.Length > 0 OrElse inspect) AndAlso result.CharacterName <> "" AndAlso size = MapNavigator.GameSize Then
                     result.LootChecked = True
                     Try
+                        result.BagQuestion = inspect AndAlso BagDropDialog.IsDropQuestion(frame)
                         result.LootBags = LootInventory.Read(frame, loot, inspect)
                     Catch ex As Exception
                         ' Losing optional stack OCR must never invalidate the character or bar readings.

@@ -103,18 +103,24 @@ Friend Module MapResizeChecks
 
     Private Sub CheckWalk(check As Action(Of Boolean, String), game As Receiver, nav As MapNavigator, view As String)
         Dim start = PrepareSpawn(game, nav)
+        If view = "blocked dock" Then
+            Dim plan = DirectCast(NavType.GetField("_returnPlan", Members).GetValue(nav), RespawnPlan)
+            plan.OtherMaps(RespawnPlan.JinaMap).RoadOwner = Nothing
+        End If
         Observe(nav, start, "right dock", handleReturn:=True)
         Dim first = Observe(nav, start + 125, "right dock", handleReturn:=True)
         If Not nav.ReturningToFarm Then Throw New InvalidOperationException("Jina spawn was not confirmed.")
         NavType.GetField("_routeCameraPending", Members).SetValue(nav, False)
 
-        If view = "before drag" Then
+        If view = "before drag" OrElse view = "blocked dock" Then
+            If view = "blocked dock" Then Reading.GetField("HudPanel").SetValue(first, New Rectangle(182, 0, 170, 76))
             Dim move = DirectCast(NavType.GetMethod("TryMoveExpandedMap", Members).Invoke(nav,
                 {first, Spawn, New Point(635, 387), start + 125, False, True}), Task(Of Boolean))
             Dim deferred = move.IsCompleted AndAlso move.Result AndAlso game.OnlyMapPairs(0)
             Dim nextFrame = Observe(nav, start + 250, "right dock")
             check(deferred AndAlso game.OnlyMapPairs(1) AndAlso CBool(Reading.GetField("HoldForResize").GetValue(nextFrame)),
-                  "A large map covering the next click uses M before dragging the coordinates into chat")
+                  If(view = "blocked dock", "Game 2 verifies the map twice before resizing when the HUD blocks the left dock",
+                     "A large map covering the next click uses M before dragging the coordinates into chat"))
             Return
         End If
 
@@ -252,7 +258,7 @@ Friend Module MapResizeChecks
                 Application.DoEvents()
                 Dim slot As New LauncherWindowNumbering.NumberedLauncher With {.Number = 3, .Handle = game.Handle,
                     .Pid = self.Id, .Started = self.StartTime.ToUniversalTime().Ticks}
-                For Each view In {"readable", "unreadable", "right dock", "ambiguous", "wrong owner", "inventory", "dialog", "before drag", "spawn", "recorded"}
+                For Each view In {"readable", "unreadable", "right dock", "ambiguous", "wrong owner", "inventory", "dialog", "before drag", "blocked dock", "spawn", "recorded"}
                     Using nav As New MapNavigator(slot, IO.Path.Combine(folder.FullName, "map-3.json"), Function() False, Function() False)
                         If view = "spawn" Then
                             CheckCoveredSpawn(check, game, nav)

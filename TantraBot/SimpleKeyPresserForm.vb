@@ -1526,8 +1526,7 @@ Partial Public Class SimpleKeyPresserForm
         If Not _running Then Return
         ' A recovery, buff or repeat key while chat is open would become text.
         If _autoTextBusy Then Return
-        If _mobLootKey.Holding AndAlso (Not MobLootActive OrElse Not MobWindowReady() OrElse _pauseRepeats OrElse
-            GroupPaused OrElse FreezePending OrElse LoginPending OrElse _unresponsive) Then _mobLootKey.Release()
+        If _mobLootKey.Holding AndAlso Not CanHoldMobLoot() Then ResetMobEvidence()
         If FreezePending Then
             If _wasReady Then
                 PausePixelChecks("Waiting for frozen game to close.")
@@ -1595,10 +1594,16 @@ Partial Public Class SimpleKeyPresserForm
         If GroupPaused Then Return
         If Not _pauseBuffs AndAlso Not SendDueBuff(now) Then Return
         Dim targetUpdated = PollMobTarget()
-        PollLoot()
-        If _bagInputBusy Then Return
         If Not CheckTextTriggers(now) Then Return
         If targetUpdated AndAlso MobLootActive AndAlso Not CheckMobLoot() Then Return
+        PollLoot()
+        If _bagInputBusy Then Return
+        ' Leave E and attack deadlines pending until F-up. Safety checks, potions
+        ' and monitoring above still run, and no other character has to wait.
+        If _mobLootKey.Holding Then
+            If Not CanHoldMobLoot() OrElse Not _mobLootKey.RepeatIfDue() Then ResetMobEvidence()
+            Return
+        End If
         If PollAutoText(now) Then Return
         If _potionCheck Is Nothing Then CheckMissingOro(Environment.TickCount64)
         If _pauseRepeats Then Return
@@ -1622,8 +1627,8 @@ Partial Public Class SimpleKeyPresserForm
         If key = "F" AndAlso holdForLoot Then
             sent = _mobLootKey.TryHold(_target.Handle, _target.ProcessId, Not _settings.BackgroundMode, errorMessage)
         Else
-            ' A short F from another rule would release a death pickup early.
-            If key = "F" AndAlso _mobLootKey.Holding Then Return True
+            ' Another rule must not release F early or switch targets during pickup.
+            If (key = "F" OrElse key = "E") AndAlso _mobLootKey.Holding Then Return True
             sent = If(_settings.BackgroundMode,
                 KeyPresserInput.TryPressBackground(_target.Handle, _target.ProcessId, key, errorMessage),
                 KeyPresserInput.TryPress(_target.Handle, _target.ProcessId, key, errorMessage))

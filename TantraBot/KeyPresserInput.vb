@@ -86,7 +86,8 @@ Public NotInheritable Class KeyPresserInput
     ' A held key must return to the original receiver with the original scan code.
     Friend Shared Function TryPostBackgroundDown(hwnd As IntPtr, processId As Integer, virtualKey As UInteger,
                                                   ByRef receiver As IntPtr, ByRef upParam As IntPtr, ByRef errorMessage As String,
-                                                  expectedReceiver As IntPtr, Optional foregroundOnly As Boolean = False) As Boolean
+                                                  expectedReceiver As IntPtr, Optional foregroundOnly As Boolean = False,
+                                                  Optional isRepeat As Boolean = False) As Boolean
         If Not IsValidTarget(hwnd, processId) Then
             errorMessage = "The selected target window is no longer available. Select it again."
             Return False
@@ -110,6 +111,7 @@ Public NotInheritable Class KeyPresserInput
         End If
 
         Dim downBits As UInteger = 1UI Or ((scanCode And &HFFUI) << 16)
+        If isRepeat Then downBits = downBits Or &H40000000UI ' Previous key state is down.
         Dim upBits As UInteger = downBits Or &HC0000000UI
         Dim downParam As IntPtr = ToMessageLParam(downBits)
         upParam = ToMessageLParam(upBits)

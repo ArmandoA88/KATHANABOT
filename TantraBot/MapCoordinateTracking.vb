@@ -28,8 +28,8 @@ Partial Friend NotInheritable Class MapNavigator
             sample.NoticePanels.Count = 0 AndAlso sample.Portal = PortalView.None
     End Function
 
-    Private Function PreferCompactBeforeDrag(sample As NavigationReading, footer As Rectangle) As Boolean
-        If _resizePhase <> ResizePhase.Ready OrElse Not footer.IntersectsWith(ChatArea) OrElse
+    Private Function RequestCompactGroundView(sample As NavigationReading) As Boolean
+        If _resizePhase <> ResizePhase.Ready OrElse
             Not ReferenceEquals(sample, _lastRouteFix) OrElse Not ClearExpandedPanel(sample) OrElse
             Not CanContinueMap(sample) OrElse AtWalkDestination(sample.Position.Value) Then Return False
         ' The next poll must verify this panel again before sending M.

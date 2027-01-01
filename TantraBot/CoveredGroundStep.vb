@@ -269,10 +269,18 @@ Partial Friend NotInheritable Class MapNavigator
         Dim hud = If(Not sample.HudPanel.IsEmpty, sample.HudPanel, If(_hudLocation Is Nothing, Rectangle.Empty, _hudLocation()))
         If hud.Contains(grip) OrElse Not New Rectangle(MapPoint.Empty, GameSize).Contains(panel) OrElse PanelCoversGround(sample, grip) Then Return False
         Dim destination = FindMapDock(sample, click, hud)
-        If destination.IsEmpty Then Return False
+        If destination.IsEmpty Then
+            ' Resize only when the health panel rules out an otherwise usable
+            ' dock. A click under both docks can still use nearby clear ground.
+            If hud.IsEmpty OrElse Not executeClick OrElse _groundSteering.Camera Is Nothing OrElse _transit IsNot Nothing OrElse
+                Not sample.Inventory.IsEmpty OrElse Not sample.Prompt.Equals(False) OrElse sample.OrdinaryDeathPrompt OrElse
+                FindMapDock(sample, click, Rectangle.Empty).IsEmpty OrElse Not RequestCompactGroundView(sample) Then Return False
+            RouteStatus("Checking the small map to uncover the next ground click.")
+            Return True
+        End If
         Dim landmark = RouteLandmarkArea(sample.MapName, _returnPlan, destination)
         Dim footer As New Rectangle(destination.X + 6, destination.Y + 503, 80, 13)
-        If PreferCompactBeforeDrag(sample, footer) Then
+        If footer.IntersectsWith(ChatArea) AndAlso RequestCompactGroundView(sample) Then
             RouteStatus("Moving the map would put X/Y over chat. Checking whether to use the small map.")
             Return True
         End If

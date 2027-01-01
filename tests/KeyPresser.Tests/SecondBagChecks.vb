@@ -98,6 +98,7 @@ Friend Module SecondBagChecks
         check(scan.NextSlot(40, True) Is slot, "Editing protection rules starts a fresh inspection")
         scan.FinishDrop(slot, BagDropResult.Removed, 45)
         check(scan.NextSlot(50, True, True) Is Nothing AndAlso scan.NextSlot(51) Is first, "Removal leaves the bag I reader intact")
+        RetryChecks(check, sample, slot, tracker, gear, options)
         check(gear.CanDrop(options, slot) AndAlso Not gear.CanDrop(options, first) AndAlso
               Not SecondBagDrop.ClearSource(frame, Owner, first), "The same icon is protected everywhere in bag I")
         check(SecondBagDrop.ClearSource(frame, Owner, slot) AndAlso Not SecondBagDrop.ClearSource(frame, "Other", slot),
@@ -242,12 +243,74 @@ Friend Module SecondBagChecks
         check(Not BagDropDialog.AcceptFor(promptFrame, "Trizika").HasValue, "A missing Cancelar caption blocks a generic Aceptar")
     End Sub
 
+    Private Sub RetryChecks(check As Action(Of Boolean, String), sample As LootBagReading, slot As LootSlot,
+                            tracker As LootTracker, gear As SecondBagGear, options As LootOptions)
+        Dim scan As New LootBagScan()
+        scan.Refresh(sample, 0, tracker)
+        Dim nameOnly = Hover(sockets:=False)
+        Dim title = LootTooltip.Read(nameOnly, slot.Box)
+        check(title = gear.Name AndAlso SecondBagGear.Read(nameOnly, slot) Is Nothing AndAlso
+              Not scan.Complete(slot, title, 10, tracker, True, True) AndAlso
+              scan.NextSlot(100, True, True) Is Nothing AndAlso scan.NextSlot(6010, True, True) Is slot,
+              "A name without the equipment card cannot arm a drop or permanently finish a bag II cell")
+        For i = 1 To 3
+            Dim at = i * 6100L
+            scan.Refresh(sample, at, tracker)
+            scan.Complete(slot, "", at, tracker, True, True)
+        Next
+        scan.Refresh(sample, 48300, tracker)
+        check(scan.NextSlot(48300, True, True) Is slot AndAlso
+              scan.Complete(slot, gear.Name, 48301, tracker, True),
+              "Repeated unreadable cards retry within 30 seconds on the same visible artwork")
+        scan.FinishDrop(slot, BagDropResult.CheckGame, 48302)
+        check(scan.NextSlot(48303, True, True) Is Nothing AndAlso scan.NextSlot(54302, True, True) Is slot,
+              "An interrupted drop stays eligible for a new inspection after the game hold clears")
+        scan.Complete(slot, gear.Name, 54303, tracker, True)
+        scan.FinishDrop(slot, BagDropResult.Kept, 54304)
+        scan.Refresh(sample, 900000, tracker)
+        check(scan.NextSlot(900001, True, True) Is Nothing, "A protected card stays protected after a long idle period")
+        Dim recovery As New BagDropRecovery(Nothing, Owner, slot)
+        Dim matching = PromptWithMap(gear.PromptName())
+        check(BagDropDialog.IsDropQuestion(matching) AndAlso Not recovery.Matches(matching, options),
+              "A drop dialog already on screen at startup is recognized without claiming it")
+        recovery.Dragged(gear, options)
+        check(recovery.Matches(matching, options) AndAlso Not recovery.Matches(Prompt("Other"), options) AndAlso
+              Not recovery.Matches(matching, New LootOptions With {.DropSecondBagGear = True}),
+              "Recovery requires the same verified bag II drag, question and protection settings")
+        recovery.Disarm()
+        check(Not recovery.Matches(matching, options), "A disarmed question cannot receive another recovery click")
+        ' Simulate a busy set of games with one chance to inspect a slot
+        ' every 10 seconds. The first retry is due before the next scan.
+        Dim busy As New LootBagReading With {.Bags = 2}
+        For i = 0 To 23
+            Dim cell As New Rectangle(770 + 35 * (i Mod 6), 487 + 35 * (i \ 6), 32, 32)
+            busy.Slots.Add(New LootSlot With {.Index = 24 + i, .Box = cell, .Icon = slot.Icon, .Cell = slot.Cell})
+        Next
+        Dim rotation As New LootBagScan()
+        Dim inspected As New Dictionary(Of Integer, Integer)
+        For tick = 1 To 720
+            Dim now = tick * 10000L
+            rotation.Refresh(busy, now, tracker)
+            Dim selected = rotation.NextSlot(now, True, True)
+            If selected Is Nothing Then Exit For
+            inspected(selected.Index) = inspected.GetValueOrDefault(selected.Index) + 1
+            rotation.Complete(selected, gear.Name, now, tracker, True)
+            rotation.FinishDrop(selected, BagDropResult.Deferred, now)
+        Next
+        check(inspected.Count = 24 AndAlso inspected.Values.All(Function(n) n = 30),
+              "Two simulated hours of deferred drops give all 24 cells a turn on every pass")
+        busy.Slots(0).Potion = True
+        rotation.Refresh(busy, 7210000, tracker)
+        check(rotation.NextSlot(7210000, True, True) Is busy.Slots(1), "A bag II potion does not take another equipment scan")
+    End Sub
+
     Private Class Receiver
         Inherits Form
         Friend Downs As New List(Of Point)
         Friend Ups As New List(Of Point)
         Friend Card As GameTextReading
         Friend Question As GameTextReading
+        Friend IgnoreAccept As Boolean
         Friend Hovers As Integer
         Private _image As Bitmap
         Private _prompt As Boolean
@@ -293,8 +356,11 @@ Friend Module SecondBagChecks
                         If p = New Point(512, 384) Then
                             _prompt = True
                             Display(Question)
-                        ElseIf _prompt AndAlso p = New Point(493, 422) Then
+                        ElseIf _prompt AndAlso p = New Point(493, 422) AndAlso Not IgnoreAccept Then
                             Display(Inventory(False))
+                        ElseIf _prompt AndAlso p = New Point(596, 422) Then
+                            _prompt = False
+                            Display(Inventory())
                         End If
                 End Select
                 Return
@@ -311,7 +377,11 @@ Friend Module SecondBagChecks
     Friend Sub WindowTest(check As Action(Of Boolean, String))
         Dim slot = LootInventory.Read(Inventory(), {}, True).Slots.Single(Function(s) s.Index = 30)
         Dim options As New LootOptions With {.DropSecondBagGear = True}
-        For Each scenario In {"plain", "upgraded", "other", "upgrade changed", "ring", "bracelet", "valuable card", "valuable prompt", "minimap"}
+        Dim scenarios As New Queue(Of String)({"plain", "upgraded", "other", "upgrade changed", "ring", "bracelet",
+                                               "valuable card", "valuable prompt", "minimap", "missed accept", "before mouse down"})
+        Dim interruptions As New Dictionary(Of String, Integer)
+        While scenarios.Count > 0
+            Dim scenario = scenarios.Dequeue()
             Dim kind = If(scenario = "ring" OrElse scenario = "valuable card", "Anillo",
                           If(scenario = "bracelet" OrElse scenario = "valuable prompt", "Brazalete", "Lanza"))
             Dim item = If(kind = "Anillo", "Avata of Poison", If(kind = "Brazalete", "Kambu of Muscle", "Trizika"))
@@ -319,38 +389,117 @@ Friend Module SecondBagChecks
             Dim gear = SecondBagGear.Read(Hover(title, kind), slot)
             Dim card = Hover(If(scenario = "upgrade changed", item, title), kind)
             Dim question = Prompt(If(scenario = "other", "Other", item))
-            If scenario = "minimap" Then question = PromptWithMap(item)
+            If scenario = "minimap" OrElse scenario = "missed accept" Then question = PromptWithMap(item)
             If scenario = "valuable card" Then Centered(card, "Valioso", 605, &HFFDA22)
             If scenario = "valuable prompt" Then ValuableLootChecks.DrawGameText(question, "Valioso", 383, 372, &HFFAA00)
             Using receiver As New Receiver With {.Card = card, .Question = question}, self = Diagnostics.Process.GetCurrentProcess()
+                receiver.IgnoreAccept = scenario = "missed accept"
                 receiver.Show()
                 Application.DoEvents()
                 Dim window As New LauncherWindowNumbering.NumberedLauncher With {
                     .Handle = receiver.Handle, .Pid = self.Id, .Started = self.StartTime.ToUniversalTime().Ticks}
-                Dim deadline = Environment.TickCount64 + 25000
+                Dim deadline = Environment.TickCount64 + 35000
                 Dim actual As BagDropResult
+                Dim recovery As New BagDropRecovery(window, Owner, slot)
+                Dim observedBusy As Boolean
+                Dim allowInput = True
                 ' WGC can miss a first frame under load. Match the scanner's
                 ' retry only before any button input. Never replay a drag.
                 For attempt = 1 To 3
-                    Dim result = SecondBagDrop.TryRemoveAsync(window, Owner, slot, gear, options, Function() True)
+                    ' The live scheduler waits for desktop mouse release
+                    ' before spending a scan on the next card.
+                    Dim idleFrom = Environment.TickCount64
+                    While Environment.TickCount64 - idleFrom < 1000 AndAlso Environment.TickCount64 < deadline
+                        Application.DoEvents()
+                        If Not LootHover.MouseIdle() Then idleFrom = Environment.TickCount64
+                        Threading.Thread.Sleep(20)
+                    End While
+                    observedBusy = False
+                    Dim result = SecondBagDrop.TryRemoveAsync(window, Owner, slot, gear, options, Function() allowInput,
+                        Sub() allowInput = (scenario <> "before mouse down"), recovery)
                     While Not result.IsCompleted AndAlso Environment.TickCount64 < deadline
                         Application.DoEvents()
+                        If Not LootHover.MouseIdle() Then observedBusy = True
                         Threading.Thread.Sleep(5)
                     End While
                     If Not result.IsCompleted Then Throw New TimeoutException("Drop replay timed out")
                     actual = result.GetAwaiter().GetResult()
-                    If actual <> BagDropResult.Deferred OrElse receiver.Downs.Count <> 0 OrElse receiver.Ups.Count <> 0 OrElse
+                    If observedBusy Then Console.WriteLine($"Desktop button in use during {scenario}, result {actual}, ups {String.Join(", ", receiver.Ups)}")
+                    If Not allowInput OrElse actual <> BagDropResult.Deferred OrElse receiver.Downs.Count <> 0 OrElse receiver.Ups.Count <> 0 OrElse
                         (scenario = "upgrade changed" AndAlso receiver.Hovers > 0) Then Exit For
-                    Console.WriteLine($"Deferred {scenario} without a click. Checking again.")
+                    Console.WriteLine($"Deferred {scenario} before input. Hovers {receiver.Hovers}, idle {LootHover.MouseIdle()}.")
+                    If attempt < 3 Then
+                        Dim nextTry = Environment.TickCount64 + 500
+                        Do
+                            Application.DoEvents()
+                            Threading.Thread.Sleep(10)
+                        Loop While Environment.TickCount64 < nextTry
+                    End If
                 Next
-                If scenario = "upgrade changed" Then
+                ' Real desktop input can interrupt the mock drag. Verify that
+                ' it returned to source, then use a NEW receiver for the
+                ' untested dialog. Never repeat a drop on an existing window.
+                If observedBusy AndAlso actual = BagDropResult.CheckGame AndAlso receiver.Downs.SequenceEqual({Source}) AndAlso
+                    receiver.Ups.SequenceEqual({Source}) AndAlso interruptions.GetValueOrDefault(scenario) < 2 Then
+                    check(Not recovery.CanCancel(options), $"Desktop input returned {scenario} to source without claiming a dialog")
+                    interruptions(scenario) = interruptions.GetValueOrDefault(scenario) + 1
+                    scenarios.Enqueue(scenario)
+                    Continue While
+                End If
+                If scenario = "before mouse down" Then
+                    check(Not allowInput AndAlso actual = BagDropResult.Deferred AndAlso receiver.Downs.Count = 0 AndAlso
+                          receiver.Ups.Count = 0 AndAlso Not recovery.CanCancel(options),
+                          "An interruption before mouse-down defers one slot without putting the entire game on hold")
+                ElseIf scenario = "missed accept" Then
+                    check(actual = BagDropResult.CheckGame AndAlso receiver.Downs.SequenceEqual({Source, New Point(493, 422)}),
+                          "A missed Aceptar leaves one unconfirmed drag and no second acceptance")
+                    Dim blocked = SecondBagDrop.CancelStalledAsync(recovery, options, Function() False)
+                    check(blocked.IsCompletedSuccessfully AndAlso Not blocked.Result AndAlso recovery.CanCancel(options) AndAlso
+                          receiver.Downs.Count = 2, "Interrupted recovery leaves the matching prompt untouched for the next safe poll")
+                    ' As in PollLoot, wait for idle input, read first, then
+                    ' allow another poll only if no cancellation was issued.
+                    Dim cancelled = False, cleared = False
+                    Dim recoveryDeadline = Environment.TickCount64 + 25000
+                    Dim pollAt = Environment.TickCount64 + 1500
+                    While Environment.TickCount64 < recoveryDeadline
+                        Application.DoEvents()
+                        If Environment.TickCount64 < pollAt OrElse Not LootHover.MouseIdle() Then
+                            Threading.Thread.Sleep(10)
+                            Continue While
+                        End If
+                        Dim read = SecondBagDrop.IsClearAsync(window, Owner, slot, Function() True)
+                        While Not read.IsCompleted AndAlso Environment.TickCount64 < recoveryDeadline
+                            Application.DoEvents()
+                            Threading.Thread.Sleep(5)
+                        End While
+                        If Not read.IsCompleted Then Exit While
+                        cleared = read.GetAwaiter().GetResult()
+                        If cleared Then Exit While
+                        pollAt = Environment.TickCount64 + 3000
+                        If cancelled Then Continue While
+                        If Not recovery.CanCancel(options) OrElse receiver.Downs.Count <> 2 Then Exit While
+                        Dim cancel = SecondBagDrop.CancelStalledAsync(recovery, options, Function() True)
+                        While Not cancel.IsCompleted AndAlso Environment.TickCount64 < recoveryDeadline
+                            Application.DoEvents()
+                            Threading.Thread.Sleep(5)
+                        End While
+                        If Not cancel.IsCompleted Then Exit While
+                        cancelled = cancel.GetAwaiter().GetResult()
+                        If cancelled Then pollAt = Environment.TickCount64 + 500
+                    End While
+                    check(cancelled AndAlso Not recovery.CanCancel(options) AndAlso
+                          receiver.Downs.SequenceEqual({Source, New Point(493, 422), New Point(596, 422)}),
+                          $"A matching stuck question gets exactly one Cancelar after two new checks (downs {String.Join(", ", receiver.Downs)})")
+                    check(cleared AndAlso receiver.Downs.Count = 3,
+                          "Two clear inventory readings release the hold without another item click")
+                ElseIf scenario = "upgrade changed" Then
                     check(actual = BagDropResult.Deferred AndAlso receiver.Hovers > 0 AndAlso receiver.Downs.Count = 0 AndAlso receiver.Ups.Count = 0,
                           "Changed upgrade between hovers cancels the drag even with the same icon")
                 ElseIf scenario = "valuable card" Then
                     check(actual = BagDropResult.Kept AndAlso receiver.Hovers > 0 AndAlso receiver.Downs.Count = 0 AndAlso receiver.Ups.Count = 0,
                           "Valioso first seen on the second ring inspection prevents all clicks and retry")
                 ElseIf scenario = "other" OrElse scenario = "valuable prompt" Then
-                    check(actual = BagDropResult.CheckGame AndAlso receiver.Downs.SequenceEqual({Source}) AndAlso
+                    check(actual = BagDropResult.CheckGame AndAlso Not recovery.CanCancel(options) AndAlso receiver.Downs.SequenceEqual({Source}) AndAlso
                           receiver.Ups.SequenceEqual({New Point(512, 384)}), $"No acceptance for {scenario} ({actual})")
                     Dim pending = SecondBagDrop.IsClearAsync(window, Owner, slot, Function() True)
                     While Not pending.IsCompleted AndAlso Environment.TickCount64 < deadline
@@ -362,9 +511,9 @@ Friend Module SecondBagChecks
                 Else
                     check(actual = BagDropResult.Removed AndAlso receiver.Downs.SequenceEqual({Source, New Point(493, 422)}) AndAlso
                           receiver.Ups.SequenceEqual({New Point(512, 384), New Point(493, 422)}),
-                          $"Visible bag II, matching {scenario} card, drag, exact Aceptar, and removal verified ({actual})")
+                          $"Visible bag II, matching {scenario} card, drag, exact Aceptar, and removal verified ({actual}, downs {String.Join(", ", receiver.Downs)}, ups {String.Join(", ", receiver.Ups)})")
                 End If
             End Using
-        Next
+        End While
     End Sub
 End Module

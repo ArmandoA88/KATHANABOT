@@ -22,6 +22,7 @@ Friend Module WaypointRecoveryChecks
         Friend Clock As Long = Environment.TickCount64
         Friend Clicks As Integer
         Friend MapPanel As New Rectangle(510, 0, 514, 520)
+        Friend HudPanel As Rectangle
         Friend MapDrags As Integer
         Friend CameraDrags, CameraReleases As Integer
         Friend ZoomInCount, ZoomOutCount As Integer
@@ -138,6 +139,7 @@ Friend Module WaypointRecoveryChecks
                 area.X = MapPanel.X
                 _reading.GetField("ReadoutArea").SetValue(sample, If(position.HasValue, area, Rectangle.Empty))
                 _reading.GetField("MapPanel").SetValue(sample, MapPanel)
+                _reading.GetField("HudPanel").SetValue(sample, HudPanel)
                 _reading.GetField("MapPanelVisible").SetValue(sample, Not MapPanel.IsEmpty)
                 _reading.GetField("CompactMapVisible").SetValue(sample, MapPanel.Size = MapNavigator.CompactMapSize)
                 _reading.GetField("CanRequestMap").SetValue(sample, True)
@@ -164,7 +166,14 @@ Friend Module WaypointRecoveryChecks
                     Return
                 End If
                 If road Then GetType(MapNavigator).GetField("_stepAt", Members).SetValue(Nav, Clock - 2100)
-                If PollMap Then GetType(MapNavigator).GetMethod("RequestMapIfNeeded", Members).Invoke(Nav, {sample, Clock})
+                If PollMap Then
+                    GetType(MapNavigator).GetMethod("RequestMapIfNeeded", Members).Invoke(Nav, {sample, Clock})
+                    ' As in MapNavigator, a frame used to resize the map cannot also send a step.
+                    If CBool(_reading.GetField("HoldForResize").GetValue(sample)) Then
+                        Application.DoEvents()
+                        Return
+                    End If
+                End If
             End If
             If ManualContinuity.HasValue Then
                 ManualContinuity = CBool(GetType(MapNavigator).GetMethod("CheckManualMapContinuity", Members).Invoke(Nav, {sample, Clock}))
@@ -841,6 +850,7 @@ Friend Module WaypointRecoveryChecks
     Friend Sub CheckJinaRoad(check As Action(Of Boolean, String))
         RoadRecoveryChecks.Run(check)
         CheckCustomJinaClicks(check)
+        CheckCloseJinaSpawn(check)
         CheckNpcChatRecovery(check)
         CheckJinaStepLimit(check)
         CheckCompactJinaRoad(check)
@@ -1243,6 +1253,41 @@ Friend Module WaypointRecoveryChecks
         Finally
             folder.Delete(recursive:=True)
         End Try
+    End Sub
+
+    Private Sub CheckCloseJinaSpawn(check As Action(Of Boolean, String))
+        Const player As String = "xCOSMICGAROUx", jina As String = RespawnPlan.JinaMap
+        Dim spawn As New Point(335, 821), drift As New Point(334, 822), anchor As New Point(336, 818)
+        Dim path As New ReturnMap With {.Landmark = RespawnPlan.JinaLabel, .SpawnRadius = 25, .FarmRadius = 7,
+            .Route = Enumerable.Range(0, 55).Select(Function(i) New Point(336 + i * 3, 818)).ToList()}
+        Using game As New Game(player, 2) With {.TrackCoordinates = True, .PollMap = True, .HudPanel = New Rectangle(182, 0, 170, 76)}
+            game.Plan.SetMap(jina, path)
+            game.State.AwaitOrdinaryRespawn(player, game.Clock)
+            For frame = 1 To 4
+                game.Observe(spawn, character:=player, map:=jina)
+            Next
+            check(game.GroundClicks.SequenceEqual({New Point(412, 408)}) AndAlso game.Remaining.FirstOrDefault() = anchor,
+                  "Game 2 starts the saved eastbound Jina walk with the first waypoint still pending")
+            GetType(MapNavigator).GetField("_stepAt", Members).SetValue(game.Nav, game.Clock - 2100)
+            game.Observe(drift, character:=player, map:=jina)
+            game.Observe(drift, character:=player, map:=jina)
+            check(game.MapKeys = 1 AndAlso game.Clicks = 1 AndAlso game.MapDrags = 0,
+                  "The southwest drift requests a clear view without clicking the map or dragging it over the HUD")
+            game.MapPanel = Rectangle.Empty
+            game.Observe(Nothing, character:=player, map:=jina)
+            game.Observe(Nothing, character:=player, map:=jina)
+            check(game.MapKeys = 2 AndAlso game.Clicks = 1 AndAlso game.Remaining.FirstOrDefault() = anchor,
+                  "Game 2 holds 336/818 until the map reopens")
+            game.MapPanel = New Rectangle(New Point(796, 0), MapNavigator.CompactMapSize)
+            game.Observe(drift, character:=player, map:=jina)
+            check(game.Clicks = 1, "A single small-map reading cannot authorize the next click")
+            game.Observe(drift, character:=player, map:=jina)
+            Dim correction = game.GroundClicks.LastOrDefault()
+            Dim landing = JinaCameraChecks.Landing(drift, correction, 153 * Math.PI / 180, 0.19)
+            check(game.Clicks = 2 AndAlso game.MovementKeyEvents = 0 AndAlso Not game.MapPanel.Contains(correction) AndAlso
+                  landing.X > drift.X AndAlso landing.Y < drift.Y AndAlso game.Nav.BlocksCombat,
+                  $"A verified small map lets Game 2 turn toward the road on click two ({correction} to {landing})")
+        End Using
     End Sub
 
     Private Sub CheckCustomJinaClicks(check As Action(Of Boolean, String))

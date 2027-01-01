@@ -117,9 +117,10 @@ Partial Friend NotInheritable Class MapNavigator
         Dim panel As Func(Of MapPoint, Boolean) = Function(p) hud.Contains(p) OrElse PanelCoversGround(sample, p)
         Dim blocked As Func(Of MapPoint, Boolean) = Function(p) sample.MapPanel.Contains(p) OrElse panel(p)
         Dim selected As MapPoint? = Nothing
-        ' Only the first probe can use any open bearing. Once there is a
-        ' tentative direction, expose it before taking the confirming step.
-        If Not guide.HasBearing Then selected = guide.Choose(current, target, following, blocked)
+        ' A confirming click or a probe out of a dead end may be under the
+        ' map. Uncover it instead of repeatedly choosing the exposed side.
+        Dim needsBearing = guide.HasBearing OrElse guide.TryOppositeSide
+        If Not needsBearing Then selected = guide.Choose(current, target, following, blocked)
         If Not selected.HasValue AndAlso Not sample.CompactMapVisible Then
             Dim ideal = guide.Choose(current, target, following, panel)
             If ideal.HasValue AndAlso sample.MapPanel.Contains(ideal.Value) Then
@@ -129,7 +130,7 @@ Partial Friend NotInheritable Class MapNavigator
                 ' A sideways click just to avoid the map can put the player
                 ' on the wrong side of a fence. Use the verified one-step
                 ' map hide only when dragging and a close bearing both fail.
-                If guide.HasBearing AndAlso _capture IsNot Nothing AndAlso _transit Is Nothing AndAlso
+                If needsBearing AndAlso _capture IsNot Nothing AndAlso _transit Is Nothing AndAlso
                     sample.Inventory.IsEmpty AndAlso sample.Prompt.Equals(False) AndAlso Not sample.OrdinaryDeathPrompt AndAlso
                     Not FarmCameraGuide.SimilarBearing(ideal.Value, selected) Then
                     _adaptiveDrags.Add(current)

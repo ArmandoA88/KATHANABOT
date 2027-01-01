@@ -11,7 +11,7 @@ Friend NotInheritable Class ManaSlotDrag
 
     Friend Shared Async Function TryDragAsync(window As LauncherWindowNumbering.NumberedLauncher,
                                                source As DragPoint, destination As DragPoint,
-                                               ready As Func(Of Boolean)) As Task(Of Boolean)
+                                               ready As Func(Of Boolean), Optional onButtonDown As Action = Nothing) As Task(Of Boolean)
         Dim client As New Rectangle(DragPoint.Empty, MapNavigator.GameSize)
         If window Is Nothing OrElse ready Is Nothing OrElse source = destination OrElse
             Not client.Contains(source) OrElse Not client.Contains(destination) Then Return False
@@ -28,6 +28,7 @@ Friend NotInheritable Class ManaSlotDrag
                 If Not canSend() OrElse Not drag.Pointer(PreviewInput.MouseMove, IntPtr.Zero, source) Then Return False
                 Await Task.Delay(60)
                 If Not canSend() OrElse Not drag.Pointer(PreviewInput.LeftDown, IntPtr.Zero, source) Then Return False
+                onButtonDown?.Invoke()
                 Const steps As Integer = 7
                 For part = 1 To steps
                     Await Task.Delay(If(part = 1, 80, 40))

@@ -11,11 +11,20 @@ Friend Module MobFilterCombatChecks
         Inherits Form
         Public ReadOnly Received As New List(Of Keys)
         Friend ReadOnly FDown As New List(Of Long)
+        Friend ReadOnly FRepeat As New List(Of Long)
         Friend ReadOnly FUp As New List(Of Long)
+        Friend ReadOnly EDown As New List(Of Long)
         Protected Overrides Sub WndProc(ByRef m As Message)
             If m.Msg = NativeMethods.WM_KEYDOWN Then Received.Add(CType(m.WParam.ToInt32(), Keys))
+            If m.Msg = NativeMethods.WM_KEYDOWN AndAlso m.WParam.ToInt32() = CInt(Keys.E) Then EDown.Add(Environment.TickCount64)
             If m.WParam = New IntPtr(CInt(Keys.F)) Then
-                If m.Msg = NativeMethods.WM_KEYDOWN Then FDown.Add(Environment.TickCount64)
+                If m.Msg = NativeMethods.WM_KEYDOWN Then
+                    If (m.LParam.ToInt64() And &H40000000L) <> 0 Then
+                        FRepeat.Add(Environment.TickCount64)
+                    Else
+                        FDown.Add(Environment.TickCount64)
+                    End If
+                End If
                 If m.Msg = NativeMethods.WM_KEYUP Then FUp.Add(Environment.TickCount64)
             End If
             MyBase.WndProc(m)
@@ -114,6 +123,7 @@ Friend Module MobFilterCombatChecks
     Friend Sub Run(check As Action(Of Boolean, String))
         CheckV2Combat(check)
         CheckLootOnDeath(check)
+        CheckPickupPriority(check)
         CheckRetargetLock(check)
         CheckBlockedSkills(check)
         Using s As New Session()
@@ -321,7 +331,7 @@ Friend Module MobFilterCombatChecks
                   "A remnant of red above the exposed frame invalidates an apparent zero")
 
             Dim loot = DirectCast(s.Field("_lootOnDeath"), CheckBox), received = s.Game.Received
-            ' The one-second measurement spans the 500 ms autosave. Keep the
+            ' The hold measurement spans the 500 ms autosave. Keep the
             ' controls in sync so the fixture does not re-enable its default skills.
             Dim grid = DirectCast(s.Field("_keyTable"), TableLayoutPanel)
             For Each box In grid.Controls.OfType(Of CheckBox)()
@@ -353,8 +363,8 @@ Friend Module MobFilterCombatChecks
                 Threading.Thread.Sleep(5)
             End While
             Dim heldMs = If(s.Game.FUp.Count > 0, s.Game.FUp(0) - s.Game.FDown(0), -1L)
-            check(s.Game.FUp.Count = 1 AndAlso heldMs >= 950 AndAlso heldMs < 1600,
-                  $"Death F holds for one second without another combat tick ({heldMs} ms)")
+            check(s.Game.FUp.Count = 1 AndAlso heldMs >= 1450 AndAlso heldMs < 2100,
+                  $"Death F holds for 1.5 seconds without another combat tick ({heldMs} ms)")
             s.FeedHud(nextLive, 85)
             s.FeedHud(nextLive, 55)
             s.FeedHud(nextDead, 45)
@@ -437,7 +447,7 @@ Friend Module MobFilterCombatChecks
             Threading.Thread.Sleep(260)
             other.TryHold(s.Game.Handle, Environment.ProcessId, False, reason)
             Application.DoEvents()
-            Threading.Thread.Sleep(810)
+            Threading.Thread.Sleep(1310)
             Application.DoEvents()
             check(other.Holding AndAlso s.Game.FUp.Count = ups + 1, "An old release cannot shorten the next pickup after another kill or stop")
             other.Release()
@@ -451,7 +461,7 @@ Friend Module MobFilterCombatChecks
         Dim received = s.Game.Received
         ' These captures lost both the name and bar before a named zero was
         ' visible. The second target briefly regained two pixels before death.
-        For Each trace In {(Sample:=0, First:=135, Last:=64), (Sample:=7, First:=23, Last:=25)}
+        For Each trace In {(Sample:=0, First:=135, Last:=64), (Sample:=7, First:=23, Last:=25), (Sample:=0, First:=74, Last:=74)}
             s.CallMethod("ResetMobEvidence")
             Dim first = s.FeedHud(TargetHud(sheet, trace.Sample, trace.First), 410)
             Dim last = s.FeedHud(TargetHud(sheet, trace.Sample, trace.Last), 210)
@@ -464,6 +474,10 @@ Friend Module MobFilterCombatChecks
             received.Clear()
         Next
 
+        s.CallMethod("ResetMobEvidence")
+        s.FeedHud(TargetHud(sheet, 0, 74), 150)
+        s.FeedHud(blank, 5)
+        check(received.Count = 0, "A single low sample before losing a selection is insufficient for a blank-panel kill")
         s.CallMethod("ResetMobEvidence")
         s.FeedHud(TargetHud(sheet, 0, 8), 210)
         s.FeedHud(dead, 145)
@@ -478,7 +492,7 @@ Friend Module MobFilterCombatChecks
         For Each ending In {blank, dead}
             s.CallMethod("ResetMobEvidence")
             s.FeedHud(TargetHud(sheet, 0, 135), 410)
-            s.FeedHud(TargetHud(sheet, 0, 64), 210)
+            s.FeedHud(TargetHud(sheet, 0, 110), 210)
             retarget.Enabled = True
             s.Due()
             s.Tick()
@@ -490,6 +504,98 @@ Friend Module MobFilterCombatChecks
             received.Clear()
         Next
         s.CallMethod("ResetMobEvidence")
+    End Sub
+
+    Private Sub CheckPickupPriority(check As Action(Of Boolean, String))
+        Using stream = GetType(MobFilterCombatChecks).Assembly.GetManifestResourceStream("MobTargetHudSamples.png"),
+              sheet As New Bitmap(stream), s As New Session("xBLASTx")
+            Dim live = TargetHud(sheet, 0, 135), wounded = TargetHud(sheet, 0, 64), blank = TargetHud(sheet, 1, 0)
+            Dim game = s.Game, loot = DirectCast(s.Field("_lootOnDeath"), CheckBox)
+            loot.Checked = True
+            s.CallMethod("SaveSettings")
+            check(loot.Text.Contains("1.5 seconds") AndAlso s.Rules.MobFilter.LockRetarget,
+                  "Mob targets shows the 1.5-second hold with locked E available")
+            s.FeedHud(live, 310)
+            s.FeedHud(wounded, 170)
+            s.Rules.Rules.Single(Function(rule) rule.Key = "E").IntervalSeconds = 1.2D
+            s.Due()
+            s.Tick()
+            check(game.Received.Count = 0, "A due locked E waits for the wounded mob's next HP reading")
+            s.FeedHud(blank, 10)
+            check(game.Received.SequenceEqual({Keys.F}) AndAlso CStr(s.Field("_currentMobAction")).Contains("Holding F (1.5 s)"),
+                  "A disappearing mob starts pickup ahead of an overdue E and displays the hold")
+            s.Feed("Avara Kara", 6, "xBLASTx")
+            s.Feed("Avara Kara", 2, "xBLASTx")
+            s.CallMethod("SendMobTextKey", "E")
+            s.CallMethod("SendMobTextKey", "R")
+            s.SetField("_manaPending", True)
+            s.Tick()
+            check(game.Received.SequenceEqual({Keys.F, Keys.D0}), "Blocked skips and text E wait for F, while mana recovery continues")
+            Dim deadline = Environment.TickCount64 + 2700
+            While game.EDown.Count = 0 AndAlso Environment.TickCount64 < deadline
+                Threading.Thread.Sleep(25)
+                s.Tick()
+            End While
+            Dim heldMs = If(game.FUp.Count > 0 AndAlso game.FDown.Count > 0, game.FUp(0) - game.FDown(0), -1L)
+            check(game.FDown.Count = 1 AndAlso game.FRepeat.Count >= 2 AndAlso game.FUp.Count = 1 AndAlso
+                  game.FRepeat.All(Function(t) t > game.FDown(0) AndAlso t <= game.FUp(0)) AndAlso heldMs >= 1450 AndAlso heldMs < 2100,
+                  $"Late drops receive held F repeats with a single release ({heldMs} ms, {game.FRepeat.Count} repeats)")
+            check(game.EDown.Count = 1 AndAlso game.FUp.Count = 1 AndAlso game.EDown(0) >= game.FUp(0) AndAlso
+                  Not game.Received.Intersect({Keys.D1, Keys.R, Keys.F3}).Any(),
+                  "The pending E runs once after F-up without an attack or a burst of missed keys")
+
+            DirectCast(s.Field("_useBlockList"), CheckBox).Checked = False
+            For Each rule In s.Rules.Rules
+                rule.Enabled = rule.Key = "E"
+            Next
+            ' The filtered part left attack keys pending. Start the no-filter case
+            ' with only E scheduled and make it due on the blank frame.
+            Dim clock = DirectCast(s.Field("_clock"), Stopwatch)
+            s.SetField("_schedule", New KeyPressSchedule(s.Rules.EffectiveRepeatRules(), clock.ElapsedMilliseconds))
+            game.Received.Clear()
+            s.FeedHud(live, 270)
+            s.FeedHud(wounded, 120)
+            s.Due()
+            s.FeedHud(blank, 10)
+            s.Tick()
+            check(game.Received.SequenceEqual({Keys.F}), $"With both lists off, a simultaneous death wins over a due E ({String.Join(", ", game.Received)})")
+            s.SetField("_pauseRepeats", True)
+            s.Tick()
+            check(game.FUp.Count = 2 AndAlso game.EDown.Count = 1, "Pausing cancels the hold without sending E")
+            s.SetField("_pauseRepeats", False)
+            s.Tick()
+            check(game.EDown.Count = 2, "When pickup is cancelled, an overdue E is still due on resume")
+
+            ' With HP above half, a capture already in flight can still contain
+            ' the only blank frame before the next target appears.
+            game.Received.Clear()
+            s.FeedHud(live, 240)
+            s.FeedHud(TargetHud(sheet, 0, 110), 130)
+            Dim inFlight As New TaskCompletionSource(Of MobTargetReading)()
+            s.SetField("_mobTask", inFlight.Task)
+            s.Due()
+            s.Tick()
+            check(game.Received.Count = 0, "A due E cannot discard a pending HP capture with the name filter off")
+            inFlight.SetResult(MobTargetReader.Read(blank, HudBarProposal.Find(blank)))
+            s.Tick()
+            check(game.Received.SequenceEqual({Keys.F}), "An in-flight kill goes straight to pickup before E")
+            s.SetField("_disconnectActive", True)
+            s.Tick()
+            s.Tick()
+            check(game.FUp.Count = 3 AndAlso game.EDown.Count = 2 AndAlso Not DirectCast(s.Field("_mobLootKey"), MobLootKey).Holding,
+                  "A disconnect releases F and holds the queued E even with both lists off")
+
+            Dim tracker As New MobLootTracker()
+            Dim reading As MobTargetReading = Nothing
+            For Each at In {1000L, 1500L, 2000L, 2250L}
+                reading = MobTargetReader.Read(wounded, HudBarProposal.Find(wounded), at)
+                tracker.Observe(reading)
+                check(tracker.WaitBeforeRetarget(at, False, reading) = (at < 2200),
+                      $"A surviving wounded mob can delay E for only 1.2 seconds (elapsed {at - 1000} ms)")
+            Next
+            check(tracker.WaitBeforeRetarget(2250, True, reading) AndAlso Not tracker.WaitBeforeRetarget(3000, True, reading),
+                  "An in-flight capture delays E only while the last target is fresh")
+        End Using
     End Sub
 
     Private Sub CheckBlockedSkills(check As Action(Of Boolean, String))

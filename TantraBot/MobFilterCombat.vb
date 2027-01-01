@@ -3,16 +3,28 @@ Imports System.Text
 
 ' One tracker per game. A missing capture and a verified empty bar are different observations.
 Friend NotInheritable Class MobLootTracker
-    Private Const LowHealthPixels As Integer = MobTargetReader.HealthWidth \ 5
+    Private Const RearmPixels As Integer = MobTargetReader.HealthWidth \ 5
+    Private Const FinishPixels As Integer = MobTargetReader.HealthWidth \ 2
+    Private Const FinishWaitMs As Long = 1200
     Private _last As MobTargetReading
     Private _damaged As Boolean
     Private _looted As Boolean
+    Private _finishUntil As Long
 
     Friend Sub Reset()
         _last = Nothing
         _damaged = False
         _looted = False
+        _finishUntil = 0
     End Sub
+
+    ' Give a wounded mob time to die before a timed E discards its HP history.
+    ' More samples of the same low bar must never keep extending the wait.
+    Friend Function WaitBeforeRetarget(now As Long, capturePending As Boolean, current As MobTargetReading) As Boolean
+        If _last Is Nothing OrElse Not _last.IsCombatTarget OrElse now - _last.CapturedAt > MobTargetReading.LifetimeMs Then Return False
+        ' A text-triggered E can arrive between polling a zero and processing it.
+        Return now < _finishUntil OrElse capturePending OrElse (current IsNot Nothing AndAlso current.HealthPixels.Equals(0))
+    End Function
 
     Friend Function Observe(reading As MobTargetReading) As String
         If reading Is Nothing OrElse Not reading.HealthPixels.HasValue OrElse reading.State = MobTargetState.Unreadable Then
@@ -37,20 +49,29 @@ Friend NotInheritable Class MobLootTracker
             ' A few pixels can briefly reappear at zero as the game rounds or regenerates HP.
             If _looted Then
                 _last = reading
-                If hp > LowHealthPixels Then _looted = False
+                If hp > RearmPixels Then _looted = False
                 Return ""
+            End If
+            If hp > FinishPixels Then
+                _finishUntil = 0
+            ElseIf _finishUntil = 0 Then
+                _finishUntil = reading.CapturedAt + FinishWaitMs
             End If
             If previous IsNot Nothing AndAlso previous.IsCombatTarget Then
                 ' The game often clears the name on the very frame the HP strip empties.
-                ' Require observed damage or two readings of a critically low target for that case.
+                ' A reacquired mob can already be below half HP when we first read it.
                 Dim priorHp = previous.HealthPixels.Value
-                If hp > priorHp + 3 OrElse hp = MobTargetReader.HealthWidth Then _damaged = False
-                _damaged = _damaged OrElse hp < priorHp OrElse (priorHp <= LowHealthPixels AndAlso hp <= LowHealthPixels)
+                If hp > priorHp + 3 OrElse hp = MobTargetReader.HealthWidth Then
+                    _damaged = False
+                ElseIf hp < priorHp OrElse (priorHp <= FinishPixels AndAlso hp <= FinishPixels) Then
+                    _damaged = True
+                End If
             End If
             _last = reading
             Return ""
         End If
 
+        _finishUntil = 0
         Dim namedZero = reading.State = MobTargetState.Named
         Dim killed = Not _looted AndAlso previous IsNot Nothing AndAlso previous.IsCombatTarget AndAlso (namedZero OrElse _damaged)
         If namedZero Then
@@ -67,9 +88,14 @@ End Class
 ' One outstanding F release per character. The release runs independently of
 ' the UI timer so pixel reads, capture load and other characters cannot block it.
 Friend NotInheritable Class MobLootKey
-    Private Const HoldMs As Integer = 1000
+    Friend Const HoldMs As Integer = 1500
+    Private Const RepeatMs As Long = 200
     Private ReadOnly _gate As New Object()
     Private _keyUp As Action
+    Private _nextRepeat As Long
+    Private _hwnd As IntPtr
+    Private _pid As Integer
+    Private _foregroundOnly As Boolean
 
     Friend ReadOnly Property Holding As Boolean
         Get
@@ -91,15 +117,37 @@ Friend NotInheritable Class MobLootKey
                     Diagnostics.Debug.WriteLine(failure)
                 End If
             End Sub
+            _hwnd = hwnd
+            _pid = pid
+            _foregroundOnly = foregroundOnly
+            _nextRepeat = Environment.TickCount64 + RepeatMs
             _keyUp = onKeyUp
             Task.Delay(HoldMs).ContinueWith(Sub(t) Release(onKeyUp), TaskScheduler.Default)
             Return True
         End SyncLock
     End Function
 
+    ' Posted input has no keyboard auto-repeat. An item can appear several
+    ' frames after zero HP, so repeat key-down without releasing or renewing F.
+    Friend Function RepeatIfDue() As Boolean
+        SyncLock _gate
+            Dim now = Environment.TickCount64
+            If _keyUp Is Nothing OrElse now < _nextRepeat Then Return True
+            Dim receiver, upParam As IntPtr, reason As String = Nothing
+            If Not KeyPresserInput.TryPostBackgroundDown(_hwnd, _pid, CUInt(Keys.F), receiver, upParam, reason,
+                                                        _hwnd, _foregroundOnly, isRepeat:=True) Then
+                Diagnostics.Debug.WriteLine(reason)
+                Release()
+                Return False
+            End If
+            _nextRepeat = now + RepeatMs
+            Return True
+        End SyncLock
+    End Function
+
     Friend Sub Release(Optional expected As Action = Nothing)
         SyncLock _gate
-            ' A second kill inside one second extends the hold. An expired delay
+            ' A second kill during pickup extends the hold. An expired delay
             ' must never release the newer key or send another up after a stop.
             If _keyUp Is Nothing OrElse (expected IsNot Nothing AndAlso expected IsNot _keyUp) Then Return
             _keyUp.Invoke()
@@ -224,8 +272,10 @@ Partial Public Class SimpleKeyPresserForm
         Dim name = If(_mobReading IsNot Nothing AndAlso now - _mobReading.CapturedAt <= MobReadingLifetimeMs, _mobReading.Name, "")
         If Not MobFilterActive Then status = "Target filter off"
         If MobLootActive Then
-            If now < _lootNoticeUntil Then
-                status &= " · " & _lastLoot
+            If _mobLootKey.Holding Then
+                status = PickupStatus()
+            ElseIf now < _lootNoticeUntil Then
+                status &= $" · Sent F (1.5 s) for {_lastLoot}"
             ElseIf name <> "" AndAlso _mobReading.IsCombatTarget AndAlso _mobReading.HealthPixels.HasValue Then
                 status &= $" · Mob HP {Math.Ceiling(_mobReading.HealthPixels.Value * 100.0 / MobTargetReader.HealthWidth)}%"
             Else
@@ -324,11 +374,26 @@ Partial Public Class SimpleKeyPresserForm
         UpdateMobTargetReading("", "Selecting the next target")
     End Sub
 
+    Private Function PickupStatus() As String
+        Return $"Holding F (1.5 s) for {_lastLoot} · Retargeting paused"
+    End Function
+
+    Private Function CanHoldMobLoot() As Boolean
+        Return MobLootActive AndAlso Not _pauseRepeats AndAlso Not GroupPaused AndAlso Not LoginPending AndAlso
+            Not FreezePending AndAlso Not _unresponsive AndAlso MobWindowReady()
+    End Function
+
+    Private Function WaitForMobLoot() As Boolean
+        If _mobLootKey.Holding Then Return True
+        If Not MobLootActive OrElse _mobReading Is Nothing Then Return False
+        If _mobReading.State = MobTargetState.Named AndAlso Not _settings.MobFilter.AllowsName(_mobReading.Name) Then Return False
+        Return _lootTracker.WaitBeforeRetarget(Environment.TickCount64, _mobTask IsNot Nothing, _mobReading)
+    End Function
+
     Private Function CheckMobLoot() As Boolean
         Dim reading = _mobReading, now = Environment.TickCount64
-        If reading Is Nothing OrElse Not MobWindowReady() OrElse Not MobCharacterMatches(reading.Character) OrElse
+        If reading Is Nothing OrElse Not CanHoldMobLoot() OrElse Not MobCharacterMatches(reading.Character) OrElse
             now < reading.CapturedAt OrElse now - reading.CapturedAt > MobReadingLifetimeMs OrElse
-            _pauseRepeats OrElse GroupPaused OrElse LoginPending OrElse FreezePending OrElse _unresponsive OrElse
             (reading.State = MobTargetState.Named AndAlso If(_workspace, Me)._sessions.Values.Any(
                 Function(game) String.Equals(game._confirmedWindowName, reading.Name, StringComparison.OrdinalIgnoreCase))) Then
             _lootTracker.Reset()
@@ -337,9 +402,9 @@ Partial Public Class SimpleKeyPresserForm
         Dim defeated = _lootTracker.Observe(reading)
         If defeated = "" Then Return True
         If Not SendConfiguredKey("F", holdForLoot:=True) Then Return False
-        _lastLoot = $"Sent F (1 s) for {defeated}"
-        _lootNoticeUntil = now + 1500
-        UpdateMobTargetReading(reading.Name, _lastLoot)
+        _lastLoot = defeated
+        _lootNoticeUntil = now + MobLootKey.HoldMs + 1500
+        UpdateMobTargetReading(reading.Name, PickupStatus())
         Return True
     End Function
 
@@ -354,7 +419,7 @@ Partial Public Class SimpleKeyPresserForm
     ' A blocked attack stays due. Charge only E, so its normal timer cannot immediately
     ' change the target again and the skill can fire after two new, allowed readings.
     Private Function SkipBlockedMob(wall As Long, paused As String()) As Boolean
-        If wall < _blockedRetryAt OrElse _pauseRepeats OrElse (paused IsNot Nothing AndAlso paused.Contains("E")) OrElse
+        If wall < _blockedRetryAt OrElse _pauseRepeats OrElse _mobLootKey.Holding OrElse (paused IsNot Nothing AndAlso paused.Contains("E")) OrElse
             Not CanUseAcquisitionKey() Then Return True
         If Not SendConfiguredKey("E") Then Return False
         _schedule.RecordPress("E", _clock.ElapsedMilliseconds)
@@ -364,6 +429,10 @@ Partial Public Class SimpleKeyPresserForm
     End Function
 
     Private Function PrepareMobRepeats(now As Long, ByRef paused As String(), updated As Boolean) As Boolean
+        ' With both name lists off there is no CurrentMobDecision safety check.
+        ' Cancelling F on disconnect or character change must not release a queued E.
+        If MobLootActive AndAlso Not MobFilterActive AndAlso Not CanHoldMobLoot() Then Return False
+        If WaitForMobLoot() Then paused = If(paused, Array.Empty(Of String)()).Append("E").ToArray()
         If Not MobFilterActive Then Return True
         Dim status As String = Nothing, wall = Environment.TickCount64
         Dim action = CurrentMobDecision(wall, status)
@@ -397,6 +466,7 @@ Partial Public Class SimpleKeyPresserForm
     End Function
 
     Private Function SendMobTextKey(key As String) As Boolean
+        If key = "E" AndAlso WaitForMobLoot() Then Return True
         If Not MobFilterActive OrElse key = "F" OrElse
             {_settings.HealthPixel, _settings.ManaPixel, _settings.CriticalPixel}.Concat(_settings.BuffRules()).
                 Any(Function(rule) rule.Enabled AndAlso rule.Key = key) Then Return SendConfiguredKey(key)

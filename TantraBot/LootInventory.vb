@@ -73,6 +73,7 @@ Friend NotInheritable Class LootSlot
     Friend Icon As LootIcon
     Friend Cell As GameTextReading
     Friend MatchedName As String
+    Friend Potion As Boolean
 End Class
 
 Friend Module LootInventory
@@ -119,6 +120,7 @@ Friend Module LootInventory
                 Dim artwork = LootIcon.Learn(cell, Rectangle.Empty)
                 If artwork.Valid(interiorOnly:=True) Then
                     result.Slots.Add(New LootSlot With {.Index = index, .Box = box, .Cell = cell, .Icon = artwork,
+                        .Potion = index >= 24 AndAlso ManaSlotReader.IsBagPotion(frame, box),
                         .MatchedName = If(candidates.Length = 1, LootMessages.Canonical(candidates(0).Name), Nothing)})
                 End If
             End If

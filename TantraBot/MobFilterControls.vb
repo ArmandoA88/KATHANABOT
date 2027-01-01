@@ -2,7 +2,7 @@ Partial Public Class SimpleKeyPresserForm
     Private ReadOnly _mobMode As New ModernComboBox With {.DropDownStyle = ComboBoxStyle.DropDownList, .Width = 235, .AccessibleName = "Mob target mode"}
     Private ReadOnly _useBlockList As New CheckBox With {.Text = "Use block list", .AutoSize = True}
     Private ReadOnly _lockRetarget As New CheckBox With {.Text = "Lock E retargeting", .AutoSize = True, .Anchor = AnchorStyles.Left}
-    Private ReadOnly _lootOnDeath As New CheckBox With {.Text = "Hold F for 1 second when a mob dies (overrides timed F)", .AutoSize = True, .Anchor = AnchorStyles.Left}
+    Private ReadOnly _lootOnDeath As New CheckBox With {.Text = "Hold F for 1.5 seconds when a mob dies (overrides timed F)", .AutoSize = True, .Anchor = AnchorStyles.Left}
     Private ReadOnly _blockedMobs As TextBox = MobNameEditor("Blocked mob names")
     Private ReadOnly _allowedMobs As TextBox = MobNameEditor("Allowed mob names")
     Private ReadOnly _mobTarget As New Label With {.AutoSize = True, .Text = "Current target: —", .AccessibleName = "Current mob target"}
@@ -35,7 +35,7 @@ Partial Public Class SimpleKeyPresserForm
         modes.Controls.Add(_mobMode)
         modes.Controls.Add(_lockRetarget)
         modes.Controls.Add(_lootOnDeath)
-        _optionTips.SetToolTip(_lootOnDeath, "Hold F for one second when the targeted mob's lower HP bar reaches zero. Turn this off to restore timed F repeats.")
+        _optionTips.SetToolTip(_lootOnDeath, "Hold F for 1.5 seconds after a kill. Retargeting and attack repeats wait until F is released. Turn this off to restore timed F.")
         layout.Controls.Add(modes, 0, 0)
         layout.SetColumnSpan(modes, 2)
         Dim help As New Label With {.AutoSize = True, .Text = "Enable E under Repeat keys to skip blocked mobs before attacking. Enter one mob name per line.", .Tag = "muted"}

@@ -277,6 +277,8 @@ Friend NotInheritable Class LootBagScan
         Friend Slot As LootSlot
         Friend Title As String
         Friend Reported As Boolean
+        ' New arrivals rank above uninspected cells (zero). Retried cells
+        ' use the negative attempt time, oldest first, to rotate through a full bag.
         Friend Priority As Long
         Friend Retry As Long
         Friend Failures As Integer
@@ -295,6 +297,7 @@ Friend NotInheritable Class LootBagScan
             If item.Slot.Index < 24 Then Continue For
             item.DropChecked = False
             item.Retry = 0
+            item.Failures = 0
         Next
     End Sub
 
@@ -327,6 +330,8 @@ Friend NotInheritable Class LootBagScan
                 removed.Remove(moved)
                 moved.Slot = cell
                 moved.DropChecked = False
+                moved.Retry = 0
+                moved.Failures = 0
                 nextSlots.Add(cell.Index, moved)
             Else
                 nextSlots.Add(cell.Index, New Inspection With {.Slot = cell, .Priority = If(cell.Index < _visible, now, 0L)})
@@ -358,25 +363,38 @@ Friend NotInheritable Class LootBagScan
     Friend Function NextSlot(now As Long, Optional checkSecond As Boolean = False, Optional secondOnly As Boolean = False) As LootSlot
         If _visible = 0 OrElse now - _readAt > 11000 Then Return Nothing
         Dim pending = _slots.Values.Where(Function(s) s.Slot.Index < _visible AndAlso (Not secondOnly OrElse s.Slot.Index >= 24) AndAlso
+            Not (checkSecond AndAlso s.Slot.Potion AndAlso s.Slot.MatchedName Is Nothing) AndAlso
             (s.Title Is Nothing OrElse (checkSecond AndAlso s.Slot.Index >= 24 AndAlso Not s.DropChecked)) AndAlso now >= s.Retry)
         Return pending.OrderByDescending(Function(s) s.Priority).ThenBy(Function(s) s.Failures).
             ThenByDescending(Function(s) checkSecond AndAlso s.Slot.Index >= 24).
             ThenByDescending(Function(s) s.Slot.MatchedName IsNot Nothing).FirstOrDefault()?.Slot
     End Function
 
-    Friend Function Complete(slot As LootSlot, title As String, now As Long, tracker As LootTracker, Optional checkedDrop As Boolean = False) As Boolean
+    Friend Function Complete(slot As LootSlot, title As String, now As Long, tracker As LootTracker,
+                             Optional checkedDrop As Boolean = False, Optional incompleteCard As Boolean = False) As Boolean
         Dim state = _slots.GetValueOrDefault(slot.Index)
         If state Is Nothing OrElse slot.Index >= _visible OrElse state.Slot.Box <> slot.Box OrElse
             Not slot.Icon.Matches(state.Slot.Cell) Then Return False
-        If String.IsNullOrWhiteSpace(title) Then
+        Dim readable = Not String.IsNullOrWhiteSpace(title)
+        If readable Then
+            If state.Title IsNot Nothing AndAlso state.Title <> title Then state.Reported = False
+            state.Title = title
+            Report(state, tracker, now)
+        End If
+        ' A generic title is useful for the pickup ledger, but cannot finish
+        ' an equipment inspection. Retry behind fresh cells, even if the
+        ' same artwork stays in a full bag for the rest of the session.
+        If Not readable OrElse incompleteCard Then
+            state.DropChecked = False
+            state.Priority = -now
             state.Failures += 1
-            state.Retry = now + If(state.Failures <= 2, 6000L, 120000L)
+            Dim backoff = If(checkedDrop OrElse incompleteCard, 30000L, 120000L)
+            state.Retry = now + If(state.Failures <= 2, 6000L, backoff)
             Return False
         End If
-        If state.Title IsNot Nothing AndAlso state.Title <> title Then state.Reported = False
-        state.Title = title
+        state.Failures = 0
+        state.Retry = 0
         state.DropChecked = checkedDrop
-        Report(state, tracker, now)
         Return True
     End Function
 
@@ -385,9 +403,10 @@ Friend NotInheritable Class LootBagScan
         If state Is Nothing OrElse state.Slot.Box <> slot.Box OrElse Not slot.Icon.Matches(state.Slot.Cell) Then Return
         If result = BagDropResult.Removed Then
             _slots.Remove(slot.Index)
-        ElseIf result = BagDropResult.Deferred Then
+        ElseIf result = BagDropResult.Deferred OrElse result = BagDropResult.CheckGame Then
             state.DropChecked = False
-            state.Retry = now + 15000
+            state.Priority = -now
+            state.Retry = now + 6000
         End If
     End Sub
 End Class

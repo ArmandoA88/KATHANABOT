@@ -89,6 +89,9 @@ Friend Module LivePreviewChecks
             target.RecordInput = True
             Dim box = card.ImageBounds
             Dim center As New Point(box.Left + box.Width \ 2, box.Top + box.Height \ 2)
+            check(page.Visible AndAlso Not page.UsingBagPointer(1), "Watching a live preview keeps background bag II checks available")
+            card.ForwardPointer(PreviewInput.MouseMove, IntPtr.Zero, center)
+            check(page.UsingBagPointer(1) AndAlso Not page.UsingBagPointer(2), "Pointer movement pauses cleanup only on the preview being used")
             Dim screen = card.PointToScreen(center)
             NativeMethods.PostMessage(host.Handle, &H20A, New IntPtr(120 << 16), New IntPtr((screen.Y << 16) Or (screen.X And &HFFFF)))
             Application.DoEvents()
@@ -109,6 +112,7 @@ Friend Module LivePreviewChecks
             Loop While Environment.TickCount64 - started < 2100
             If firstDrop IsNot Nothing Then Console.WriteLine($"Hold ended {firstDrop}, messages {String.Join(",", target.InputLog)}")
             check(firstDrop Is Nothing AndAlso target.InputLog.SequenceEqual({&H201, &H100}), "Live capture keeps a held click and W down across refreshes")
+            check(page.UsingBagPointer(1) AndAlso Not page.UsingBagPointer(2), "Controlling a tile keeps its bag paused beyond the pointer timeout")
             card.RefreshPreview()
             tabs.SelectedIndex = 1
             Dim finish = Environment.TickCount64 + 350
@@ -117,6 +121,7 @@ Friend Module LivePreviewChecks
                 Threading.Thread.Sleep(10)
             Loop While Environment.TickCount64 < finish
             check(Not HasPreview(card), "A late capture cannot repopulate a hidden preview")
+            check(Not page.UsingBagPointer(1), "Leaving the preview releases the bag check hold")
             check(page.ControlledSlot = 0 AndAlso Not card.Capture AndAlso target.InputLog.SequenceEqual({&H201, &H100, &H202, &H101}),
                   "Changing tabs during capture releases the original game's button and key exactly once")
         End Using
